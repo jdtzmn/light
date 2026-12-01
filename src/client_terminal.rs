@@ -140,7 +140,7 @@ pub(super) fn run(mut tty: Terminal, size: Size, socket: UnixStream, epoch: u64)
     socket.set_nonblocking(true)?;
     let result = {
         let raw = tty.raw()?;
-        Relay { socket, tty: raw.tty, size, epoch, frame_started: None }.run()
+        Relay { socket, tty: raw.tty, size, epoch, frame_started: None, keys: DetachKey::default(), detaching: false }.run()
     };
     match STOP.load(Relaxed) {
         0 => result,
@@ -159,6 +159,42 @@ struct Relay<'a> {
     size: Size,
     epoch: u64,
     frame_started: Option<Instant>,
+    keys: DetachKey,
+    detaching: bool,
+}
+
+/// Ctrl-\ then d detaches; Ctrl-\ twice sends one Ctrl-\; Ctrl-\ then anything else sends both.
+#[derive(Default)]
+struct DetachKey { prefix: bool }
+
+impl DetachKey {
+    const PREFIX: u8 = 0x1c;
+    // shortcut: the kitty-keyboard Ctrl-\ form is only recognized whole within one read, fine for keypresses.
+    const KITTY_PREFIX: &[u8] = b"\x1b[92;5u";
+
+    /// Returns the bytes to forward and whether the detach key completed.
+    fn feed(&mut self, mut bytes: &[u8]) -> (Vec<u8>, bool) {
+        let mut forward = Vec::with_capacity(bytes.len());
+        while let Some(&byte) = bytes.first() {
+            if !self.prefix && let Some(rest) = bytes.strip_prefix(Self::KITTY_PREFIX) {
+                self.prefix = true;
+                bytes = rest;
+                continue;
+            }
+            bytes = &bytes[1..];
+            if !self.prefix {
+                if byte == Self::PREFIX { self.prefix = true } else { forward.push(byte) }
+                continue;
+            }
+            self.prefix = false;
+            match byte {
+                b'd' => return (forward, true),
+                Self::PREFIX => forward.push(Self::PREFIX),
+                _ => forward.extend([Self::PREFIX, byte]),
+            }
+        }
+        (forward, false)
+    }
 }
 
 impl Relay<'_> {
@@ -186,6 +222,7 @@ impl Relay<'_> {
                     let bytes = STANDARD.decode(data).map_err(|_| super::protocol("invalid base64 output"))?;
                     write_until(self.tty, &bytes, IO_TIMEOUT, true)?;
                 }
+                Some("ok") if self.detaching => return Ok(0),
                 Some("exit") => return frame["code"].as_u64().and_then(|code| u8::try_from(code).ok())
                     .ok_or_else(|| super::protocol("invalid exit code")),
                 Some("error") => return Err(super::broker_error(&frame)),
@@ -222,7 +259,17 @@ impl Read for Relay<'_> {
                 let mut bytes = [0; 8192];
                 match self.tty.read(&mut bytes) {
                     Ok(0) => return Err(io::Error::new(io::ErrorKind::NotConnected, "terminal closed")),
-                    Ok(count) => self.send(json!({"op":"input", "epoch":self.epoch, "data":STANDARD.encode(&bytes[..count])}))?,
+                    Ok(_) if self.detaching => {}
+                    Ok(count) => {
+                        let (input, detach) = self.keys.feed(&bytes[..count]);
+                        if !input.is_empty() {
+                            self.send(json!({"op":"input", "epoch":self.epoch, "data":STANDARD.encode(&input)}))?;
+                        }
+                        if detach {
+                            self.send(json!({"op":"detach", "epoch":self.epoch}))?;
+                            self.detaching = true;
+                        }
+                    }
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => {},
                     Err(e) if e.raw_os_error() == Some(libc::EIO) && fds[1].revents & libc::POLLHUP != 0 => {
                         return Err(io::Error::new(io::ErrorKind::NotConnected, "terminal hung up"));
@@ -287,4 +334,19 @@ fn poll(fds: &mut [libc::pollfd]) -> io::Result<()> {
 
 fn checked(result: libc::c_int) -> io::Result<()> {
     if result < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DetachKey;
+
+    #[test]
+    fn detach_key_forwards_everything_else() {
+        let mut keys = DetachKey::default();
+        assert_eq!(keys.feed(b"ab\x1c"), (b"ab".to_vec(), false));
+        assert_eq!(keys.feed(b"x\x1c\x1c"), (b"\x1cx\x1c".to_vec(), false));
+        assert_eq!(keys.feed(b"q\x1cdz"), (b"q".to_vec(), true));
+        let mut keys = DetachKey::default();
+        assert_eq!(keys.feed(b"\x1b[92;5ud"), (Vec::new(), true));
+    }
 }

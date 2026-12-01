@@ -13,7 +13,8 @@ use std::os::unix::net::UnixStream;
 use std::process::ExitCode;
 use std::time::Duration;
 
-const USAGE: &str = "usage: light new -- [pi args...] | light attach ID | light list | light {status,detach,kill,nap,wake} ID";
+const USAGE: &str = "usage: light new -- [pi args...] | light attach ID | light list | light {status,detach,kill,nap,wake} ID\n\
+    while attached, press Ctrl-\\ then d to detach (Ctrl-\\ twice sends one Ctrl-\\)";
 
 fn main() -> ExitCode {
     match run() {

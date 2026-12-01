@@ -363,6 +363,25 @@ fn attach_restores_on_revoke_bad_epoch_eof_and_term() {
 }
 
 #[test]
+fn detach_key_detaches_and_restores() {
+    let broker = Broker::fixture();
+    let mut pty = Pty::open();
+    let saved = pty.mode();
+    let client = pty.spawn(&mut broker.client(&["attach", "slot-A"]), None);
+    let (mut socket, _) = broker.request();
+    grant(&mut socket);
+    pty.raw();
+    pty.master.write_all(b"hi\x1c\x1c\x1cd").unwrap();
+    let frame = receive(&mut socket);
+    assert_eq!(STANDARD.decode(frame["data"].as_str().unwrap()).unwrap(), b"hi\x1c");
+    assert_eq!(receive(&mut socket), json!({"op":"detach", "epoch":42}));
+    send(&mut socket, json!({"op":"ok", "id":"slot-A"}));
+    code(client.finish(), 0);
+    pty.assert_restored(saved);
+    pty.output_through(b"\x1b[?7;25h");
+}
+
+#[test]
 fn suspend_restores_and_disconnects_before_stopping() {
     let broker = Broker::fixture();
     let pty = Pty::open();
