@@ -93,6 +93,38 @@ Protocol minimum: `Hello(version range, features)` → `Create(launch envelope)`
 | m-l | Clear owned kitty images on switch/reset and redraw as appropriate. | Real kitty-capable terminal switches image → text → image. |
 | m-m | Plugin-created second TUI/process-terminal → private PTY; no worker admission until it uses the injected terminal. | Fixture opens secondary renderer; B receives zero bytes. |
 
+## Repeatable test infrastructure
+
+Use one black-box harness to drive pinned stock Pi and the compiled `light` client through real pseudoterminals (PTYs). Write shared interactions once: stock Pi is the reference for typing, submitting, rendering and persisted messages. Assert light-only transitions (detach, steal, nap, recovery) separately, then compare their **outcome** with an uninterrupted stock-Pi run. Don't implement a second Pi renderer as the test oracle.
+
+| Purpose | Tool | What it establishes |
+|---|---|---|
+| Cross-language scenarios | `node:test`, `node:assert/strict`, `node-pty` | One runner starts the broker and both CLI targets, sends bytes, resizes the controlling terminal and observes exits. Pipes are not a substitute for terminal restoration, inherited fds or job control. |
+| Screen and terminal protocol | `@xterm/headless` plus scripted terminal replies | Compare visible cells, cursor and active screen, not byte-identical repaints. Capture a separate raw trace to check OSC, reset sequences and ordering. Delay or split replies deliberately. An emulated grid cannot certify graphics, clipboard or Ghostty/tmux behavior. |
+| Rust protocol and state machines | `cargo test` and `proptest` | Generate frame splits, fragmented UTF-8, malformed lengths, stale epochs and wake/abort orderings. Commit minimized regression cases. Add `cargo-nextest` only when test volume warrants it. |
+| Performance | Node `perf_hooks`, V8 heap statistics, OS process-tree measurements | Use heap and event-loop counters to diagnose; use whole-tree footprint on macOS to decide capacity. Count the broker, hosts, clients and children under the same accounting rule in every trial. |
+
+**Layout and isolation.** Put the runner and its stock/hosted adapters in `tests/harness/`, named scenarios in `tests/scenarios/`, and synthetic transcripts, project/plugin fixtures and provider scripts in `tests/fixtures/`. Give every scenario a stable ID and its audit IDs. Pin Pi, Node, the Rust toolchain and fixture plugins; commit JS and Cargo lockfiles. Each invocation creates its own home, agent directory, cwd, session store and socket; starts from an explicit test environment with synthetic credentials; and fixes locale, timezone, rows/columns and terminal profile. Never load the developer's `~/.pi`, personal histories, live bots or paid providers. Exercise actual user plugin versions in a separately provisioned compatibility lane. Track and clean up each test's processes and temporary state on failure as well as success.
+
+**Control events, not sleeps.** Use a scripted local provider that can emit a chunk, wait at a barrier, request a tool and finish. Leave Pi's editor, runner, file writes and renderer real. Wait for observable conditions (`waitForScreen`, `waitForProviderEvent`, `waitForHostExit`) with a diagnostic deadline. Inject a manual clock for idle policy and dialog expiration; use a real monotonic clock for PTY latency. Test writer exclusion by inspecting writer ownership and resulting JSONL, not by accepting a plausible screen.
+
+**First end-to-end scenario — `stream-detach-isolation` (B1, B3, M33; F1, F22).**
+
+1. Start A and B with separate histories and unique markers. Submit in A. Wait until the fixture emits chunk one and parks before chunk two.
+2. Detach A. Submit in B; require B's response while A remains parked, with no A marker in B's output.
+3. Release A. Wait for completion, reattach A and require the completed answer. Assert exactly one provider request for A and one completed turn in A's JSONL. Quitting A must leave B able to accept another prompt.
+4. Check that the harness detects a deliberately misrouted marker and a duplicate submit before relying on it. At the nap phase add a variant: a plugin asks a question in napped A; observe that no view is constructed, advance the manual clock, and assert exactly one timeout result and no remaining blocked badge.
+
+**Replay contract.** On failure, print one local replay command identifying scenario, target, seed and terminal profile. Save pins, fixture version, scripted event order, screen diff, exit status and bounded synthetic I/O trace. A seed reproduces generated inputs, **not** kernel scheduling: use barriers to recreate known races. Preserve the first failure even if a retry passes. Use the same entry point locally and in CI.
+
+| Lane | When and where | Scope |
+|---|---|---|
+| PR | GitHub Actions Linux/macOS matrix | Deterministic unit/property tests, pinned Pi comparisons and a small real-PTY smoke suite. Shard independent scenarios, not steps within one scenario. |
+| Nightly | Parallel independent profiles | Wider plugin/terminal combinations, delayed replies, broker death mid-lease, slow readers, repeated nap/wake and latest-Pi canary. Canary failure blocks promoting that Pi version, not fixes for the supported pin. |
+| Release/performance | Same dedicated Mac for baseline and candidate | Match fixtures, session and active-turn counts; separate cold/warm runs, alternate baseline and candidate, exclude unrelated workloads, publish individual samples and medians alongside phase-6 tail-latency metrics. Use real Ghostty/tmux for capabilities emulation cannot certify. |
+
+Land the shared harness and scripted stock-Pi run in phase 1; make the two-session replay pass against light in phase 2. Capture failure artifacts before expanding the CI matrix. Large runs multiply the value of a trustworthy assertion, not the reliability of a flaky one.
+
 ## Build order, evidence and stop conditions
 
 Each slice gets a fixture, the smallest passing test and a commit. Build adapters in light first; if Pi has no public seam, use a narrow version-pinned package patch with a contract test and propose the seam upstream. Likely seams: injectable CLI startup terminal/launch factory, cancellable input/view lifecycle separate from session bindings, before-open/delete lease hook, per-attachment terminal/services. Do not ship a renamed copy of `InteractiveMode`; consider a pinned fork/submodule only after documenting the specific failed extension point. Keep standalone Pi available throughout.
