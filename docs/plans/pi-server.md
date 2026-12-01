@@ -1,5 +1,7 @@
 # Plan: pi server with a Rust terminal client ("light")
 
+> **Start with the [post-audit implementation plan](pi-server-implementation.md).** It supersedes the isolation model, lifecycle, terminal contract and phase gates below. This document preserves the original experiments, Pi source map and F1–F37 regression checklist; the [audit](pi-server-audit.md) explains what changed.
+
 This document is written so that an agent with no prior context can build the system from
 it. It records the problem, every measurement taken, the decisions and why they were made,
 the pi internals the design depends on (with file and line references), every failure case

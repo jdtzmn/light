@@ -2,6 +2,8 @@
 
 Measured 2026-11-30 on macOS, 32 GiB RAM, pi 1.7.0, with the user's installed plugins.
 
+> **Scope:** The shared-server columns below model the original same-isolate design, not the worker or dedicated hosts in the [post-audit plan](../../plans/pi-server-implementation.md). Plugin-enabled screen collection and worker density are unproven; the new plan specifies the comparison needed.
+
 ## Summary
 
 | Sessions | Today, resident / macOS footprint | Server, all awake | Server, mostly napped | Napped + shared browse MCP |
