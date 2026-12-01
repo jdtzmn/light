@@ -1,0 +1,62 @@
+# Light build contract (shared by all build agents)
+
+Worktree: `/Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build` (branch `pi-server-build`).
+Design docs: `docs/plans/pi-server.md`, `docs/plans/pi-server-audit.md`, `docs/plans/pi-server-implementation.md`.
+Everything under `src/ host/ storage/ tests/ benchmarks/ experiments/` is a **partial, untested draft** written by
+earlier agents that ran out of quota mid-task. Reuse it where it is right; rewrite where it is not.
+
+## Goal
+
+Run many stock Pi 1.7.0 TUI sessions behind one small Rust broker so a user can detach/reattach terminals and
+idle sessions "nap" (drop renderer memory) while staying behaviourally identical to running `pi` directly.
+The default host is **one dedicated Pi Node process per session, on its own PTY, owned by the broker**.
+
+## Fixed facts
+
+- Pi 1.7.0 pinned and installed in `host/node_modules` and `tests/harness/node_modules`. Never patch it.
+- Pinned Node: `/Users/jacob/.asdf/installs/nodejs/24.16.0/bin/node` (PATH may resolve Node 26 — always use the pinned one via `LIGHT_NODE`).
+- node-pty 1.1.0 darwin-arm64 ships `spawn-helper` mode 0644 → `posix_spawnp failed`; run `tests/harness/prepare-pty.mjs` (chmod +x) first.
+- Machine: M1 Max 32 GiB, macOS, ~11 GiB disk free. Keep artefacts small, no 50+ session runs.
+- Tests use a synthetic HOME/sandbox only (`tests/harness/sandbox.mjs`). Never read the user's real `~/.pi`, secrets, or any `.env`. No network model calls: use the fixture provider.
+
+## Wire / CLI contract
+
+- Socket: `$LIGHT_SOCKET`, else `$XDG_RUNTIME_DIR/light/light.sock`, else `/tmp/light-<uid>/light.sock` (dir 0700).
+- Frames: 4-byte big-endian length + JSON, max 1 MiB (`src/wire.rs`).
+- Messages: `hello{version:1}`; `create{cwd,env,argv,cols,rows}` → `grant{id,epoch,hostPid}`; `attach{id,cols,rows}`;
+  `input{epoch,data(base64)}` / `output{epoch,data(base64)}`; `resize{cols,rows}`;
+  `list` → `{sessions:[{id,attached,renderer,activity,reason?}]}`; `ok`, `error{message}`, `revoke{epoch,reason}`, `exit{code}`.
+- CLI: `light new -- [pi args]`, `light attach ID`, `light list`, `light status|detach|kill|nap|wake ID`; `lightd` runs the broker.
+  `LIGHT_ID_FD=<fd≥3>` makes `light new` write the granted id to that fd (for scripts/tests).
+- Attach semantics: a new attach redraws for the new client **before** revoking the old writer (old client gets `revoke`).
+  Detach leaves the host running. Exactly one writer at a time.
+
+## Broker → host contract
+
+Broker spawns `$LIGHT_NODE $LIGHT_PI_HOST(=host/light-host.mjs) ...piArgs` on a fresh PTY (setsid + controlling tty)
+with env:
+- `LIGHT_HOST_CONTROL=<unix socket path>` — host listens; one NDJSON request per connection:
+  `{op:"status"|"redraw"|"nap"|"wake"|"focus"|"quit"}` → `{ok, renderer:"starting"|"awake"|"napped", activity:"idle"|"working"|"blocked"|"error", reason?}`.
+- `LIGHT_STORAGE_ROOT` — per-slot 0700 dir; `LIGHT_SLOT_ID`.
+- Broker strips all client-supplied `LIGHT_*` and `OSC7577_TOKEN` from the create env.
+- Fixture env names: `PI_TEST_CONTROL`, `PI_TEST_DIALOG` (`answer|abort|timeout`), `PI_TEST_DIALOG_MS` (fixture also accepts `LIGHT_TEST_*` aliases for direct runs).
+
+## Napping semantics (host side)
+
+- Napped = Pi session, agent loop, extensions and in-flight work stay alive; the TUI renderer/component tree and
+  its screen buffers are torn down (or never painted) so memory drops. Agent turns keep running while napped.
+- A napped session that raises an extension UI prompt (`ctx.ui.*`) holds it **without auto-waking**; `hasUI` stays true;
+  status reports `activity:"blocked"`, reason names the prompt. Wake rebuilds the TUI and shows the pending prompt.
+- Wake on attach / `light wake`; host-side idle policy may nap after N idle minutes when detached.
+
+## Fixture provider
+
+`tests/fixtures/provider.mjs`, loaded via `pi --no-extensions --extension <path> --provider light-fixture --model synthetic-v1`.
+Prompts: `fixture fast M`, `fixture park M` (stream parks after `M-chunk1` until released via `PI_TEST_CONTROL`), `fixture long M` (~256 KiB ending `M-complete`).
+
+## Working rules
+
+- Commit after each validated slice on branch `pi-server-build` (signed; if signing fails retry with `git -c commit.gpgsign=false commit`). Imperative concise messages.
+- Only touch the files your task owns; another agent may be editing other areas concurrently. Do not `git add -A` — stage your own paths.
+- Run long commands bounded; never leave stray processes (kill brokers/hosts you started; use unique `LIGHT_SOCKET` paths under a temp dir).
+- Report: what works (with the command that proved it), what does not, and what you skipped.
