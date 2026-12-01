@@ -611,8 +611,7 @@ env passes through; verify images and hyperlinks there.
   attached. Hook: the runtime's rebind path (§3.4) — keep pi's hook and chain ours.
 - Crash isolation: errors attributed to a session close only that session (§5.3). A
   session that keeps throwing is marked failed and stopped.
-- Event-loop health: track `perf_hooks.monitorEventLoopDelay()`; log p99 per minute;
-  surface in `light server status`.
+- Event-loop health, the start queue and overflow to another server: see §5.9.
 
 ### 5.8 Protocol
 
@@ -652,6 +651,58 @@ Server → client:
 | `error` | `{message}` |
 
 Mismatched protocol version → client prints both versions and exits non-zero.
+
+### 5.9 Keeping one session's start from lagging the others
+
+The server runs every session on one JavaScript thread. Starting a session blocks that
+thread in synchronous chunks, and every other session's screen waits for each chunk.
+Keystrokes are never lost: they queue in the socket and arrive late. The goal is to keep
+each blocking chunk under ~50 ms, which typing does not notice; making startup faster is a
+separate concern.
+
+What pi already does: it loads each plugin with `await jiti.import(...)`
+(`core/extensions/loader.js:507`) and awaits each plugin factory (`:540`), so other
+sessions get the thread between plugins. The remaining synchronous chunks are:
+
+- compiling and running one plugin's module graph;
+- reading the session file. `core/session-manager.js` imports both `readSync` and
+  `createReadStream`; check which one opening a session uses;
+- the first full render of the transcript (about 3.2 MB of output for the 3.6 MB session);
+- plugins' synchronous `session_start` work.
+
+Three measures, all required:
+
+1. **Measure it.** Run `perf_hooks.monitorEventLoopDelay({ resolution: 10 })` for the whole
+   server life. Report p50, p99 and max per minute in the log and in
+   `light server status`. During every session start and wake, record the longest
+   blocking chunks and which step they belong to: plugin load per plugin, session file
+   read, first render, `session_start`. Use `--cpu-prof` or
+   `--trace-event-categories v8,node.async_hooks` when a chunk needs explaining. The
+   phase-1 spike produces the first numbers; they decide whether to do the deferred items
+   below.
+2. **Start sessions one at a time.** All session creation and wakes go through one FIFO
+   queue in the registry, so two starts never stack into a longer freeze. A queued
+   client sees a one-line "starting…" (or "waking…") from its own client until attached.
+   Creation, wake and in-TUI switch/new/fork all pass through the queue.
+3. **Put a ceiling on lag by overflowing to another server.** Each server keeps a rolling
+   window (default 60 s) of event-loop delay. When its p99 stays above
+   `maxLoopDelayMs` (default 100 ms) for the whole window, or it holds `maxSessions`
+   (default 100), it reports `accepting: false` in `hello` and `list`. The client then
+   creates new sessions on the next shard (`default-2`, `default-3`, …), starting it on
+   demand (§5.1). Existing sessions stay where they are, because sessions cannot move
+   between processes. A server returns to `accepting: true` after a full window below the
+   threshold. Each extra server costs about 400 MB of base memory.
+
+Deferred until the measurements justify them:
+
+- render only the newest screenful on first draw and the rest of the history afterwards,
+  in small steps (needs a pi patch or upstream option; check `fullscreen` mode first);
+- read large session files with the streaming reader;
+- smaller servers (about 25 sessions each), at about 1.2 GB extra at 100 sessions.
+
+Rejected: starting sessions in a worker thread or another process (a session cannot move
+to the main thread afterwards), and local echo in the client (pi's editor decides what
+each key does, so echoed text could be wrong).
 
 ---
 
@@ -829,7 +880,8 @@ Every item needs a test or a manual check before the phase that owns it is done.
 | F25 | Same session file opened by `pi` and the server | 3 | Refused or read-only |
 | F26 | In-TUI `/resume`, `/new`, `/fork` | 3 | Registry re-keys; client stays attached |
 | F27 | Switching sessions in one window (regular mode) | 4 | No mixed scrollback |
-| F28 | Event loop overloaded by many streaming sessions | 3/6 | Measured; shard if p99 delay too high |
+| F28 | Event loop overloaded by many streaming sessions | 3/6 | Measured (§5.9); new sessions overflow to another server when p99 delay stays above the limit |
+| F37 | Starting or waking a session freezes typing in other sessions | 1/3/6 | Starts queued one at a time; longest chunks measured; keystrokes delayed, never lost (§5.9) |
 | F29 | Out of memory / native crash | 6 | Bounded by sharding; sessions reopen |
 | F30 | Terminal replies (kitty, DA, OSC) | 2 | Reach the right session's `SocketTerminal`; never counted as activity |
 | F31 | Resize while napped / detached | 4/5 | Napped card redrawn; size applied on wake |
@@ -860,6 +912,9 @@ Each phase ends with something runnable, is validated, and is committed separate
   `session_start` fires twice (F14 motivation) and what else `init()` does.
 - Measure wake: `init()` time for transcripts at p50/p90/p99/max (0.4/2.7/8.9/47 MB).
 - Measure attach repaint bytes and time in regular and fullscreen modes.
+- Measure lag (§5.9): with two sessions open and one typing at a steady rate, start a third
+  and wake a fourth. Record event-loop delay p99/max and the longest blocking chunks per
+  step (plugin load per plugin, session file read, first render, `session_start`).
 - **Done when:** `docs/plans/pi-server-spike.md` lists every blocking issue with a planned
   fix, the wake/attach numbers, and a go/no-go.
 
@@ -878,7 +933,8 @@ Each phase ends with something runnable, is validated, and is committed separate
 - Registry (§5.7), protocol (§5.8), auto-start and locking (§5.1), suspend and editor
   hooks (§5.6), capability env (§5.5), event-loop monitoring, logs.
 - Detached sessions stay awake (no napping yet).
-- Tests for F6, F7 (server side), F12, F22–F26, F28 (measurement).
+- Event-loop delay monitoring and the one-at-a-time start queue (§5.9, measures 1 and 2).
+- Tests for F6, F7 (server side), F12, F22–F26, F28 and F37 (measurement).
 - **Done when:** a scripted client can create, attach, type, detach, list, reattach and
   kill sessions.
 
@@ -901,7 +957,8 @@ Each phase ends with something runnable, is validated, and is committed separate
 ### Phase 6 — Shards and measurement
 
 - Multiple servers, ~100 sessions each; the client picks the shard (least loaded, or by
-  terminal type per §5.5).
+  terminal type per §5.5), and overflows new sessions to the next shard when a server
+  reports `accepting: false` (§5.9, measure 3).
 - Re-measure 1/5/10/50/100 sessions (RSS and `footprint`) and update the estimates doc.
 - Optional: one browse MCP shared per server; a cap on concurrent claude-bridge turns
   (F34).
@@ -917,8 +974,9 @@ Each phase ends with something runnable, is validated, and is committed separate
 
 - **Shared process blast radius.** A native crash or OOM takes down every session on that
   server. Mitigations: sharding, session files on disk, clients reconnect.
-- **One JS thread per server.** Many streaming sessions could make typing lag. Measure
-  event-loop delay; shard sooner if needed.
+- **One JS thread per server.** Many streaming sessions, or a session starting, could
+  make typing lag. Mitigations in §5.9: measurement, a start queue, overflow to another
+  server.
 - **Dependence on pi internals.** Guards, tests pinned to the pi version, upstream PRs.
   Expect each pi upgrade to need a check run.
 - **Plugins not built for many copies.** Phase 1 finds them; some may need a
