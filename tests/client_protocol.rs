@@ -1,0 +1,382 @@
+use base64::{Engine, engine::general_purpose::STANDARD};
+use light::wire;
+use serde_json::{Value, json};
+use std::fs::{self, DirBuilder, File, Permissions};
+use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const WAIT: Duration = Duration::from_secs(4);
+static SEQUENCE: AtomicUsize = AtomicUsize::new(0);
+const NOTIFY_FD: RawFd = 97;
+
+struct Broker {
+    dir: PathBuf,
+    listener: UnixListener,
+}
+
+impl Broker {
+    fn fixture() -> Self {
+        let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let dir = PathBuf::from(format!("/tmp/lt-{}-{sequence}", std::process::id()));
+        DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let listener = UnixListener::bind(dir.join("s")).unwrap();
+        fs::set_permissions(dir.join("s"), Permissions::from_mode(0o600)).unwrap();
+        Self { dir, listener }
+    }
+
+    fn client(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_light"));
+        command.env_clear().env("LIGHT_SOCKET", self.dir.join("s")).current_dir(&self.dir)
+            .args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        command
+    }
+
+    fn accept(&self) -> UnixStream {
+        ready(self.listener.as_raw_fd(), libc::POLLIN);
+        let (stream, _) = self.listener.accept().unwrap();
+        stream.set_read_timeout(Some(WAIT)).unwrap();
+        stream.set_write_timeout(Some(WAIT)).unwrap();
+        stream
+    }
+
+    fn request(&self) -> (UnixStream, Value) {
+        let mut socket = self.accept();
+        let hello = receive(&mut socket);
+        assert_eq!(hello, json!({"op":"hello", "version":1}));
+        send(&mut socket, hello);
+        let request = receive(&mut socket);
+        (socket, request)
+    }
+}
+
+impl Drop for Broker {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+struct Client(Option<Child>);
+
+impl Client {
+    fn spawn(cmd: &mut Command) -> Self {
+        Self(Some(cmd.spawn().unwrap()))
+    }
+
+    fn pid(&self) -> libc::pid_t {
+        self.0.as_ref().unwrap().id() as libc::pid_t
+    }
+
+    fn finish(mut self) -> Output {
+        until(|| self.0.as_mut().unwrap().try_wait().unwrap().is_some());
+        self.0.take().unwrap().wait_with_output().unwrap()
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        if let Some(child) = &mut self.0 {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+struct Pty {
+    master: File,
+    slave: File,
+    output: Arc<Mutex<Vec<u8>>>,
+}
+
+impl Pty {
+    fn open() -> Self {
+        let (mut master, mut slave) = (-1, -1);
+        let mut size = window(84, 26);
+        assert_eq!(unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), &mut size) }, 0);
+        for fd in [master, slave] {
+            assert_ne!(unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) }, -1);
+        }
+        let master = unsafe { File::from_raw_fd(master) };
+        // macOS blocks a dying client on tty close until its output drains, so drain continuously.
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let (mut reader, sink) = (master.try_clone().unwrap(), output.clone());
+        std::thread::spawn(move || {
+            let mut buf = [0; 1024];
+            while let Ok(count @ 1..) = reader.read(&mut buf) {
+                sink.lock().unwrap().extend(&buf[..count]);
+            }
+        });
+        Self { master, slave: unsafe { File::from_raw_fd(slave) }, output }
+    }
+
+    fn spawn(&self, cmd: &mut Command, notification: Option<RawFd>) -> Client {
+        cmd.stdin(self.slave.try_clone().unwrap()).stdout(self.slave.try_clone().unwrap());
+        if notification.is_some() {
+            cmd.env("LIGHT_ID_FD", NOTIFY_FD.to_string());
+        }
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::setsid() == -1 || libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY as libc::c_ulong, 0) == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                if let Some(fd) = notification && libc::dup2(fd, NOTIFY_FD) == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        Client::spawn(cmd)
+    }
+
+    fn mode(&self) -> libc::termios {
+        let mut mode = unsafe { std::mem::zeroed() };
+        // macOS revokes the slave when the client session leader exits; the master stays readable.
+        assert_eq!(unsafe { libc::tcgetattr(self.master.as_raw_fd(), &mut mode) }, 0);
+        mode
+    }
+
+    fn raw(&self) {
+        until(|| self.mode().c_lflag & (libc::ICANON | libc::ISIG | libc::ECHO) == 0);
+    }
+
+    fn assert_restored(&self, saved: libc::termios) {
+        let mode = self.mode();
+        // The kernel sets PENDIN when canonical mode is restored; it is not part of the saved mode.
+        assert_eq!((mode.c_iflag, mode.c_oflag, mode.c_cflag, mode.c_lflag & !libc::PENDIN, mode.c_cc),
+            (saved.c_iflag, saved.c_oflag, saved.c_cflag, saved.c_lflag & !libc::PENDIN, saved.c_cc));
+    }
+
+    fn resize(&self, cols: u16, rows: u16) {
+        assert_eq!(unsafe { libc::ioctl(self.slave.as_raw_fd(), libc::TIOCSWINSZ, &window(cols, rows)) }, 0);
+    }
+
+    fn output_through(&mut self, token: &[u8]) -> Vec<u8> {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let mut output = self.output.lock().unwrap();
+            if let Some(end) = output.windows(token.len()).position(|bytes| bytes == token) {
+                return output.drain(..end + token.len()).collect();
+            }
+            drop(output);
+            assert!(Instant::now() < deadline, "missing expected PTY output");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+fn window(cols: u16, rows: u16) -> libc::winsize {
+    libc::winsize { ws_col: cols, ws_row: rows, ws_xpixel: 0, ws_ypixel: 0 }
+}
+
+fn ready(fd: RawFd, events: libc::c_short) {
+    let mut fd = libc::pollfd { fd, events, revents: 0 };
+    assert_eq!(unsafe { libc::poll(&mut fd, 1, WAIT.as_millis() as i32) }, 1, "fixture I/O deadline");
+}
+
+fn until(mut predicate: impl FnMut() -> bool) {
+    let deadline = Instant::now() + WAIT;
+    while !predicate() {
+        assert!(Instant::now() < deadline, "fixture deadline");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn send(socket: &mut UnixStream, frame: Value) {
+    wire::write_frame(socket, &frame).unwrap();
+}
+
+fn receive(socket: &mut UnixStream) -> Value {
+    wire::read_frame(socket).unwrap().expect("expected a client frame")
+}
+
+fn grant(socket: &mut UnixStream) {
+    send(socket, json!({"op":"grant", "id":"slot-A", "epoch":42}));
+}
+
+fn code(output: Output, expected: i32) {
+    assert_eq!(output.status.code(), Some(expected), "{}", String::from_utf8_lossy(&output.stderr));
+}
+
+#[test]
+fn list_and_every_control_keep_broker_json() {
+    let broker = Broker::fixture();
+    for op in ["list", "status", "detach", "kill", "nap", "wake"] {
+        let (args, request, reply) = if op == "list" {
+            (vec![op], json!({"op":op}), json!({"op":"list", "sessions":[{"id":"slot-A", "state":"detached"}]}))
+        } else {
+            (vec![op, "slot-A"], json!({"op":op, "id":"slot-A"}), json!({"op":"ok", "id":"slot-A", "detail":"retained"}))
+        };
+        let client = Client::spawn(&mut broker.client(&args));
+        let (mut socket, received) = broker.request();
+        assert_eq!(received, request);
+        send(&mut socket, reply.clone());
+        let output = client.finish();
+        assert_eq!(serde_json::from_slice::<Value>(&output.stdout).unwrap(), reply);
+        code(output, 0);
+    }
+}
+
+#[test]
+fn rejects_invalid_invocation_or_insecure_socket_before_connecting() {
+    let broker = Broker::fixture();
+    for args in [&["new", "--flag"][..], &["attach", "slot-A"], &["list", "extra"]] {
+        code(Client::spawn(&mut broker.client(args)).finish(), 1);
+    }
+    let pty = Pty::open();
+    let client = pty.spawn(&mut broker.client(&["attach", "slot-A"]), Some(libc::STDOUT_FILENO));
+    let output = client.finish();
+    assert!(String::from_utf8_lossy(&output.stderr).contains("LIGHT_ID_FD"));
+    code(output, 1);
+    fs::set_permissions(broker.dir.join("s"), Permissions::from_mode(0o666)).unwrap();
+    let output = Client::spawn(&mut broker.client(&["list"])).finish();
+    assert!(String::from_utf8_lossy(&output.stderr).contains("private directory"));
+    code(output, 1);
+    broker.listener.set_nonblocking(true).unwrap();
+    assert_eq!(broker.listener.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+}
+
+#[test]
+fn rejects_wrong_version_oversize_or_broker_error() {
+    let broker = Broker::fixture();
+    for reply in [Some(json!({"op":"hello", "version":2})), None] {
+        let client = Client::spawn(&mut broker.client(&["list"]));
+        let mut socket = broker.accept();
+        assert_eq!(receive(&mut socket), json!({"op":"hello", "version":1}));
+        if let Some(reply) = reply {
+            send(&mut socket, reply);
+        } else {
+            socket.write_all(&((wire::MAX_FRAME + 1) as u32).to_be_bytes()).unwrap();
+        }
+        code(client.finish(), 1);
+        assert!(wire::read_frame(&mut socket).unwrap().is_none());
+    }
+    let client = Client::spawn(&mut broker.client(&["nap", "slot-A"]));
+    let (mut socket, _) = broker.request();
+    send(&mut socket, json!({"op":"error", "message":"nap unsupported"}));
+    let output = client.finish();
+    assert!(String::from_utf8_lossy(&output.stderr).contains("nap unsupported"));
+    assert!(output.stdout.is_empty());
+    code(output, 1);
+}
+
+#[test]
+fn new_keeps_argv_and_bytes_sizes_and_id_notification_separate() {
+    let broker = Broker::fixture();
+    let mut pty = Pty::open();
+    let saved = pty.mode();
+    let (mut id_reader, id_writer) = UnixStream::pair().unwrap();
+    id_reader.set_read_timeout(Some(WAIT)).unwrap();
+    let mut cmd = broker.client(&["new", "--", "--model", "fixture model", "", "--", "@one"]);
+    cmd.env("OSC7577_TOKEN", "synthetic-local-only").env("SYNTHETIC_ENV", "launch value");
+    let client = pty.spawn(&mut cmd, Some(id_writer.as_raw_fd()));
+    drop(id_writer);
+    let (mut socket, request) = broker.request();
+    assert_eq!(request["op"], "create");
+    assert_eq!(request["cwd"], broker.dir.canonicalize().unwrap().to_str().unwrap());
+    assert_eq!(request["argv"], json!(["--model", "fixture model", "", "--", "@one"]));
+    assert_eq!((request["cols"].as_u64(), request["rows"].as_u64()), (Some(84), Some(26)));
+    let env = request["env"].as_object().unwrap();
+    assert_eq!(env["SYNTHETIC_ENV"], "launch value");
+    assert!(!env.contains_key("OSC7577_TOKEN"));
+    assert!(!env.contains_key("LIGHT_ID_FD"));
+
+    // A resize during the blocking handshake must not be missed.
+    pty.resize(96, 31);
+    grant(&mut socket);
+    let mut id = String::new();
+    id_reader.read_to_string(&mut id).unwrap();
+    assert_eq!(id, "slot-A\n");
+    pty.raw();
+    assert_eq!(receive(&mut socket), json!({"op":"resize", "epoch":42, "cols":96, "rows":31}));
+    pty.resize(101, 32);
+    assert_eq!(receive(&mut socket), json!({"op":"resize", "epoch":42, "cols":101, "rows":32}));
+
+    let input = b"\x1bx\x03\x1a\x13\x00\xff\r\x1b[200~p\n\x1b[201~";
+    pty.master.write_all(input).unwrap();
+    let mut received = Vec::new();
+    while received.len() < input.len() {
+        let frame = receive(&mut socket);
+        assert_eq!(frame["op"], "input");
+        assert_eq!(frame["epoch"], 42);
+        received.extend(STANDARD.decode(frame["data"].as_str().unwrap()).unwrap());
+    }
+    assert_eq!(received, input);
+
+    let rendered = b"screen>\n\xff";
+    let frame = wire::encode(&json!({"op":"output", "epoch":42, "data":STANDARD.encode(rendered)})).unwrap();
+    socket.write_all(&frame[..2]).unwrap();
+    socket.write_all(&frame[2..7]).unwrap();
+    socket.write_all(&frame[7..]).unwrap();
+    assert_eq!(pty.output_through(rendered), rendered);
+    send(&mut socket, json!({"op":"exit", "code":17}));
+    code(client.finish(), 17);
+    pty.assert_restored(saved);
+    let cleanup = pty.output_through(b"\x1b[?7;25h");
+    assert!(cleanup.windows(8).any(|bytes| bytes == b"\x1b[?2031l"));
+}
+
+#[test]
+fn attach_restores_on_revoke_bad_epoch_eof_and_term() {
+    let broker = Broker::fixture();
+    for action in ["revoke", "stale", "eof", "term"] {
+        let mut pty = Pty::open();
+        let saved = pty.mode();
+        let client = pty.spawn(&mut broker.client(&["attach", "slot-A"]), None);
+        let (mut socket, request) = broker.request();
+        assert_eq!(request, json!({"op":"attach", "id":"slot-A", "cols":84, "rows":26}));
+        grant(&mut socket);
+        pty.raw();
+        let expected = match action {
+            "revoke" => {
+                send(&mut socket, json!({"op":"revoke", "epoch":42, "reason":"detached"}));
+                0
+            }
+            "stale" => {
+                send(&mut socket, json!({"op":"output", "epoch":41, "data":STANDARD.encode(b"stale")}));
+                1
+            }
+            "eof" => {
+                socket.shutdown(std::net::Shutdown::Both).unwrap();
+                1
+            }
+            "term" => {
+                assert_eq!(unsafe { libc::kill(client.pid(), libc::SIGTERM) }, 0);
+                128 + libc::SIGTERM
+            }
+            _ => unreachable!(),
+        };
+        code(client.finish(), expected);
+        pty.assert_restored(saved);
+        let cleanup = pty.output_through(b"\x1b[?7;25h");
+        assert!(!cleanup.windows(5).any(|bytes| bytes == b"stale"));
+        if action != "eof" {
+            assert!(wire::read_frame(&mut socket).unwrap().is_none());
+        }
+    }
+}
+
+#[test]
+fn suspend_restores_and_disconnects_before_stopping() {
+    let broker = Broker::fixture();
+    let pty = Pty::open();
+    let saved = pty.mode();
+    let client = pty.spawn(&mut broker.client(&["attach", "slot-A"]), None);
+    let (mut socket, _) = broker.request();
+    grant(&mut socket);
+    pty.raw();
+    assert_eq!(unsafe { libc::kill(client.pid(), libc::SIGTSTP) }, 0);
+    assert!(wire::read_frame(&mut socket).unwrap().is_none());
+    let mut status = 0;
+    until(|| unsafe { libc::waitpid(client.pid(), &mut status, libc::WUNTRACED | libc::WNOHANG) } == client.pid());
+    assert!(libc::WIFSTOPPED(status));
+    pty.assert_restored(saved);
+    assert_eq!(unsafe { libc::kill(client.pid(), libc::SIGCONT) }, 0);
+    code(client.finish(), 0);
+}

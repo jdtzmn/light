@@ -1,0 +1,290 @@
+use base64::{Engine, engine::general_purpose::STANDARD};
+use light::wire;
+use serde_json::json;
+use std::ffi::{CStr, OsStr};
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::Relaxed};
+use std::time::{Duration, Instant};
+
+const RESET: &[u8] = b"\x1b[<16u\x1b[=0;1u\x1b[>4;0m\x1b[?2004;1000;1002;1003;1004;1006l\x1b[?1049l\x1b[?2031l\x1b[?7;25h";
+const IO_TIMEOUT: Duration = Duration::from_secs(5);
+static STOP: AtomicI32 = AtomicI32::new(0);
+static RESIZE: AtomicBool = AtomicBool::new(true);
+
+extern "C" fn signal(signum: libc::c_int) {
+    if signum == libc::SIGWINCH {
+        RESIZE.store(true, Relaxed);
+    } else {
+        let _ = STOP.compare_exchange(0, signum, Relaxed, Relaxed);
+    }
+}
+
+fn install_signals() -> io::Result<()> {
+    // This runs only in the interactive CLI process, before touching termios.
+    let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+    action.sa_sigaction = signal as *const () as usize;
+    unsafe { libc::sigemptyset(&mut action.sa_mask) };
+    for signum in [libc::SIGWINCH, libc::SIGINT, libc::SIGHUP, libc::SIGTERM, libc::SIGQUIT,
+        libc::SIGTSTP, libc::SIGTTIN, libc::SIGTTOU] {
+        checked(unsafe { libc::sigaction(signum, &action, std::ptr::null_mut()) })?;
+    }
+    Ok(())
+}
+
+pub(super) struct Terminal(File);
+
+type Size = (u16, u16);
+
+impl Terminal {
+    pub(super) fn open() -> io::Result<Self> {
+        fn name(fd: RawFd) -> io::Result<Vec<u8>> {
+            let mut bytes = [0; libc::PATH_MAX as usize];
+            if unsafe { libc::ttyname_r(fd, bytes.as_mut_ptr(), bytes.len()) } != 0 {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "new and attach require a terminal on stdin and stdout"));
+            }
+            Ok(unsafe { CStr::from_ptr(bytes.as_ptr()) }.to_bytes().to_vec())
+        }
+
+        let path = name(libc::STDIN_FILENO)?;
+        if path != name(libc::STDOUT_FILENO)? {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "stdin and stdout must refer to the same terminal"));
+        }
+        // Don't set O_NONBLOCK on inherited descriptors shared with the shell.
+        let file = OpenOptions::new().read(true).write(true)
+            .custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK).open(OsStr::from_bytes(&path))?;
+        let tty = Self(file);
+        tty.require_foreground()?;
+        Ok(tty)
+    }
+
+    fn require_foreground(&self) -> io::Result<()> {
+        let group = unsafe { libc::tcgetpgrp(self.0.as_raw_fd()) };
+        if group == -1 && io::Error::last_os_error().raw_os_error() != Some(libc::ENOTTY) {
+            return Err(io::Error::last_os_error());
+        }
+        if group >= 0 && group != unsafe { libc::getpgrp() } {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "light must run in the terminal foreground"));
+        }
+        Ok(())
+    }
+
+    fn window(&self) -> io::Result<Size> {
+        let mut size: libc::winsize = unsafe { std::mem::zeroed() };
+        checked(unsafe { libc::ioctl(self.0.as_raw_fd(), libc::TIOCGWINSZ, &mut size) })?;
+        Ok((size.ws_col, size.ws_row))
+    }
+
+    pub(super) fn size(&self) -> io::Result<Size> {
+        match self.window()? {
+            (0, _) | (_, 0) => Err(io::Error::new(io::ErrorKind::InvalidInput, "terminal size is unavailable")),
+            size => Ok(size),
+        }
+    }
+
+    fn raw(&mut self) -> io::Result<Raw<'_>> {
+        self.require_foreground()?;
+        let fd = self.0.as_raw_fd();
+        let mut saved: libc::termios = unsafe { std::mem::zeroed() };
+        checked(unsafe { libc::tcgetattr(fd, &mut saved) })?;
+        let mut raw = saved;
+        unsafe { libc::cfmakeraw(&mut raw) };
+        set_termios(fd, &raw)?;
+        Ok(Raw { tty: &mut self.0, saved })
+    }
+}
+
+struct Raw<'a> {
+    tty: &'a mut File,
+    saved: libc::termios,
+}
+
+impl Drop for Raw<'_> {
+    fn drop(&mut self) {
+        let fd = self.tty.as_raw_fd();
+        // Discard unread input from the old attachment without waiting for terminal output to drain.
+        unsafe { libc::tcflush(fd, libc::TCIFLUSH) };
+        let _ = set_termios(fd, &self.saved);
+        let group = unsafe { libc::tcgetpgrp(fd) };
+        if group < 0 || group == unsafe { libc::getpgrp() } {
+            let _ = write_until(self.tty, RESET, Duration::from_millis(150), false);
+        }
+    }
+}
+
+fn set_termios(fd: RawFd, mode: &libc::termios) -> io::Result<()> {
+    // Restoration may follow a foreground-group change. Don't get stopped in tcsetattr.
+    let mut mask: libc::sigset_t = unsafe { std::mem::zeroed() };
+    let mut previous = mask;
+    unsafe {
+        libc::sigemptyset(&mut mask);
+        libc::sigaddset(&mut mask, libc::SIGTTOU);
+    }
+    checked(unsafe { libc::sigprocmask(libc::SIG_BLOCK, &mask, &mut previous) })?;
+    let result = loop {
+        match checked(unsafe { libc::tcsetattr(fd, libc::TCSANOW, mode) }) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            result => break result,
+        }
+    };
+    let unmask = checked(unsafe { libc::sigprocmask(libc::SIG_SETMASK, &previous, std::ptr::null_mut()) });
+    result.and(unmask)
+}
+
+pub(super) fn run(mut tty: Terminal, size: Size, socket: UnixStream, epoch: u64) -> io::Result<u8> {
+    install_signals()?;
+    socket.set_nonblocking(true)?;
+    let result = {
+        let raw = tty.raw()?;
+        Relay { socket, tty: raw.tty, size, epoch, frame_started: None }.run()
+    };
+    match STOP.load(Relaxed) {
+        0 => result,
+        libc::SIGTSTP | libc::SIGTTIN | libc::SIGTTOU => {
+            // V1 cannot fence stale terminal replies after resume. Suspend detached.
+            checked(unsafe { libc::raise(libc::SIGSTOP) })?;
+            Ok(0)
+        }
+        signum => Ok((128 + signum) as u8),
+    }
+}
+
+struct Relay<'a> {
+    socket: UnixStream,
+    tty: &'a mut File,
+    size: Size,
+    epoch: u64,
+    frame_started: Option<Instant>,
+}
+
+impl Relay<'_> {
+    fn run(mut self) -> io::Result<u8> {
+        loop {
+            self.frame_started = None;
+            let frame = match wire::read_frame(&mut self) {
+                Ok(Some(frame)) => frame,
+                Ok(None) => return Err(super::protocol("broker disconnected before announcing exit or revocation")),
+                Err(e) if e.kind() == io::ErrorKind::NotConnected => return Ok(0),
+                Err(e) => return Err(e),
+            };
+            match frame["op"].as_str() {
+                Some("output" | "revoke") => {
+                    if frame["epoch"].as_u64() != Some(self.epoch) {
+                        return Err(super::protocol("unexpected attachment epoch"));
+                    }
+                    if frame["op"] == "revoke" {
+                        if !frame["reason"].is_string() {
+                            return Err(super::protocol("invalid revocation reason"));
+                        }
+                        return Ok(0);
+                    }
+                    let data = frame["data"].as_str().ok_or_else(|| super::protocol("invalid output data"))?;
+                    let bytes = STANDARD.decode(data).map_err(|_| super::protocol("invalid base64 output"))?;
+                    write_until(self.tty, &bytes, IO_TIMEOUT, true)?;
+                }
+                Some("exit") => return frame["code"].as_u64().and_then(|code| u8::try_from(code).ok())
+                    .ok_or_else(|| super::protocol("invalid exit code")),
+                Some("error") => return Err(super::broker_error(&frame)),
+                _ => return Err(super::protocol("unexpected attachment frame")),
+            }
+        }
+    }
+
+    fn send(&mut self, frame: serde_json::Value) -> io::Result<()> {
+        write_until(&mut self.socket, &wire::encode(&frame)?, IO_TIMEOUT, true)
+    }
+}
+
+impl Read for Relay<'_> {
+    fn read(&mut self, target: &mut [u8]) -> io::Result<usize> {
+        loop {
+            check_stop()?;
+            if self.frame_started.is_some_and(|started| started.elapsed() >= IO_TIMEOUT) {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "incomplete broker frame"));
+            }
+            if RESIZE.swap(false, Relaxed) {
+                let mut size: libc::winsize = unsafe { std::mem::zeroed() };
+                checked(unsafe { libc::ioctl(self.tty.as_raw_fd(), libc::TIOCGWINSZ, &mut size) })?;
+                let next = (size.ws_col, size.ws_row);
+                if next.0 != 0 && next.1 != 0 && next != self.size {
+                    self.send(json!({"op":"resize", "epoch":self.epoch, "cols":next.0, "rows":next.1}))?;
+                    self.size = next;
+                }
+            }
+            let mut fds = [poll_fd(&self.socket, libc::POLLIN), poll_fd(self.tty, libc::POLLIN)];
+            poll(&mut fds)?;
+            check_stop()?;
+            if fds[1].revents != 0 {
+                let mut bytes = [0; 8192];
+                match self.tty.read(&mut bytes) {
+                    Ok(0) => return Err(io::Error::new(io::ErrorKind::NotConnected, "terminal closed")),
+                    Ok(count) => self.send(json!({"op":"input", "epoch":self.epoch, "data":STANDARD.encode(&bytes[..count])}))?,
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {},
+                    Err(e) if e.raw_os_error() == Some(libc::EIO) && fds[1].revents & libc::POLLHUP != 0 => {
+                        return Err(io::Error::new(io::ErrorKind::NotConnected, "terminal hung up"));
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            if fds[0].revents != 0 {
+                match self.socket.read(target) {
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {},
+                    Ok(count) => {
+                        if count != 0 {
+                            self.frame_started.get_or_insert_with(Instant::now);
+                        }
+                        return Ok(count);
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+    }
+}
+
+fn write_until(fd: &mut (impl Write + AsRawFd), mut bytes: &[u8], timeout: Duration, stop: bool) -> io::Result<()> {
+    let deadline = Instant::now() + timeout;
+    while !bytes.is_empty() {
+        if stop {
+            check_stop()?;
+        }
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "attachment output stalled"));
+        }
+        match fd.write(bytes) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(count) => bytes = &bytes[count..],
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {},
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => poll(&mut [poll_fd(fd, libc::POLLOUT)])?,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+fn check_stop() -> io::Result<()> {
+    if STOP.load(Relaxed) == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::new(io::ErrorKind::ConnectionAborted, "attachment interrupted"))
+    }
+}
+
+fn poll_fd(fd: &impl AsRawFd, events: libc::c_short) -> libc::pollfd {
+    libc::pollfd { fd: fd.as_raw_fd(), events, revents: 0 }
+}
+
+fn poll(fds: &mut [libc::pollfd]) -> io::Result<()> {
+    match checked(unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, 100) }) {
+        Err(e) if e.kind() == io::ErrorKind::Interrupted => Ok(()),
+        result => result,
+    }
+}
+
+fn checked(result: libc::c_int) -> io::Result<()> {
+    if result < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+}
