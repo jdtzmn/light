@@ -221,11 +221,12 @@ async function crosstalk() {
   await step('retention of closed A', async () => {
     await sleep(2000);
     result.timersLeftByA = liveTimers('A');
+    const vmWatched = config.vm ? watchVmModules('A') : [];
     result.closeA = closeOut('A');
     retain(A, firstA, secondA);
     A = firstA = secondA = undefined;
     sessions.delete('A');
-    const watched = ['A.agentSession1', 'A.agentSession2', 'A.runtime', 'A.mode', 'A.terminal'];
+    const watched = ['A.agentSession1', 'A.agentSession2', 'A.runtime', 'A.mode', 'A.terminal', ...vmWatched];
     await collect();
     await sleep(500);
     await collect();
@@ -241,6 +242,19 @@ async function crosstalk() {
       result.heapSnapshot = v8.writeHeapSnapshot(path.join(config.root, `${config.name}.heapsnapshot`));
     }
   });
+}
+
+// vm: one module record per package in A's registry; closing A must release its whole extension graph.
+function watchVmModules(sid) {
+  const labels = new Set();
+  for (const rec of vmLoader.registry(sid).records.values()) {
+    const label = `A.vm:${rec.pkg}`;
+    if (labels.has(label)) continue;
+    labels.add(label);
+    watch(label, rec.module);
+    if (config.heapSnapshot) tag(rec.module, label);
+  }
+  return [...labels];
 }
 
 // Separate frame: the closed session's objects are only reachable from here while it runs.

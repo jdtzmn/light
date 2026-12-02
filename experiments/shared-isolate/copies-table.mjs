@@ -9,7 +9,7 @@ const median = values => { const s = values.filter(v => v !== undefined).sort((a
 const mib = bytes => bytes / 2 ** 20;
 const f = (n, d = 1) => (n === undefined ? '–' : n.toFixed(d));
 
-const variants = { baseline: '', own: '-copies-own', graph: '-copies-graph', vm: '-vm' };
+const variants = { baseline: '', own: '-copies-own', graph: '-copies-graph', vm: '-vm', 'vm-share': '-vm-share' };
 const rows = {};
 console.log('## Memory, eager extension set, same cwd (median of reps; phys_footprint / RSS / heapUsed / external, MiB)\n');
 console.log('| variant | sessions | footprint | RSS | heapUsed | external | footprint reps |');
