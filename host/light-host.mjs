@@ -20,10 +20,9 @@ if (storage) {
 
 if (control) {
   // Same chunk as the CLI's main, so wrapping its prototype sees the instance main() creates.
-  const { InteractiveMode, parseArgs } = await import(`${bundle}index.js`);
+  const { InteractiveMode } = await import(`${bundle}index.js`);
   const { HostController } = await import('./controller.mjs');
   const controller = new HostController();
-  controller.parseArgs = parseArgs;
   const init = InteractiveMode.prototype.init;
   InteractiveMode.prototype.init = async function (...args) {
     controller.attach(this);

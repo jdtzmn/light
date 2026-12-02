@@ -26,7 +26,7 @@ export function request(path, op) {
     const socket = connect(path);
     let reply = '';
     socket.setEncoding('utf8');
-    socket.on('connect', () => socket.write(`${JSON.stringify(typeof op === 'string' ? { op } : op)}\n`));
+    socket.on('connect', () => socket.write(`${JSON.stringify({ op })}\n`));
     socket.on('data', chunk => { reply += chunk; });
     socket.on('end', () => {
       try { resolve(JSON.parse(reply)); } catch (error) { reject(error); }
