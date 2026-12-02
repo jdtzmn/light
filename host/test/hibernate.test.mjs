@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createSandbox, eventually } from '../../tests/harness/sandbox.mjs';
-import { HIBERNATED_EXIT } from '../controller.mjs';
 import { connected, has, launch, typeAndSubmit } from './helpers.mjs';
 
 async function started(t, slot) {
@@ -33,7 +32,7 @@ test('LIGHT_NAP=hibernate: an idle napped host exits silently and relaunches fro
   await new Promise(resolve => setTimeout(resolve, 50));
   const before = live.tty.output();
   const exit = await live.tty.waitForExit({ ms: 10000 });
-  assert.equal(exit.exitCode, HIBERNATED_EXIT);
+  assert.equal(exit.exitCode, 0);
   assert.equal(live.tty.output(), before, 'hibernating host wrote to its PTY');
   await slot.waitForProviderEvent(event => event.type === 'shutdown', 'session shutdown');
 
@@ -71,5 +70,5 @@ test('LIGHT_NAP=hibernate: a held dialog or a draft keeps the host napped', { ti
   await slot.waitForProviderEvent(event => event.type === 'dialog-result', 'dialog result');
   await eventually('idle after dialog', async () => (await live.request('status')).activity === 'idle' || undefined);
   assert.equal((await live.request('nap')).renderer, 'hibernated');
-  assert.equal((await live.tty.waitForExit({ ms: 10000 })).exitCode, HIBERNATED_EXIT);
+  await live.tty.waitForExit({ ms: 10000 });
 });

@@ -7,9 +7,6 @@ import { runInNewContext } from 'node:vm';
 setFlagsFromString('--expose-gc');
 const collect = runInNewContext('gc');
 
-// A hibernated host exits with this code (EX_TEMPFAIL) so the broker can tell it from a quit or crash.
-export const HIBERNATED_EXIT = 75;
-
 // Owns one InteractiveMode's renderer lifecycle. Napping stops only the view: the mode stays
 // subscribed to the session, so the agent loop, extensions and dialogs keep their normal paths.
 export class HostController {
@@ -92,8 +89,6 @@ export class HostController {
     const reason = this.held();
     if (reason) return { ...this.status(), reason };
     this.renderer = 'hibernated';
-    const exit = process.exit;
-    process.exit = () => exit.call(process, HIBERNATED_EXIT);
     setImmediate(() => void this.mode.shutdown({ fromSignal: true }));
     return { ...this.status(), session: this.mode.sessionManager.getSessionFile() };
   }
