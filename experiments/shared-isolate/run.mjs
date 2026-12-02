@@ -4,11 +4,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import v8 from 'node:v8';
 import { CLONE } from './sandbox.mjs';
-import { FIXTURE, PROBE, PROBE_TS, clearKnownHooks, loadExtensions, options, repointThemeCallback, nap, openSession, release, sessions, submit, view, waitFor, waitText } from './session.mjs';
+import { FIXTURE, PROBE, PROBE_TS, clearKnownHooks, createEventBus, createExtensionRuntime, loadExtensionFromFactory, loadExtensions, options, repointThemeCallback, nap, openSession, release, sessions, submit, view, waitFor, waitText } from './session.mjs';
 import { als } from './instrument.mjs';
 import { drain, install as installLedger, sessionInfo } from './ledger.mjs';
 import { closeSession, consoles, globalWrites, install as installGlobals, symbolKeys } from './session-globals.mjs';
 import { install as installHooks, makeInfo, stats as copyStats } from './hooks.mjs';
+import * as vmLoader from './vm-loader.mjs';
+import { differential } from './differential.mjs';
 
 const config = JSON.parse(process.argv[2]);
 // Extensions load through the sandbox agent dir's symlinks or their /private/tmp realpaths.
@@ -19,15 +21,28 @@ addRoot(PROBE_TS, 'probe');
 // copies: 'own' | 'graph' (per-session extension module copies + shadowed globals + ledger); ledger alone: report and drain only.
 const realConsole = { ...console };
 const where = { bases: [CLONE, process.env.PI_CODING_AGENT_DIR], probes: [PROBE, PROBE_TS], agentDir: process.env.PI_CODING_AGENT_DIR };
-const disposeOnClose = Boolean(config.copies || config.ledger);
+const disposeOnClose = Boolean(config.copies || config.ledger || config.vm);
 if (disposeOnClose) installLedger();
 if (config.copies) {
   installGlobals();
   installHooks({ mode: config.copies, ...where });
   options.copies = true;
 }
-// A closed session: drain its ledger, run its session-local process 'exit' listeners, empty its overlay.
-const closeOut = id => ({ ledger: drain(id, { dispose: disposeOnClose }), globals: config.copies ? closeSession(id) : undefined });
+// vm: per-session module registries (vm-loader.mjs), code shared; Pi's alias table captured from its own jiti.
+if (config.vm) {
+  installGlobals();
+  const aliasDir = fs.mkdtempSync('/tmp/light-vm-alias-');
+  const aliasTable = await vmLoader.captureAliases(loadExtensions, aliasDir);
+  fs.rmSync(aliasDir, { recursive: true, force: true });
+  vmLoader.configure({ aliasTable, shared: [path.join(path.dirname(FIXTURE), '../../host/node_modules/@earendil-works')], info: makeInfo(where) });
+  options.vm = vmLoader;
+}
+// A closed session: drain its ledger, run its session-local process 'exit' listeners, empty its overlay, drop its registry.
+const closeOut = id => ({
+  ledger: drain(id, { dispose: disposeOnClose }),
+  globals: config.copies || config.vm ? closeSession(id) : undefined,
+  registry: config.vm ? vmLoader.close(id) : undefined,
+});
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const log = message => harnessWrite(`[run ${config.name}] ${message}\n`);
@@ -243,7 +258,10 @@ async function memory() {
     for (let i = 0; i < count; i++) {
       const cwd = layout === 'same' ? config.cwdA : path.join(config.root, `mem-cwd-${i}`);
       fs.mkdirSync(cwd, { recursive: true });
+      const started = performance.now();
       const s = await openSession(`S${i}`, cwd);
+      (result.openMs ??= []).push(Math.round(performance.now() - started));
+      if (config.vm) (result.vmSessions ??= {})[s.id] = vmLoader.sessionStats(s.id);
       opened.push(s);
       await sleep(config.settleMs ?? 1200);
       await submit(s, `fixture fast M${i}`);
@@ -254,6 +272,8 @@ async function memory() {
   await sleep(5000);
   await collect(3);
   result.awake = process.memoryUsage();
+  result.heapCode = v8.getHeapCodeStatistics();
+  result.heapSpaces = Object.fromEntries(v8.getHeapSpaceStatistics().map(sp => [sp.space_name, sp.space_used_size]));
   await measure('awake');
   result.copyStats = copyStats;
   await step('nap all', async () => { for (const s of opened) nap(s); });
@@ -277,6 +297,7 @@ function measure(label) {
 const deadline = setTimeout(() => { log('scenario deadline hit'); finish(); }, config.deadlineMs ?? 240000);
 async function finish() {
   clearTimeout(deadline);
+  if (config.vm) result.vm = { code: vmLoader.codeStats, loader: vmLoader.stats, live: vmLoader.liveSessions(), heapCode: v8.getHeapCodeStatistics() };
   result.audit = auditReport();
   result.exits = exits;
   result.failures = failures;
@@ -334,7 +355,8 @@ async function percopy() {
   await sleep(3000);
   const info = makeInfo(where);
   const groups = new Map();
-  for (const file of S0.extensions) {
+  for (let file of S0.extensions) {
+    if (config.vm) file = file.replace(/^<inline:(.*)>$/, '$1');
     const pkg = info(fs.existsSync(file) ? fs.realpathSync(file) : file)?.pkg;
     if (pkg && pkg !== 'probe') groups.set(pkg, [...(groups.get(pkg) ?? []), file]);
   }
@@ -350,7 +372,8 @@ async function percopy() {
       for (let r = 0; r < copies; r++) {
         const sid = `P${k}x${r}`;
         sessionInfo.set(sid, { cwd: config.cwdA });
-        const loaded = await als.run({ session: sid, cwd: config.cwdA }, () => loadExtensions(files, config.cwdA));
+        // vm: the session's own module instances (state) plus the factory's registrations; code is shared.
+        const loaded = await als.run({ session: sid, cwd: config.cwdA }, () => (config.vm ? loadVm(sid, files) : loadExtensions(files, config.cwdA)));
         for (const e of loaded.errors) errors.add(e.error.slice(0, 200));
         held.push(loaded);
         await collect(3);
@@ -372,6 +395,15 @@ async function percopy() {
   await measure('percopy');
 }
 
-const scenarios = { memory, crosstalk, churn, percopy };
+async function loadVm(sid, files) {
+  const loaded = { extensions: [], errors: [] };
+  for (const file of files) {
+    try { loaded.extensions.push(await loadExtensionFromFactory(await vmLoader.loadFactory(sid, file), config.cwdA, createEventBus(), createExtensionRuntime(), file)); }
+    catch (error) { loaded.errors.push({ path: file, error: String(error?.message ?? error) }); }
+  }
+  return loaded;
+}
+
+const scenarios = { memory, crosstalk, churn, percopy, differential: () => differential({ config, result, step, check, closeOut, info: makeInfo(where) }) };
 await scenarios[config.scenario]();
 await finish();

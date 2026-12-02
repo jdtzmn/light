@@ -15,8 +15,40 @@ const { builtInExtensions } = await import(pathToFileURL(path.join(path.dirname(
 // Internal (not in Pi's public index): the loader's factory cache (core/extensions/loader.js:91-105,487-514).
 export const { clearExtensionCache, loadExtensions } = await import(pathToFileURL(path.join(path.dirname(piEntry), 'core/extensions/loader.js')).href);
 // copies: each session loads its own extension modules, so the cached factories of another session must not be reused.
-export const options = { copies: false };
-const { createAgentSessionFromServices, createAgentSessionRuntime, createAgentSessionServices, InteractiveMode, SessionManager, SettingsManager, initTheme } = pi;
+// vm: Light loads extension paths per session (vm-loader.mjs) and hands Pi the factories (options.vm = the loader).
+export const options = { copies: false, vm: undefined };
+const { createAgentSessionFromServices, createAgentSessionRuntime, createAgentSessionServices, DefaultPackageManager, InteractiveMode, SessionManager, SettingsManager, initTheme } = pi;
+export { builtInExtensions };
+export const { loadExtensionFromFactory, createExtensionRuntime } = await import(pathToFileURL(path.join(path.dirname(piEntry), 'core/extensions/loader.js')).href);
+
+// The enabled extension paths Pi's resource loader would load (resource-loader.js reload(): packageManager.resolve(),
+// enabled entries), resolved with a package manager built the way its constructor builds one.
+export const { createEventBus } = pi;
+export async function enabledExtensionPaths(cwd, settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: true })) {
+  const builtinExtensions = builtInExtensions.filter(input => typeof input !== 'function' && input.builtin === true).map(input => input.name);
+  const packageManager = new DefaultPackageManager({ cwd, agentDir, settingsManager, builtinExtensions, commandOutput: 'capture' });
+  const resolved = await packageManager.resolve();
+  return resolved.extensions.filter(r => r.enabled).map(r => r.path);
+}
+
+// Pi without its own file loading: noExtensions keeps only CLI paths (the harness files and builtin:<name> entries),
+// the user's extension files arrive as named inline factories Light loaded for this session.
+async function vmResourceOptions(id, cwd, settingsManager) {
+  const paths = await enabledExtensionPaths(cwd, settingsManager);
+  const factories = [], errors = [];
+  for (const file of paths.filter(p => !p.startsWith('builtin:'))) {
+    try { factories.push({ name: file, factory: await options.vm.loadFactory(id, file) }); }
+    catch (error) { errors.push({ type: 'error', message: `Failed to load extension "${file}" (vm): ${String(error?.stack ?? error).slice(0, 600)}` }); }
+  }
+  return {
+    errors,
+    resourceLoaderOptions: {
+      packageCommandOutput: 'capture', noExtensions: true,
+      additionalExtensionPaths: [FIXTURE, PROBE, PROBE_TS, ...paths.filter(p => p.startsWith('builtin:'))],
+      extensionFactories: [...builtInExtensions, ...factories],
+    },
+  };
+}
 
 export const FIXTURE = new URL('./fixture-provider.mjs', import.meta.url).pathname;
 export const PROBE = new URL('./probe-extension.mjs', import.meta.url).pathname;
@@ -50,11 +82,13 @@ export async function openSession(id, cwd) {
   await als.run({ session: id, cwd }, async () => {
     const createRuntime = async ({ cwd, agentDir, sessionManager, sessionStartEvent }) => {
       const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: true });
+      const vm = options.vm ? await vmResourceOptions(id, cwd, settingsManager) : undefined;
       // Serialized: two concurrent loads could take the same cache generation token and share factories.
       const services = await loading(() => createAgentSessionServices({
         cwd, agentDir, settingsManager,
-        resourceLoaderOptions: { packageCommandOutput: 'capture', additionalExtensionPaths: [FIXTURE, PROBE, PROBE_TS], extensionFactories: builtInExtensions },
+        resourceLoaderOptions: vm?.resourceLoaderOptions ?? { packageCommandOutput: 'capture', additionalExtensionPaths: [FIXTURE, PROBE, PROBE_TS], extensionFactories: builtInExtensions },
       }));
+      if (vm) services.diagnostics.push(...vm.errors);
       const model = services.modelRuntime.getModel('light-fixture', 'synthetic-v1');
       const created = await createAgentSessionFromServices({ services, sessionManager, sessionStartEvent, model });
       const loaded = services.resourceLoader.getExtensions();
