@@ -42,9 +42,30 @@ export function terminal(command, args, { cwd, env }) {
       active.getLine(active.viewportY + row)?.translateToString(true) ?? '');
     return { active: active.type, cursor: [active.cursorX, active.cursorY], rows };
   }
+  // The viewport cell by cell: text rows plus, per row, runs of `column:fg/bg/flags` styles.
+  function cells() {
+    const { active } = xterm.buffer;
+    const cell = active.getNullCell();
+    const styles = Array.from({ length: xterm.rows }, (_, row) => {
+      const line = active.getLine(active.viewportY + row);
+      const runs = [];
+      let last;
+      for (let x = 0; line && x < xterm.cols; x++) {
+        line.getCell(x, cell);
+        const flags = [cell.isBold(), cell.isDim(), cell.isItalic(), cell.isUnderline(), cell.isInverse(),
+          cell.isStrikethrough(), cell.isInvisible()].map(Number).join('');
+        const style = `${cell.getFgColorMode()}.${cell.getFgColor()}/${cell.getBgColorMode()}.${cell.getBgColor()}/${flags}`;
+        if (style !== last) runs.push(`${x}:${style}`);
+        last = style;
+      }
+      return runs.join(' ');
+    });
+    return { ...screen(), size: [xterm.cols, xterm.rows], styles };
+  }
   const diagnostic = () => JSON.stringify({ ...screen(), exit, rawTail: raw.slice(-1200) });
   return {
     screen,
+    cells,
     trace: () => ({ ...screen(), exit, raw, sent, droppedOutputCharacters: lostBytes }),
     observe(callback) {
       observers.add(callback);

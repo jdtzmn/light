@@ -2,14 +2,14 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { answerScreen, cellLine, typeAndSubmit } from '../harness/terminal.mjs';
 
-const event = (slot, type, marker) => slot.waitForProviderEvent(
+export const event = (slot, type, marker) => slot.waitForProviderEvent(
   entry => entry.type === type && (marker === undefined || entry.marker === marker), `${type}${marker ? ` ${marker}` : ''}`,
 );
 const records = (slot, type, marker) => slot.events().filter(entry => entry.type === type && (marker === undefined || entry.marker === marker));
 const text = message => typeof message.content === 'string' ? message.content : message.content
   .filter(block => block.type === 'text').map(block => block.text).join('');
 const question = screen => screen.rows.some(row => /FIXTURE-QUESTION/.test(row));
-const markerFor = (seed, name) => `S${createHash('sha256').update(`${seed}:${name}`).digest('hex').slice(0, 10)}`;
+export const markerFor = (seed, name) => `S${createHash('sha256').update(`${seed}:${name}`).digest('hex').slice(0, 10)}`;
 
 export function assertIndependentScreen(screen, forbidden) {
   assert.ok(!screen.rows.some(row => row.includes(forbidden)), `misrouted ${forbidden} in terminal cells`);
@@ -29,7 +29,7 @@ export function assertTurn(history, events, kind, marker) {
   return expectedMessages;
 }
 
-async function open(adapter, slot, label) {
+export async function open(adapter, slot, label) {
   const live = await adapter.open(slot, label);
   const start = await event(slot, 'session-start');
   assert.equal(start.historyPath, slot.historyPath);
@@ -47,7 +47,7 @@ async function completed(slot, tty, kind, marker, profile) {
   return { frame, turn: assertTurn(slot.history(), slot.events(), kind, marker) };
 }
 
-async function quit(adapter, live, slot) {
+export async function quit(adapter, live, slot) {
   await adapter.quit(live);
   await event(slot, 'shutdown');
   assert.equal(records(slot, 'shutdown').length, 1);

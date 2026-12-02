@@ -5,8 +5,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createAdapter } from './adapters.mjs';
 import { createSandbox, pins } from './sandbox.mjs';
 import { geometry } from './terminal.mjs';
-import { scenarios } from '../scenarios/parity.mjs';
+import { scenarios as parity } from '../scenarios/parity.mjs';
+import { screenScenarios } from '../scenarios/screens.mjs';
 
+const scenarios = { ...parity, ...screenScenarios };
 const harness = fileURLToPath(new URL('.', import.meta.url));
 const quote = value => `'${String(value).replaceAll("'", "'\\''")}'`;
 
@@ -25,7 +27,7 @@ async function run(name, target, seed, profile, stock) {
     assert.equal(process.versions.node, pins.node, 'use the pinned Node binary');
     const adapter = await createAdapter(target, sandbox, diagnostics, cleanup);
     const actual = await scenarios[name](sandbox, adapter);
-    if (stock) assert.deepEqual(actual, stock, 'semantic answer cells / normalized JSONL differ from uninterrupted stock Pi');
+    if (stock) assert.deepEqual(actual, stock, 'final screen cells / normalized JSONL differ from uninterrupted stock Pi');
     return actual;
   } catch (error) {
     failure = error;
