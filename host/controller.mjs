@@ -117,8 +117,10 @@ export class HostController {
     if (this.renderer !== 'napped') return this.refuse('renderer is starting');
     // handleEvent kept the live assistant message and its tool rows while napped; keep them.
     const live = mode.streamingComponent ? [...mode.pendingTools] : [];
-    mode.rebuildChatFromMessages();
-    mode.chatContainer.children.unshift(...this.launchNotices ?? []);
+    // Pi's rebuildChatFromMessages, with launch notices first: the transcript spaces itself from them as at launch.
+    mode.chatContainer.clear();
+    for (const notice of this.launchNotices ?? []) mode.chatContainer.addChild(notice);
+    mode.renderSessionEntries(mode.sessionManager.buildContextEntries());
     if (mode.streamingComponent) mode.chatContainer.addChild(mode.streamingComponent);
     for (const [id, component] of live) {
       if (mode.pendingTools.has(id)) continue;
