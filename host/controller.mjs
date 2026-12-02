@@ -12,8 +12,6 @@ const collect = runInNewContext('gc');
 export class HostController {
   renderer = 'starting';
   serial = Promise.resolve();
-  // LIGHT_NAP=hibernate: a napped session holding nothing exits; the broker relaunches it with --session.
-  hibernates = process.env.LIGHT_NAP === 'hibernate';
 
   // Plugin widgets by key, as set: napping disposes their views and wake rebuilds them from these.
   widgets = new Map();
@@ -54,8 +52,7 @@ export class HostController {
 
   nap() {
     const mode = this.mode;
-    if (this.renderer === 'hibernated') return this.status();
-    if (this.renderer === 'napped') return this.hibernates ? this.hibernate() : this.status();
+    if (this.renderer === 'napped') return this.status();
     if (this.renderer !== 'awake') return this.refuse('renderer is starting');
     if (mode.isShuttingDown) return this.refuse('shutting down');
     this.renderer = 'napped';
@@ -68,29 +65,7 @@ export class HostController {
     // Collect once the current render and event stacks have unwound, so the old view is unreachable.
     // A plain gc() frees the heap but V8 keeps the pages; last-resort compacts and returns them.
     setTimeout(() => collect({ type: 'major', execution: 'sync', flavor: 'last-resort' }), 0);
-    return this.hibernates ? this.hibernate() : this.status();
-  }
-
-  // What a relaunch from the session file would lose, or undefined when nothing.
-  held() {
-    const { session, sessionManager, editor } = this.mode;
-    const activity = this.status().activity;
-    if (activity !== 'idle') return `session is ${activity}`;
-    if (session.isStreaming || session.isCompacting || session.isBashRunning || session.isRetrying) return 'session is busy';
-    const { steering, followUp } = this.mode.getAllQueuedMessages();
-    if (steering.length || followUp.length) return 'messages are queued';
-    if ((editor.getExpandedText?.() ?? editor.getText()).trim()) return 'editor holds a draft';
-    if (!sessionManager.flushed || !sessionManager.getSessionFile()) return 'session is not on disk yet';
-  }
-
-  // Napped and holding nothing: exit like a signal shutdown (extensions get session_shutdown, no resume hint).
-  // Output stays muted, so the PTY sees nothing. A held session stays napped; the broker may nap again later.
-  hibernate() {
-    const reason = this.held();
-    if (reason) return { ...this.status(), reason };
-    this.renderer = 'hibernated';
-    setImmediate(() => void this.mode.shutdown({ fromSignal: true }));
-    return { ...this.status(), session: this.mode.sessionManager.getSessionFile() };
+    return this.status();
   }
 
   // Drop everything that only exists to draw the transcript; wake rebuilds it from the session.
@@ -113,7 +88,6 @@ export class HostController {
   wake() {
     const mode = this.mode;
     if (this.renderer === 'awake') return this.status();
-    if (this.renderer === 'hibernated') return this.refuse('hibernated; relaunch with --session');
     if (this.renderer !== 'napped') return this.refuse('renderer is starting');
     // handleEvent kept the live assistant message and its tool rows while napped; keep them.
     const live = mode.streamingComponent ? [...mode.pendingTools] : [];
@@ -202,7 +176,7 @@ export class HostController {
   }
 
   quit() {
-    if (this.quitting || this.renderer === 'hibernated') return this.status();
+    if (this.quitting) return this.status();
     this.quitting = true;
     const result = this.status();
     if (this.renderer === 'napped') {
