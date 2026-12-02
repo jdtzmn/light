@@ -7,6 +7,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import tty from 'node:tty';
 import { fileURLToPath } from 'node:url';
 import { parentPort, workerData } from 'node:worker_threads';
+import { disableSuspend, installSessionShims } from './session-shims.mjs';
 
 const bundle = new URL('./', import.meta.resolve('@earendil-works/pi-coding-agent')).href + 'bundle/';
 const { cwd, columns, rows } = workerData;
@@ -34,16 +35,16 @@ fs.writeSync = (fd, data, ...rest) => {
 const isatty = tty.isatty;
 tty.isatty = fd => fd === 0 || fd === 1 || fd === 2 || isatty(fd);
 syncBuiltinESMExports();
-// Workers share the OS cwd and cannot chdir; Pi reads its cwd through process.cwd().
-process.cwd = () => cwd;
-// refreshTerminalDimensions() signals the whole host; a worker's size only changes via resize.
-const kill = process.kill;
-process.kill = (pid, signal) => pid === process.pid && signal === 'SIGWINCH' ? true : kill(pid, signal);
+// Workers share the OS cwd and signals with the host; a worker's process.exit already ends only it.
+const exit = process.exit;
+const session = { cwd, stdin, stdout, stderr, exit: code => exit.call(process, code) };
+installSessionShims(() => session);
 process.argv[1] = fileURLToPath(`${bundle}cli.js`);
 
 const { InteractiveMode } = await import(`${bundle}index.js`);
 const { HostController } = await import('./controller.mjs');
 const controller = new HostController();
+disableSuspend(InteractiveMode);
 const init = InteractiveMode.prototype.init;
 InteractiveMode.prototype.init = async function (...args) {
   controller.attach(this);

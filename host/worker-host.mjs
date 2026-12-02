@@ -17,6 +17,10 @@ const control = process.env.LIGHT_HOST_CONTROL;
 // shortcut: output while no client is attached is kept up to this cap, then dropped; the broker
 // redraws on attach anyway. Upgrade to backpressure (pause the worker) if output loss ever matters.
 const DETACHED_OUTPUT_LIMIT = 1024 * 1024;
+// A worker that runs out of heap ends alone (ERR_WORKER_OUT_OF_MEMORY) instead of taking the host down.
+const resourceLimits = { maxOldGenerationSizeMb: Number(process.env.LIGHT_WORKER_HEAP_MB) || 2048 };
+// On SIGTERM or SIGHUP each session gets Pi's own quit (session_shutdown runs) before this deadline.
+const SHUTDOWN_TIMEOUT = 5000;
 const sessions = new Map();
 
 function spawnSession({ session, args = [], cwd, env = process.env, columns = 80, rows = 24, storage }) {
@@ -29,7 +33,7 @@ function spawnSession({ session, args = [], cwd, env = process.env, columns = 80
     lease = acquireSlotLease(storage);
     env.PI_CODING_AGENT_SESSION_DIR = lease.directory;
   }
-  const worker = new Worker(entry, { argv: args, env, workerData: { cwd, columns, rows }, stdin: true, stdout: true, stderr: true });
+  const worker = new Worker(entry, { argv: args, env, workerData: { cwd, columns, rows }, resourceLimits, stdin: true, stdout: true, stderr: true });
   const state = { worker, lease, client: undefined, pending: [], pendingBytes: 0, replies: new Map(), serial: 0, exitCode: undefined, waiters: [] };
   sessions.set(session, state);
   // Like a PTY, stdout and stderr share the one terminal.
@@ -128,9 +132,16 @@ const server = createServer(socket => {
   socket.on('data', onData);
 });
 server.listen(control);
+let stopping = false;
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
   process.on(signal, async () => {
+    if (stopping) return;
+    stopping = true;
     server.close();
+    const exited = [...sessions.values()].map(state => new Promise(resolve => state.worker.once('exit', resolve)));
+    for (const state of sessions.values()) void forward(state, 'quit');
+    const deadline = new Promise(resolve => setTimeout(resolve, SHUTDOWN_TIMEOUT).unref());
+    await Promise.race([Promise.all(exited), deadline]);
     await Promise.all([...sessions.values()].map(state => state.worker.terminate()));
     process.exit(0);
   });
