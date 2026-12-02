@@ -1,0 +1,63 @@
+// Stand-in for host/worker-session.mjs in broker tests: stub-host.mjs's line program as one worker of
+// host/worker-host.mjs. It reports a relaunch argv that resumes a transcript file, which holds the
+// echoed lines (so a session that has echoed nothing has no file to resume).
+import fs from "node:fs";
+import path from "node:path";
+import { parentPort, workerData } from "node:worker_threads";
+
+const state = { renderer: "awake", activity: "idle", redraws: 0, columns: workerData.columns, rows: workerData.rows };
+const size = () => `size ${state.columns}x${state.rows}`;
+const say = (line) => process.stdout.write(`${line}\r\n`);
+process.cwd = () => workerData.cwd;
+
+const argv = process.argv.slice(2);
+const flag = argv.indexOf("--session");
+const transcript = flag === -1 ? path.join(process.env.PI_CODING_AGENT_SESSION_DIR, "stub.jsonl") : argv[flag + 1];
+const args = flag === -1 ? argv : argv.filter((_, index) => index !== flag && index !== flag + 1);
+parentPort.postMessage({ type: "relaunch", session: transcript, args: [...args, "--session", transcript] });
+
+parentPort.on("message", (message) => {
+  if (message.type === "resize") {
+    Object.assign(state, { columns: message.columns, rows: message.rows });
+    return say(size());
+  }
+  const { op } = message;
+  if (op === "redraw") {
+    state.renderer = "awake";
+    say(`[redraw ${++state.redraws}] ${size()}`);
+  } else if (op === "nap") {
+    state.renderer = "napped";
+  } else if (op === "wake") {
+    state.renderer = "awake";
+    say("[woke]");
+  } else if (op === "focus" && process.env.STUB_REFUSE_FOCUS) {
+    return parentPort.postMessage({ type: "reply", id: message.id, reply: { ok: false, reason: "focus refused by stub" } });
+  }
+  parentPort.postMessage({ type: "reply", id: message.id, reply: { ok: true, renderer: state.renderer, activity: state.activity, reason: `stub ${op}` } });
+  if (op === "quit") setImmediate(() => process.exit(0));
+});
+
+say(`ready ${size()} argv=${JSON.stringify(argv)}`);
+if (fs.existsSync(transcript)) say(`history ${JSON.stringify(fs.readFileSync(transcript, "utf8").split("\n").filter(Boolean))}`);
+
+let line = "";
+process.stdin.on("data", (chunk) => {
+  for (const char of chunk.toString("utf8")) {
+    if (char !== "\r" && char !== "\n") { line += char; continue; }
+    const [command, arg] = line.split(" ");
+    line = "";
+    if (command === "exit") process.exit(Number(arg));
+    else if (command === "env") {
+      const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+        key.startsWith("LIGHT_") || key.startsWith("STUB_") || key === "OSC7577_TOKEN" || key === "NODE_OPTIONS"));
+      const mode = (fs.statSync(process.env.LIGHT_STORAGE_ROOT).mode & 0o777).toString(8);
+      say(`env ${JSON.stringify({ env, storageMode: mode, cwd: process.cwd() })}`);
+    } else if (command === "size") say(size());
+    else if (command === "flood") say("x".repeat(Number(arg)) + "<flood-end>");
+    else {
+      const text = `${command}${arg === undefined ? "" : ` ${arg}`}`;
+      fs.appendFileSync(transcript, `${text}\n`);
+      say(`echo:${text}`);
+    }
+  }
+});

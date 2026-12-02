@@ -33,7 +33,19 @@ The default host is **one dedicated Pi Node process per session, on its own PTY,
 
 ## Broker → host contract
 
-Broker spawns `$LIGHT_NODE $LIGHT_PI_HOST(=host/light-host.mjs) ...piArgs` on a fresh PTY (setsid + controlling tty)
+`LIGHT_HOST_MODEL` picks the host: `worker` (default) or `dedicated`.
+
+**Worker (default).** The broker runs a pool of shards, `$LIGHT_NODE $LIGHT_WORKER_HOST(=host/worker-host.mjs)`, each
+holding at most `LIGHT_SESSIONS_PER_HOST` (default 5) sessions as Node workers. A new shard starts when every shard is
+full; an empty shard stops. Protocol on the shard's `LIGHT_HOST_CONTROL` is documented at the top of
+`host/worker-host.mjs`: `spawn` creates, one long-lived `attach` connection per session carries terminal bytes, `resize`
+is a control op, other control ops name their `session`, and `wait` streams `{relaunch:{session,args}}` then the exit
+code. `hostPid` in grants and `list` is the shard pid. If a shard process dies, each of its sessions whose Pi session
+file exists is relaunched into one new shard with its reported `--session <file>` argv; its writer gets a new `grant`
+(higher epoch, `light` follows it) and a cleared screen, and input sent under the old epoch is dropped. Sessions
+without a session file exit with the shard's status (128+signal). There is no idle relaunch.
+
+**Dedicated.** Broker spawns `$LIGHT_NODE $LIGHT_PI_HOST(=host/light-host.mjs) ...piArgs` on a fresh PTY (setsid + controlling tty)
 with env:
 - `LIGHT_HOST_CONTROL=<unix socket path>` — host listens; one NDJSON request per connection:
   `{op:"status"|"redraw"|"nap"|"wake"|"focus"|"quit"}` → `{ok, renderer:"starting"|"awake"|"napped", activity:"idle"|"working"|"blocked"|"error", reason?}`.

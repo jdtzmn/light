@@ -223,6 +223,9 @@ impl Relay<'_> {
                     write_until(self.tty, &bytes, IO_TIMEOUT, true)?;
                 }
                 Some("ok") if self.detaching => return Ok(0),
+                // The session's host crashed and was relaunched: later frames carry the new epoch.
+                Some("grant") => self.epoch = frame["epoch"].as_u64().filter(|&epoch| epoch > self.epoch)
+                    .ok_or_else(|| super::protocol("invalid attachment grant"))?,
                 Some("exit") => return frame["code"].as_u64().and_then(|code| u8::try_from(code).ok())
                     .ok_or_else(|| super::protocol("invalid exit code")),
                 Some("error") => return Err(super::broker_error(&frame)),
