@@ -15,8 +15,9 @@ export const HIBERNATED_EXIT = 75;
 export class HostController {
   renderer = 'starting';
   serial = Promise.resolve();
-  // LIGHT_NAP=hibernate: a napped session holding nothing exits; the broker relaunches it with --session.
-  hibernates = process.env.LIGHT_NAP === 'hibernate';
+  // Nap level when a request names none. LIGHT_NAP=hibernate: a napped session holding nothing exits;
+  // the broker relaunches it with the reply's argv.
+  level = process.env.LIGHT_NAP === 'hibernate' ? 'hibernate' : 'nap';
 
   // Plugin widgets by key, as set: napping disposes their views and wake rebuilds them from these.
   widgets = new Map();
@@ -55,10 +56,11 @@ export class HostController {
 
   refuse(reason) { return { ...this.status(), ok: false, reason }; }
 
-  nap() {
+  nap(level = this.level) {
     const mode = this.mode;
+    const settle = () => level === 'hibernate' ? this.hibernate() : this.status();
     if (this.renderer === 'hibernated') return this.status();
-    if (this.renderer === 'napped') return this.hibernates ? this.hibernate() : this.status();
+    if (this.renderer === 'napped') return settle();
     if (this.renderer !== 'awake') return this.refuse('renderer is starting');
     if (mode.isShuttingDown) return this.refuse('shutting down');
     this.renderer = 'napped';
@@ -71,7 +73,7 @@ export class HostController {
     // Collect once the current render and event stacks have unwound, so the old view is unreachable.
     // A plain gc() frees the heap but V8 keeps the pages; last-resort compacts and returns them.
     setTimeout(() => collect({ type: 'major', execution: 'sync', flavor: 'last-resort' }), 0);
-    return this.hibernates ? this.hibernate() : this.status();
+    return settle();
   }
 
   // What a relaunch from the session file would lose, or undefined when nothing.
@@ -91,11 +93,14 @@ export class HostController {
   hibernate() {
     const reason = this.held();
     if (reason) return { ...this.status(), reason };
+    const session = this.mode.sessionManager.getSessionFile();
+    const { model, thinkingLevel } = this.mode.session;
+    const relaunch = relaunchArgs(this.parseArgs, process.argv.slice(2), session, model, thinkingLevel);
     this.renderer = 'hibernated';
     const exit = process.exit;
     process.exit = () => exit.call(process, HIBERNATED_EXIT);
     setImmediate(() => void this.mode.shutdown({ fromSignal: true }));
-    return { ...this.status(), session: this.mode.sessionManager.getSessionFile() };
+    return { ...this.status(), session, relaunch };
   }
 
   // Drop everything that only exists to draw the transcript; wake rebuilds it from the session.
@@ -219,12 +224,14 @@ export class HostController {
     return result;
   }
 
-  dispatch(op) {
+  dispatch(op, level) {
     const run = () => {
       switch (op) {
         case 'status': return this.status();
         case 'redraw': this.reattach(); return this.status();
-        case 'nap': return this.nap();
+        case 'nap':
+          if (level !== undefined && level !== 'nap' && level !== 'hibernate') return this.refuse(`unknown nap level ${level}`);
+          return this.nap(level);
         case 'wake': case 'focus': return this.wake();
         case 'quit': return this.quit();
         default: return this.refuse(`unknown op ${op}`);
@@ -248,7 +255,8 @@ export class HostController {
         socket.removeAllListeners('data');
         let reply;
         try {
-          reply = await this.dispatch(JSON.parse(buffer.slice(0, end)).op);
+          const { op, level } = JSON.parse(buffer.slice(0, end));
+          reply = await this.dispatch(op, level);
         } catch (error) {
           reply = { ...this.status(), ok: false, reason: error.message };
         }
@@ -261,4 +269,38 @@ export class HostController {
       server.listen(path, () => resolve(server));
     });
   }
+}
+
+// Flags a relaunch from the session file must not repeat: they pick or start another session, rename it
+// again (--name appends a session_info entry over any later /name), or they would override a /model or
+// thinking change made since launch (the current values are appended instead).
+const SESSION_FLAGS = new Set(['--continue', '-c', '--resume', '-r', '--no-session', '--session', '--session-id', '--fork', '--name', '-n']);
+const CURRENT_FLAGS = new Set(['--provider', '--model', '--thinking']);
+
+// The launch argv without its session choice, initial messages and @files, plus the current model and
+// --session <file>. Pi's parseArgs decides what each word is and whether a flag takes the next word.
+export function relaunchArgs(parseArgs, argv, session, model, thinkingLevel) {
+  const kept = [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--') break;
+    const width = takesNext(parseArgs, arg, argv[i + 1]) ? 2 : 1;
+    const { messages, fileArgs } = parseArgs([arg]);
+    const positional = messages.includes(arg) || fileArgs.includes(arg.slice(1));
+    if (!positional && !SESSION_FLAGS.has(arg) && !(model && CURRENT_FLAGS.has(arg))) kept.push(...argv.slice(i, i + width));
+    i += width - 1;
+  }
+  if (model) kept.push('--provider', model.provider, '--model', model.id);
+  if (model && thinkingLevel) kept.push('--thinking', thinkingLevel);
+  return [...kept, '--session', session];
+}
+
+// Pi decides from the next word's prefix alone (-, ---, @ or plain), so a probe with the same prefix shows
+// whether the flag consumes it: an unconsumed probe surfaces as a message, @file, unknown flag or diagnostic.
+function takesNext(parseArgs, arg, next) {
+  if (next === undefined) return false;
+  const probe = next.startsWith('---') ? '---\0' : next.startsWith('-') ? '-\0' : next.startsWith('@') ? '@\0' : '\0';
+  const parsed = parseArgs([arg, probe]);
+  return !(parsed.messages.includes(probe) || parsed.fileArgs.includes('\0') || parsed.unknownFlags.has('-\0')
+    || parsed.diagnostics.some(({ message }) => message.includes('-\0')));
 }
