@@ -81,7 +81,19 @@ export async function createAdapter(target, sandbox, diagnostics, cleanup) {
       return { id: item.id, tty, slot, label };
     },
     async quit(live) {
-      await quit(live);
+      try { await quit(live); } catch (error) {
+        // Record who is still running: the broker's slot and the host process tree.
+        const host = (await list().catch(() => []))[0]?.hostPid;
+        const { stdout } = await exec('ps', ['-A', '-o', 'pid,ppid,stat,wchan,command']).catch(() => ({ stdout: '' }));
+        // Pi retitles its process, so match the host by pid rather than by command.
+        const tree = stdout.split('\n').filter(line => /light/.test(line) || (host && line.trim().split(/\s+/).slice(0, 2).includes(String(host))));
+        diagnostics.commands.push({ args: ['ps', String(host)], stdout: tree.join('\n') });
+        if (host) {
+          const sample = await exec('sample', [String(host), '1']).catch(error => ({ stdout: String(error) }));
+          diagnostics.commands.push({ args: ['sample', String(host)], stdout: sample.stdout.slice(0, 20000) });
+        }
+        throw error;
+      }
       await eventually(`${live.label}: removed slot after /quit`, async () => !(await list()).some(entry => entry.id === live.id));
     },
     async detach(live) {
