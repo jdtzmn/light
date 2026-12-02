@@ -6,7 +6,6 @@
   "description": "Host bake-off scripts; they load Pi, node-pty and xterm from ../../host, so run npm ci there first.",
   "scripts": {
     "bench": "node benchmark.mjs",
-    "hibernate": "node hibernate.mjs",
     "worker-release": "node worker-release.mjs"
   }
 }

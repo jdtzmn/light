@@ -4,10 +4,11 @@ Phase 1 of `docs/plans/pi-server-implementation.md`: measure the host models
 before the broker commits to one.
 
 **Recommendation.** Keep the dedicated host (A) as the only host the broker
-runs. Do not promote the worker host (B): it misses the 2× idle budget. Promote
-hibernate (C) as an opt-in nap level for idle, detached sessions. It is the
-only model that frees a slot's memory. Plain nap stays the level for sessions
-that hold anything.
+runs. Do not promote the worker host (B): it misses the 2× idle budget.
+
+**Decision (2026-12-01): hibernate (C) is not adopted.** The user declined it.
+Its code was reverted. The measurements below are kept for the record. Plain
+nap is the only nap level.
 
 | Budget (phase 6) | A dedicated | B worker per session | C hibernate |
 |---|---|---|---|
