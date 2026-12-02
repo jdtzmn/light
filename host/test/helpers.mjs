@@ -79,6 +79,7 @@ export function terminal(command, args, { cwd, env }) {
     output: () => bytes,
     write: data => pty.write(data),
     clearLocal: () => show('\x1b[2J'),
+    resize: (cols, rows) => { pty.resize(cols, rows); term.resize(cols, rows); },
     waitForScreen: (description, predicate, options) => eventually(description, () => {
       const value = screen();
       if (pending === 0 && predicate(value)) return value;

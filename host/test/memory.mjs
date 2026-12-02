@@ -23,6 +23,9 @@ try {
     samples.push({ label, ...memory(live.tty.pid) });
   };
   await sample('awake');
+  // Baseline for napping: how far V8's own memory reducer shrinks an idle awake host.
+  await new Promise(resolve => setTimeout(resolve, 60000));
+  await sample('awake idle 60s');
   await live.request('nap');
   await sample('napped');
   await live.request('wake');

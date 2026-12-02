@@ -40,7 +40,8 @@ export class HostController {
     this.discardInput();
     this.releaseView();
     // Collect once the current render and event stacks have unwound, so the old view is unreachable.
-    setTimeout(collect, 0);
+    // A plain gc() frees the heap but V8 keeps the pages; last-resort compacts and returns them.
+    setTimeout(() => collect({ type: 'major', execution: 'sync', flavor: 'last-resort' }), 0);
     return this.status();
   }
 
@@ -90,6 +91,12 @@ export class HostController {
 
   redraw() {
     if (this.renderer !== 'awake') return;
+    // The broker resizes the PTY just before asking; its SIGWINCH may not have landed yet.
+    const [columns, rows] = process.stdout.getWindowSize?.() ?? [];
+    if (columns && (columns !== process.stdout.columns || rows !== process.stdout.rows)) {
+      Object.assign(process.stdout, { columns, rows });
+      process.stdout.emit('resize');
+    }
     this.mode.ui.invalidate();
     this.mode.ui.requestRender(true);
   }

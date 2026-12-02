@@ -72,6 +72,23 @@ test('nap while streaming, then wake shows the completed answer', { timeout: 300
   assert.equal(slot.events().filter(event => event.type === 'request').length, 1);
 });
 
+test('wake mid-turn keeps streaming into one live message', { timeout: 30000 }, async t => {
+  const sandbox = createSandbox();
+  t.after(() => sandbox.dispose());
+  const slot = sandbox.session('midturn');
+  const live = await started(t, slot);
+  await typeAndSubmit(live.tty, 'fixture park B');
+  await live.tty.waitForScreen('first chunk', screen => has(screen, 'B-chunk1'));
+  assert.equal((await live.request('nap')).renderer, 'napped');
+  assert.equal((await live.request('wake')).activity, 'working');
+  await live.tty.waitForScreen('chunk after wake', screen => has(screen, 'B-chunk1'));
+  slot.release('B');
+  const screen = await live.tty.waitForScreen('completed', screen => has(screen, 'B-complete'));
+  const rows = screen.rows.filter(row => row.includes('B-chunk1'));
+  assert.equal(rows.length, 1, `assistant message drawn ${rows.length} times`);
+  assert.match(rows[0], /B-chunk1 B-complete/);
+});
+
 test('a dialog raised while napped is held and shown on wake', { timeout: 30000 }, async t => {
   const sandbox = createSandbox();
   t.after(() => sandbox.dispose());
@@ -124,6 +141,22 @@ test('redraw repaints a blank screen; nap and wake are idempotent', { timeout: 3
   assert.equal((await live.request('wake')).renderer, 'awake');
   const unknown = await live.request('bogus');
   assert.equal(unknown.ok, false);
+});
+
+test('wake and redraw lay out at the size the PTY has now', { timeout: 30000 }, async t => {
+  const sandbox = createSandbox();
+  t.after(() => sandbox.dispose());
+  const live = await started(t, sandbox.session('resize'));
+  // Grow rather than shrink, so a full-width rule can only come from a repaint, not from reflow.
+  const ruled = columns => screen => screen.rows.some(row => row.includes('\u2500'.repeat(columns)));
+  assert.equal((await live.request('nap')).renderer, 'napped');
+  live.tty.resize(120, 30);
+  assert.equal((await live.request('wake')).renderer, 'awake');
+  await live.tty.waitForScreen('woke at 120 columns', ruled(120));
+
+  live.tty.resize(140, 30);
+  assert.equal((await live.request('redraw')).ok, true);
+  await live.tty.waitForScreen('redrawn at 140 columns', ruled(140));
 });
 
 for (const napped of [false, true]) {
