@@ -78,7 +78,8 @@ export function terminal(command, args, { cwd, env }) {
     screen,
     output: () => bytes,
     write: data => pty.write(data),
-    clearLocal: () => show('\x1b[2J'),
+    // Full reset (RIS): blank screen, normal buffer and default modes, as a fresh client's terminal.
+    clearLocal: () => show('\x1bc'),
     resize: (cols, rows) => { pty.resize(cols, rows); term.resize(cols, rows); },
     waitForScreen: (description, predicate, options) => eventually(description, () => {
       const value = screen();

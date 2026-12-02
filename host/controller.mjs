@@ -13,7 +13,23 @@ export class HostController {
   renderer = 'starting';
   serial = Promise.resolve();
 
-  attach(mode) { this.mode ??= mode; }
+  // Plugin widgets by key, as set: napping disposes their views and wake rebuilds them from these.
+  widgets = new Map();
+
+  attach(mode) {
+    if (this.mode) return;
+    this.mode = mode;
+    const set = mode.setExtensionWidget.bind(mode);
+    const clear = mode.clearExtensionWidgets.bind(mode);
+    this.showWidgets = () => { for (const [key, args] of this.widgets) set(key, ...args); };
+    this.hideWidgets = clear;
+    mode.setExtensionWidget = (key, content, options) => {
+      if (content === undefined) this.widgets.delete(key);
+      else this.widgets.set(key, [content, options]);
+      if (this.renderer !== 'napped') set(key, content, options);
+    };
+    mode.clearExtensionWidgets = () => { this.widgets.clear(); clear(); };
+  }
 
   ready(mode) {
     if (mode === this.mode && this.renderer === 'starting') this.renderer = 'awake';
@@ -38,6 +54,7 @@ export class HostController {
     mode.ui.stop({ preserveScreen: true });
     this.muteOutput();
     this.discardInput();
+    this.hideWidgets();
     this.releaseView();
     // Collect once the current render and event stacks have unwound, so the old view is unreachable.
     // A plain gc() frees the heap but V8 keeps the pages; last-resort compacts and returns them.
@@ -78,15 +95,30 @@ export class HostController {
     this.restoreInput();
     this.restoreOutput();
     this.renderer = 'awake';
+    this.showWidgets();
+    this.startTerminal();
+    mode.updatePendingMessagesDisplay();
+    this.redraw();
+    return this.status();
+  }
+
+  // Terminal setup as Pi's switchTuiMode restarts it: alternate screen, keyboard protocol, paste, progress.
+  startTerminal() {
+    const mode = this.mode;
     mode.ui.start();
     mode.themeController.rebindTui();
     mode.rebindExtensionTerminalInputListeners();
     if (mode.settingsManager.getShowTerminalProgress() && (mode.session.isStreaming || mode.session.isCompacting)) {
       mode.ui.terminal.setProgress(true);
     }
-    mode.updatePendingMessagesDisplay();
+  }
+
+  // A new client's terminal has default modes (the previous client reset its own), so set them up again.
+  reattach() {
+    if (this.renderer !== 'awake') return;
+    this.mode.ui.stop({ preserveScreen: true });
+    this.startTerminal();
     this.redraw();
-    return this.status();
   }
 
   redraw() {
@@ -151,7 +183,7 @@ export class HostController {
     const run = () => {
       switch (op) {
         case 'status': return this.status();
-        case 'redraw': this.redraw(); return this.status();
+        case 'redraw': this.reattach(); return this.status();
         case 'nap': return this.nap();
         case 'wake': case 'focus': return this.wake();
         case 'quit': return this.quit();

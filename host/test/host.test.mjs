@@ -97,6 +97,9 @@ test('a dialog raised while napped is held and shown on wake', { timeout: 30000 
   await typeAndSubmit(live.tty, 'fixture dialog D');
   await slot.waitForProviderEvent(event => event.type === 'request', 'request');
   assert.equal((await live.request('nap')).renderer, 'napped');
+  // Napping disposes plugin widget views; wake rebuilds them from their factories.
+  const views = type => slot.events().filter(event => event.type === type).length;
+  await slot.waitForProviderEvent(event => event.type === 'view-dispose', 'widget disposed on nap');
 
   await silentWhile(live, async () => {
     slot.release('D');
@@ -110,9 +113,11 @@ test('a dialog raised while napped is held and shown on wake', { timeout: 30000 
     assert.match(blocked.reason, /FIXTURE-QUESTION/);
   });
   assert.ok(!slot.events().some(event => event.type === 'dialog-result'), 'dialog resolved without an answer');
+  assert.equal(views('view-create'), 1, 'a held dialog must not construct a view');
 
   assert.equal((await live.request('wake')).renderer, 'awake');
-  await live.tty.waitForScreen('held dialog', screen => has(screen, 'FIXTURE-QUESTION'));
+  await live.tty.waitForScreen('held dialog', screen => has(screen, 'FIXTURE-QUESTION') && has(screen, 'FIXTURE-WIDGET'));
+  assert.deepEqual([views('view-create'), views('view-dispose')], [2, 1]);
   live.tty.write('held-answer');
   await live.tty.waitForScreen('typed answer', screen => has(screen, 'held-answer'));
   live.tty.write('\r');
@@ -128,9 +133,9 @@ test('redraw repaints a blank screen; nap and wake are idempotent', { timeout: 3
   const before = live.tty.screen();
   // Wipe only the headless terminal, as a fresh client would see it, then ask the host to repaint.
   live.tty.clearLocal();
-  await live.tty.waitForScreen('cleared', screen => screen.rows.every(row => row === ''));
+  await live.tty.waitForScreen('cleared', screen => screen.active === 'normal' && screen.rows.every(row => row === ''));
   assert.equal((await live.request('redraw')).ok, true);
-  await eventually('repainted', () => JSON.stringify(live.tty.screen().rows) === JSON.stringify(before.rows) || undefined,
+  await eventually('repainted', () => JSON.stringify(live.tty.screen()) === JSON.stringify(before) || undefined,
     { diagnostic: () => JSON.stringify({ before, after: live.tty.screen() }) });
 
   assert.equal((await live.request('nap')).renderer, 'napped');
