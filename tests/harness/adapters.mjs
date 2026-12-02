@@ -33,7 +33,9 @@ export async function createAdapter(target, sandbox, diagnostics, cleanup) {
   const lightd = resolve(process.env.LIGHT_TEST_LIGHTD ?? resolve(repo, 'target/debug/lightd'));
   assert.ok(existsSync(light) && existsSync(lightd), `build both binaries first: ${light}, ${lightd}`);
   const env = { ...sandbox.env, LIGHT_NODE: process.execPath,
-    LIGHT_PI_HOST: resolve(process.env.LIGHT_PI_HOST ?? resolve(repo, 'host/light-host.mjs')) };
+    LIGHT_PI_HOST: resolve(process.env.LIGHT_PI_HOST ?? resolve(repo, 'host/light-host.mjs')),
+    // worker (lightd's default) or dedicated
+    ...(process.env.LIGHT_HOST_MODEL ? { LIGHT_HOST_MODEL: process.env.LIGHT_HOST_MODEL } : {}) };
   const daemon = spawn(lightd, [], { env, cwd: sandbox.root, stdio: ['ignore', 'pipe', 'pipe'] });
   let brokerOutput = '', brokerExit, brokerError;
   const capture = data => { brokerOutput = (brokerOutput + data).slice(-16_384); };
