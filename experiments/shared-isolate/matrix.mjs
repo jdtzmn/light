@@ -18,8 +18,8 @@ const outDir = path.join(here, option('out') ?? 'results');
 fs.mkdirSync(outDir, { recursive: true });
 const copies = option('copies');
 const vm = flags.has('--vm');
-const extra = { ...(copies ? { copies } : {}), ...(flags.has('--ledger') ? { ledger: true } : {}), ...(vm ? { vm: true } : {}) };
-const suffix = `${copies ? `-copies-${copies}` : vm ? '-vm' : flags.has('--ledger') ? '-ledger' : ''}${option('rep') ? `-r${option('rep')}` : ''}`;
+const extra = { ...(copies ? { copies } : {}), ...(flags.has('--ledger') ? { ledger: true } : {}), ...(vm ? { vm: true } : {}), ...(option('snapshots') ? { snapshots: option('snapshots').split(',') } : {}), ...(option('share') ? { share: option('share').split(',') } : {}) };
+const suffix = `${copies ? `-copies-${copies}` : vm ? `-vm${option('share') ? '-share' : ''}` : flags.has('--ledger') ? '-ledger' : ''}${option('rep') ? `-r${option('rep')}` : ''}`;
 
 // Every installed package that can carry extensions, plus each local extension file.
 export const eachVariant = () => [

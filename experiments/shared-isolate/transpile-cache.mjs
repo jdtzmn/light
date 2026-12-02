@@ -44,6 +44,15 @@ export function readSource(file) {
   return text;
 }
 
+// JSON: parsed once; each session gets its own objects and arrays (modules may mutate them) over the same strings,
+// which are immutable, so a 5 MiB string value (pi-hashline-edit-pro anchor-table.json) is not copied per session.
+const jsonValues = new Map();
+const copyJson = value => (Array.isArray(value) ? value.map(copyJson) : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, copyJson(v)])) : value);
+export function jsonFor(file) {
+  if (!jsonValues.has(file)) { jsonValues.set(file, JSON.parse(readSource(file))); sources.delete(file); }
+  return copyJson(jsonValues.get(file));
+}
+
 // 'json' | 'node' | 'esm' | 'cjs'; native: Node itself would load it as ESM (.mjs, type:module .js), which decides
 // how it sees CommonJS dependencies (Node's interop, not babel's).
 const formats = new Map();
@@ -106,6 +115,6 @@ export function compile(file, mode) {
   stats.compileMs += performance.now() - started;
   compiled.set(key, outer);
   // The script keeps its source for Function.prototype.toString; JSON text stays for per-session parses.
-  if (formatOf(file).format !== 'json') sources.delete(file);
+  sources.delete(file);
   return outer;
 }

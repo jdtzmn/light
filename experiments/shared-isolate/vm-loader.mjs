@@ -18,7 +18,7 @@ import vm from 'node:vm';
 import { als } from './instrument.mjs';
 import { withSid } from './ledger.mjs';
 import { bindings } from './session-globals.mjs';
-import { compile, formatOf, readSource, setDynamicImport, stats as codeStats } from './transpile-cache.mjs';
+import { compile, formatOf, jsonFor, setDynamicImport, stats as codeStats } from './transpile-cache.mjs';
 
 const realRequire = createRequire(import.meta.url);
 export const stats = { sharedImports: {}, unsupported: [], cjsDynamicImports: 0, cjsDynamicImportsWithoutSession: 0, resolveFallbacks: 0, cycles: 0 };
@@ -234,7 +234,7 @@ function requireFile(S, file, parent) {
   }
   rec = newRecord(S, file, parent);
   try {
-    if (rec.format === 'json') rec.module.exports = JSON.parse(readSource(file));
+    if (rec.format === 'json') rec.module.exports = jsonFor(file);
     else run(S, rec, rec.format === 'cjs' ? 'cjs' : 'sync');
     finish(rec);
   } catch (error) { finish(rec, error); S.records.delete(file); delete S.requireCache[file]; throw error; }
@@ -274,7 +274,7 @@ async function importFile(S, file, parent) {
   }
   rec = newRecord(S, file, parent);
   try {
-    if (rec.format === 'json') rec.module.exports = JSON.parse(readSource(file));
+    if (rec.format === 'json') rec.module.exports = jsonFor(file);
     else if (rec.format === 'cjs') run(S, rec, 'cjs');
     else { rec.promise = run(S, rec, 'async'); await rec.promise; rec.promise = undefined; }
     finish(rec);

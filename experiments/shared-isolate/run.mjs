@@ -34,7 +34,9 @@ if (config.vm) {
   const aliasDir = fs.mkdtempSync('/tmp/light-vm-alias-');
   const aliasTable = await vmLoader.captureAliases(loadExtensions, aliasDir);
   fs.rmSync(aliasDir, { recursive: true, force: true });
-  vmLoader.configure({ aliasTable, shared: [path.join(path.dirname(FIXTURE), '../../host/node_modules/@earendil-works')], info: makeInfo(where) });
+  // share: npm packages (by name) treated as stateless libraries: one real instance for every session.
+  const shared = [path.join(path.dirname(FIXTURE), '../../host/node_modules/@earendil-works'), ...(config.share ?? []).map(name => path.join(CLONE, 'npm/node_modules', name))];
+  vmLoader.configure({ aliasTable, shared, info: makeInfo(where) });
   options.vm = vmLoader;
 }
 // A closed session: drain its ledger, run its session-local process 'exit' listeners, empty its overlay, drop its registry.
@@ -358,17 +360,19 @@ async function percopy() {
   for (let file of S0.extensions) {
     if (config.vm) file = file.replace(/^<inline:(.*)>$/, '$1');
     const pkg = info(fs.existsSync(file) ? fs.realpathSync(file) : file)?.pkg;
-    if (pkg && pkg !== 'probe') groups.set(pkg, [...(groups.get(pkg) ?? []), file]);
+    if (pkg && pkg !== 'probe' && (!config.snapshots || config.snapshots.includes(pkg))) groups.set(pkg, [...(groups.get(pkg) ?? []), file]);
   }
   const copies = config.copiesN ?? 4;
   result.percopy = {};
+  // snapshots: heap snapshots after copies 2 and 3 of the listed packages; statediff.mjs diffs them by node id.
+  const snapDir = config.snapshots && fs.mkdtempSync('/tmp/light-vm-snap-');
   let k = 0;
   for (const [pkg, files] of groups) {
     k++;
     await step(`copies of ${pkg}`, async () => {
       await collect();
       const before = heapNow();
-      const held = [], heaps = [], errors = new Set();
+      const held = [], heaps = [], errors = new Set(), snapshots = [];
       for (let r = 0; r < copies; r++) {
         const sid = `P${k}x${r}`;
         sessionInfo.set(sid, { cwd: config.cwdA });
@@ -378,6 +382,7 @@ async function percopy() {
         held.push(loaded);
         await collect(3);
         heaps.push(heapNow());
+        if (snapDir && (r === 1 || r === 2)) snapshots.push(v8.writeHeapSnapshot(path.join(snapDir, `${k}-${r}.heapsnapshot`)));
       }
       const mib = n => +(n / 2 ** 20).toFixed(2);
       result.percopy[pkg] = {
@@ -386,6 +391,7 @@ async function percopy() {
         marginalMiB: mib((heaps.at(-1).heapUsed - heaps[0].heapUsed) / (copies - 1)),
         marginalExternalMiB: mib((heaps.at(-1).external - heaps[0].external) / (copies - 1)),
         errors: [...errors],
+        ...(snapshots.length ? { snapshots } : {}),
       };
       for (let r = 0; r < copies; r++) closeOut(`P${k}x${r}`);
       held.length = 0;
