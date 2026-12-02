@@ -1,17 +1,23 @@
 // Driver. Each run is a fresh child process (sandbox env must exist before Pi loads):
 //   node matrix.mjs crosstalk <variant>...      variants: none | all | eager | pkg:<name> | local:<file> | each
-//   node matrix.mjs memory <same|distinct> <count>...
+//   node matrix.mjs memory <same|distinct> <count>... [--none|--eager]
+//   node matrix.mjs churn <count> [--eager] | percopy [--eager]
+// Copies experiment (2026-12-02): --copies=own|graph, --ledger, --out=<dir under here>, --rep=<n> (name suffix).
 import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { LOCAL_EXTENSIONS, NODE, packageName, prepare, userSettings } from './sandbox.mjs';
 
 const here = path.dirname(new URL(import.meta.url).pathname);
-const outDir = path.join(here, 'results');
-fs.mkdirSync(outDir, { recursive: true });
 const [scenario, ...args] = process.argv.slice(2);
 const flags = new Set(args.filter(a => a.startsWith('--')));
 const rest = args.filter(a => !a.startsWith('--'));
+const option = name => args.find(a => a.startsWith(`--${name}=`))?.slice(name.length + 3);
+const outDir = path.join(here, option('out') ?? 'results');
+fs.mkdirSync(outDir, { recursive: true });
+const copies = option('copies');
+const extra = { ...(copies ? { copies } : {}), ...(flags.has('--ledger') ? { ledger: true } : {}) };
+const suffix = `${copies ? `-copies-${copies}` : flags.has('--ledger') ? '-ledger' : ''}${option('rep') ? `-r${option('rep')}` : ''}`;
 
 // Every installed package that can carry extensions, plus each local extension file.
 export const eachVariant = () => [
@@ -40,10 +46,11 @@ function killStrays(home) {
 
 function runChild(name, variant, config) {
   const sandbox = prepare(variant, name);
-  const full = { name, outDir, root: sandbox.root, cwdA: sandbox.cwdA, cwdB: sandbox.cwdB, ...config };
+  const full = { name, outDir, root: sandbox.root, cwdA: sandbox.cwdA, cwdB: sandbox.cwdB, ...extra, ...config };
   return new Promise(resolve => {
     const started = Date.now();
-    const child = spawn(NODE, ['--expose-gc', path.join(here, 'run.mjs'), JSON.stringify(full)], {
+    // vm.SourceTextModule (hooks.mjs detects bindings a module already declares) needs --experimental-vm-modules.
+    const child = spawn(NODE, ['--expose-gc', ...(copies ? ['--experimental-vm-modules', '--no-warnings'] : []), path.join(here, 'run.mjs'), JSON.stringify(full)], {
       cwd: sandbox.cwdA, env: sandbox.env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     });
     const measured = {};
@@ -75,15 +82,19 @@ const slug = variant => variant.replace(/[^a-zA-Z0-9.-]+/g, '_');
 if (scenario === 'crosstalk') {
   const variants = rest.flatMap(v => (v === 'each' ? eachVariant() : [v]));
   for (const variant of variants) {
-    await runChild(`crosstalk-${slug(variant)}`, variant, { scenario: 'crosstalk', heapSnapshot: flags.has('--heap') });
+    await runChild(`crosstalk-${slug(variant)}${suffix}`, variant, { scenario: 'crosstalk', heapSnapshot: flags.has('--heap') });
   }
 } else if (scenario === 'memory') {
   const [layout, ...counts] = rest;
-  const variant = flags.has('--none') ? 'none' : 'all';
+  const variant = flags.has('--none') ? 'none' : flags.has('--eager') ? 'eager' : 'all';
   for (const count of counts.map(Number)) {
-    await runChild(`memory-${variant}-${layout}-${count}`, variant, { scenario: 'memory', layout, count, deadlineMs: 600000 });
+    await runChild(`memory-${variant}-${layout}-${count}${suffix}`, variant, { scenario: 'memory', layout, count, deadlineMs: 600000 });
   }
+} else if (scenario === 'churn' || scenario === 'percopy') {
+  const variant = flags.has('--eager') ? 'eager' : 'all';
+  const count = Number(rest[0] ?? 6);
+  await runChild(`${scenario}-${variant}${scenario === 'churn' ? `-${count}` : ''}${suffix}`, variant, { scenario, count, deadlineMs: 900000 });
 } else {
-  console.error('usage: matrix.mjs crosstalk <variant>... [--heap] | memory <same|distinct> <count>... [--none]');
+  console.error('usage: matrix.mjs crosstalk <variant>... [--heap] | memory <same|distinct> <count>... [--none|--eager] | churn <count> | percopy  [--copies=own|graph] [--ledger] [--out=dir] [--rep=n]');
   process.exitCode = 2;
 }

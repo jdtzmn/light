@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { als, exits, failures, setOnSessionExit } from './instrument.mjs';
+import { sessionInfo } from './ledger.mjs';
 import { FakeTerminal } from './terminal.mjs';
 
 // Exports only an "import" condition, so require.resolve cannot find it.
@@ -11,6 +12,10 @@ const piEntry = new URL('../../host/node_modules/@earendil-works/pi-coding-agent
 const pi = await import(pathToFileURL(piEntry).href);
 const { onThemeChange } = await import(pathToFileURL(path.join(path.dirname(piEntry), 'modes/interactive/theme/theme.js')).href);
 const { builtInExtensions } = await import(pathToFileURL(path.join(path.dirname(piEntry), 'extensions/index.js')).href);
+// Internal (not in Pi's public index): the loader's factory cache (core/extensions/loader.js:91-105,487-514).
+export const { clearExtensionCache, loadExtensions } = await import(pathToFileURL(path.join(path.dirname(piEntry), 'core/extensions/loader.js')).href);
+// copies: each session loads its own extension modules, so the cached factories of another session must not be reused.
+export const options = { copies: false };
 const { createAgentSessionFromServices, createAgentSessionRuntime, createAgentSessionServices, InteractiveMode, SessionManager, SettingsManager, initTheme } = pi;
 
 export const FIXTURE = new URL('./fixture-provider.mjs', import.meta.url).pathname;
@@ -25,17 +30,31 @@ setOnSessionExit((id, code) => {
 });
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+let loadChain = Promise.resolve();
+// In copies mode Pi's extension cache (loader.js:91-105) must not hand one session's factories to the next, nor keep
+// the last session's factory (and its closure) alive after the load; the chain itself must not hold results either.
+const loading = fn => {
+  if (!options.copies) return fn();
+  const run = loadChain.then(async () => {
+    clearExtensionCache();
+    try { return await fn(); } finally { clearExtensionCache(); }
+  });
+  loadChain = run.then(() => {}, () => {});
+  return run;
+};
 
 export async function openSession(id, cwd) {
   const session = { id, cwd, term: new FakeTerminal(), closed: false };
   sessions.set(id, session);
+  sessionInfo.set(id, { cwd });
   await als.run({ session: id, cwd }, async () => {
     const createRuntime = async ({ cwd, agentDir, sessionManager, sessionStartEvent }) => {
       const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: true });
-      const services = await createAgentSessionServices({
+      // Serialized: two concurrent loads could take the same cache generation token and share factories.
+      const services = await loading(() => createAgentSessionServices({
         cwd, agentDir, settingsManager,
         resourceLoaderOptions: { packageCommandOutput: 'capture', additionalExtensionPaths: [FIXTURE, PROBE, PROBE_TS], extensionFactories: builtInExtensions },
-      });
+      }));
       const model = services.modelRuntime.getModel('light-fixture', 'synthetic-v1');
       const created = await createAgentSessionFromServices({ services, sessionManager, sessionStartEvent, model });
       const loaded = services.resourceLoader.getExtensions();

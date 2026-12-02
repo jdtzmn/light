@@ -7,7 +7,7 @@ import path from 'node:path';
 
 export const NODE = '/Users/jacob/.asdf/installs/nodejs/24.16.0/bin/node';
 export const CLONE = '/tmp/shared-isolate-ext';
-export const RUNS = '/tmp/shared-isolate-runs';
+export const RUNS = process.env.SHARED_ISOLATE_RUNS ?? '/tmp/shared-isolate-runs';
 const REAL_AGENT = path.join(os.homedir(), '.pi/agent');
 const SAFE_CONFIGS = ['AGENTS.md', 'lazy.json', 'zentui.json', 'reflect.json', 'keybindings.json', 'claude-bridge.json', 'hermes-memory-config.json'];
 export const LOCAL_EXTENSIONS = fs.readdirSync(path.join(REAL_AGENT, 'extensions')).filter(name => name.endsWith('.ts')).sort();

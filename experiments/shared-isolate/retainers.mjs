@@ -34,6 +34,8 @@ while (head < tail) {
   const from = queue[head++];
   for (let e = firstEdge[from]; e < firstEdge[from + 1]; e += E) {
     if (edgeTypes[edges[e + eType]] === 'weak') continue;
+    // WeakMap ephemeron edges keep a value only while its key lives elsewhere; follow that other path instead.
+    if (edgeTypes[edges[e + eType]] === 'internal' && strings[edges[e + eName]]?.includes('part of key')) continue;
     const to = edges[e + eTo] / N;
     if (parent[to] !== -1) continue;
     parent[to] = from; parentEdge[to] = e;

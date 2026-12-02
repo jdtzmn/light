@@ -4,7 +4,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import v8 from 'node:v8';
 import { CLONE } from './sandbox.mjs';
-import { FIXTURE, PROBE, PROBE_TS, clearKnownHooks, repointThemeCallback, nap, openSession, release, sessions, submit, view, waitFor, waitText } from './session.mjs';
+import { FIXTURE, PROBE, PROBE_TS, clearKnownHooks, loadExtensions, options, repointThemeCallback, nap, openSession, release, sessions, submit, view, waitFor, waitText } from './session.mjs';
+import { als } from './instrument.mjs';
+import { drain, install as installLedger, sessionInfo } from './ledger.mjs';
+import { closeSession, consoles, globalWrites, install as installGlobals, symbolKeys } from './session-globals.mjs';
+import { install as installHooks, makeInfo, stats as copyStats } from './hooks.mjs';
 
 const config = JSON.parse(process.argv[2]);
 // Extensions load through the sandbox agent dir's symlinks or their /private/tmp realpaths.
@@ -12,6 +16,19 @@ for (const base of [CLONE, process.env.PI_CODING_AGENT_DIR]) for (const root of 
 addRoot(FIXTURE, 'fixture');
 addRoot(PROBE, 'probe');
 addRoot(PROBE_TS, 'probe');
+// copies: 'own' | 'graph' (per-session extension module copies + shadowed globals + ledger); ledger alone: report and drain only.
+const realConsole = { ...console };
+const where = { bases: [CLONE, process.env.PI_CODING_AGENT_DIR], probes: [PROBE, PROBE_TS], agentDir: process.env.PI_CODING_AGENT_DIR };
+const disposeOnClose = Boolean(config.copies || config.ledger);
+if (disposeOnClose) installLedger();
+if (config.copies) {
+  installGlobals();
+  installHooks({ mode: config.copies, ...where });
+  options.copies = true;
+}
+// A closed session: drain its ledger, run its session-local process 'exit' listeners, empty its overlay.
+const closeOut = id => ({ ledger: drain(id, { dispose: disposeOnClose }), globals: config.copies ? closeSession(id) : undefined });
+
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const log = message => harnessWrite(`[run ${config.name}] ${message}\n`);
 const result = { name: config.name, scenario: config.scenario, steps: [], checks: [] };
@@ -162,9 +179,32 @@ async function crosstalk() {
     result.probeTs = globalThis.__sharedIsolateProbeTs;
   });
 
+  await step('isolation of active extensions', async () => {
+    // (i) context-mode: every first request of a turn should carry its injected context block, also after A quit.
+    const events = fs.readFileSync(path.join(process.env.PI_TEST_CONTROL, 'events.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    result.requests = events.filter(e => e.type === 'request').map(({ marker, afterTool, injected }) => ({ marker, afterTool, injected }));
+    const firsts = result.requests.filter(r => !r.afterTool);
+    check('every turn got context injection', firsts.every(r => r.injected.length > 0), firsts.filter(r => !r.injected.length).map(r => r.marker));
+    check('B and C still injected after A quit', ['FC4', 'FB5'].every(m => firsts.find(r => r.marker === m)?.injected.length > 0));
+    // (ii) pi-lens logs every session_start it skips as a concurrent secondary (dist/index.js:109126-109133).
+    const lensLog = path.join(process.env.HOME, '.pi-lens/sessionstart.log');
+    result.lensSecondarySkips = fs.existsSync(lensLog) ? fs.readFileSync(lensLog, 'utf8').split('concurrent secondary detected').length - 1 : 0;
+    check('pi-lens ran session_start in every session', result.lensSecondarySkips === 0, result.lensSecondarySkips);
+    const patchedConsole = ['log', 'info', 'warn', 'error', 'debug'].filter(m => Object.hasOwn(console, m) && console[m] !== realConsole[m]);
+    check('real console untouched', patchedConsole.length === 0, patchedConsole.map(m => `${m}: ${String(console[m]).slice(0, 160)}`));
+    result.consoleOverrides = Object.fromEntries([...consoles].map(([sid, c]) => [sid, Object.keys(c)]));
+    // (iii) claude-bridge keeps its registries at globalThis[Symbol.for(...)] (src/prompt-capture.ts:286-294, src/index.ts:278-282).
+    result.processWideSymbols = ['claude-bridge:promptCaptures', 'claude-bridge:markRebuildHooks'].filter(key => Symbol.for(key) in globalThis);
+    check('no process-wide claude-bridge registry', result.processWideSymbols.length === 0, result.processWideSymbols);
+    result.symbolKeys = Object.fromEntries([...symbolKeys].map(([sid, keys]) => [sid, Object.fromEntries(keys)]));
+    result.globalWrites = Object.fromEntries([...globalWrites].map(([sid, keys]) => [sid, [...keys]]));
+    result.copyStats = copyStats;
+  });
+
   await step('retention of closed A', async () => {
     await sleep(2000);
     result.timersLeftByA = liveTimers('A');
+    result.closeA = closeOut('A');
     retain(A, firstA, secondA);
     A = firstA = secondA = undefined;
     sessions.delete('A');
@@ -215,6 +255,7 @@ async function memory() {
   await collect(3);
   result.awake = process.memoryUsage();
   await measure('awake');
+  result.copyStats = copyStats;
   await step('nap all', async () => { for (const s of opened) nap(s); });
   await sleep(500);
   await collect(4);
@@ -244,5 +285,93 @@ async function finish() {
   realExit(0);
 }
 
-await (config.scenario === 'memory' ? memory() : crosstalk());
+// Open and quit sessions one after another next to a survivor: heap growth per closed session is what stays retained.
+async function churn() {
+  const survivor = await openSession('S0', config.cwdA);
+  await sleep(config.settleMs ?? 1200);
+  await submit(survivor, 'fixture fast M0');
+  await waitText(survivor, 'M0-complete', 20000);
+  await sleep(3000);
+  await collect();
+  result.heap = [heapNow()];
+  result.closes = [];
+  for (let i = 1; i <= config.count; i++) {
+    await step(`open+quit K${i}`, () => churnOne(`K${i}`, survivor));
+    await sleep(1000);
+    await collect();
+    result.heap.push(heapNow());
+  }
+  const used = result.heap.map(h => h.heapUsed);
+  result.retainedPerClose = (used.at(-1) - used[1]) / Math.max(1, used.length - 2);
+  result.firstClose = used[1] - used[0];
+  await measure('churned');
+}
+async function churnOne(id, survivor) {
+  const s = await openSession(id, config.cwdA);
+  await sleep(config.settleMs ?? 1200);
+  await submit(s, `fixture fast ${id}x`);
+  await waitText(s, `${id}x-complete`, 20000);
+  const first = s.runtime.session;
+  await submit(s, '/quit');
+  const deadline = Date.now() + 15000;
+  while (!s.closed && Date.now() < deadline) await sleep(50);
+  if (!s.closed) throw new Error(`${id} did not exit`);
+  await sleep(500);
+  const closed = closeOut(id);
+  result.closes.push({ id, ledger: closed.ledger.byPkg, exitListeners: closed.globals?.exitListeners });
+  clearKnownHooks(s.runtime, [first, s.runtime.session]);
+  s.term.dispose();
+  repointThemeCallback(survivor);
+  sessions.delete(id);
+  sessionInfo.delete(id);
+}
+const heapNow = () => { const { heapUsed, external, arrayBuffers, rss } = process.memoryUsage(); return { heapUsed, external, arrayBuffers, rss }; };
+
+// Heap cost of one more copy of each extension package: load its entry points N times (Pi's uncached loadExtensions,
+// factory included) in N fresh session contexts after a full session S0 has loaded everything once.
+async function percopy() {
+  const S0 = await openSession('S0', config.cwdA);
+  await sleep(3000);
+  const info = makeInfo(where);
+  const groups = new Map();
+  for (const file of S0.extensions) {
+    const pkg = info(fs.existsSync(file) ? fs.realpathSync(file) : file)?.pkg;
+    if (pkg && pkg !== 'probe') groups.set(pkg, [...(groups.get(pkg) ?? []), file]);
+  }
+  const copies = config.copiesN ?? 4;
+  result.percopy = {};
+  let k = 0;
+  for (const [pkg, files] of groups) {
+    k++;
+    await step(`copies of ${pkg}`, async () => {
+      await collect();
+      const before = heapNow();
+      const held = [], heaps = [], errors = new Set();
+      for (let r = 0; r < copies; r++) {
+        const sid = `P${k}x${r}`;
+        sessionInfo.set(sid, { cwd: config.cwdA });
+        const loaded = await als.run({ session: sid, cwd: config.cwdA }, () => loadExtensions(files, config.cwdA));
+        for (const e of loaded.errors) errors.add(e.error.slice(0, 200));
+        held.push(loaded);
+        await collect(3);
+        heaps.push(heapNow());
+      }
+      const mib = n => +(n / 2 ** 20).toFixed(2);
+      result.percopy[pkg] = {
+        files: files.length,
+        firstMiB: mib(heaps[0].heapUsed - before.heapUsed),
+        marginalMiB: mib((heaps.at(-1).heapUsed - heaps[0].heapUsed) / (copies - 1)),
+        marginalExternalMiB: mib((heaps.at(-1).external - heaps[0].external) / (copies - 1)),
+        errors: [...errors],
+      };
+      for (let r = 0; r < copies; r++) closeOut(`P${k}x${r}`);
+      held.length = 0;
+    });
+  }
+  result.copyStats = copyStats;
+  await measure('percopy');
+}
+
+const scenarios = { memory, crosstalk, churn, percopy };
+await scenarios[config.scenario]();
 await finish();
