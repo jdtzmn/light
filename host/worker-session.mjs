@@ -1,0 +1,73 @@
+// One Pi session inside a worker-host thread: stock Pi's CLI on the worker's own stdio, which the
+// host relays to the attached client. Each worker has its own process object and builtins, so
+// dressing its stdio up as a TTY and patching its fs and tty here gives Pi the view it gets on a PTY
+// without touching any other session. Resize and control requests arrive over parentPort.
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import tty from 'node:tty';
+import { fileURLToPath } from 'node:url';
+import { parentPort, workerData } from 'node:worker_threads';
+
+const bundle = new URL('./', import.meta.resolve('@earendil-works/pi-coding-agent')).href + 'bundle/';
+const { cwd, columns, rows } = workerData;
+
+// The worker's own stdio already flows to the host thread (worker.stdin/stdout/stderr there); it
+// only needs to look like the TTY a PTY would give Pi.
+const { stdin, stdout, stderr } = process;
+Object.assign(stdin, { isTTY: true, isRaw: false, fd: 0 });
+stdin.setRawMode = mode => { stdin.isRaw = mode; return stdin; };
+stdin.ref ??= () => stdin;
+stdin.unref ??= () => stdin;
+for (const [fd, stream] of [[1, stdout], [2, stderr]]) {
+  Object.assign(stream, { isTTY: true, fd, columns, rows });
+  stream.getWindowSize = () => [stream.columns, stream.rows];
+  stream.getColorDepth = env => tty.WriteStream.prototype.getColorDepth.call(stream, env);
+  stream.hasColors = (count, env) => tty.WriteStream.prototype.hasColors.call(stream, count, env);
+}
+// Pi writes its exit sequence with fs.writeSync(stdout.fd) and chalk sniffs tty.isatty(1).
+const writeSync = fs.writeSync;
+fs.writeSync = (fd, data, ...rest) => {
+  if (fd !== 1 && fd !== 2) return writeSync(fd, data, ...rest);
+  (fd === 1 ? stdout : stderr).write(typeof data === 'string' ? data : Buffer.from(data));
+  return typeof data === 'string' ? Buffer.byteLength(data) : data.byteLength;
+};
+const isatty = tty.isatty;
+tty.isatty = fd => fd === 0 || fd === 1 || fd === 2 || isatty(fd);
+syncBuiltinESMExports();
+// Workers share the OS cwd and cannot chdir; Pi reads its cwd through process.cwd().
+process.cwd = () => cwd;
+// refreshTerminalDimensions() signals the whole host; a worker's size only changes via resize.
+const kill = process.kill;
+process.kill = (pid, signal) => pid === process.pid && signal === 'SIGWINCH' ? true : kill(pid, signal);
+process.argv[1] = fileURLToPath(`${bundle}cli.js`);
+
+const { InteractiveMode } = await import(`${bundle}index.js`);
+const { HostController } = await import('./controller.mjs');
+const controller = new HostController();
+const init = InteractiveMode.prototype.init;
+InteractiveMode.prototype.init = async function (...args) {
+  controller.attach(this);
+  await init.apply(this, args);
+  controller.ready(this);
+};
+
+parentPort.on('message', async message => {
+  switch (message.type) {
+    case 'resize':
+      for (const stream of [stdout, stderr]) Object.assign(stream, { columns: message.columns, rows: message.rows });
+      stdout.emit('resize');
+      break;
+    case 'control': {
+      let reply;
+      try {
+        reply = await controller.dispatch(message.op);
+      } catch (error) {
+        reply = { ...controller.status(), ok: false, reason: error.message };
+      }
+      parentPort.postMessage({ type: 'reply', id: message.id, reply });
+      break;
+    }
+  }
+});
+
+await import(`${bundle}cli.js`);
