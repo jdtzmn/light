@@ -1,0 +1,2018 @@
+{
+ "name": "differential-eager-vm",
+ "scenario": "differential",
+ "steps": [
+  {
+   "name": "differential /tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/extensions/agent-progress.ts",
+   "ok": true,
+   "ms": 37
+  },
+  {
+   "name": "differential /tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/extensions/bili-claude-route.ts",
+   "ok": true,
+   "ms": 39
+  },
+  {
+   "name": "differential /tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/extensions/herdr-agent-state.ts",
+   "ok": true,
+   "ms": 45
+  },
+  {
+   "name": "differential /tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/extensions/herdr-permission-state.ts",
+   "ok": true,
+   "ms": 35
+  },
+  {
+   "name": "differential /tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/extensions/open-pr.ts",
+   "ok": true,
+   "ms": 83
+  },
+  {
+   "name": "differential /tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/extensions/orca-agent-status.ts",
+   "ok": true,
+   "ms": 34
+  },
+  {
+   "name": "differential /tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/extensions/orca-prefill.ts",
+   "ok": true,
+   "ms": 11
+  },
+  {
+   "name": "differential /tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/extensions/orca-titlebar-spinner.ts",
+   "ok": true,
+   "ms": 14
+  },
+  {
+   "name": "differential /tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/pi-web-access/index.ts",
+   "ok": true,
+   "ms": 6735
+  },
+  {
+   "name": "differential /tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/@tintinweb/pi-subagents/src/index.ts",
+   "ok": true,
+   "ms": 2519
+  },
+  {
+   "name": "differential /tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/@juicesharp/rpiv-ask-user-question/index.ts",
+   "ok": true,
+   "ms": 521
+  },
+  {
+   "name": "differential /tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/pi-lens/dist/index.js",
+   "ok": true,
+   "ms": 3335
+  },
+  {
+   "name": "differential /tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/billion-context/dist/agent/billion-context.js",
+   "ok": true,
+   "ms": 491
+  },
+  {
+   "name": "differential /tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/context-mode/build/adapters/pi/extension.js",
+   "ok": true,
+   "ms": 618
+  },
+  {
+   "name": "differential /tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/git/github.com/jdtzmn/pi-image-view/index.ts",
+   "ok": true,
+   "ms": 312
+  },
+  {
+   "name": "differential /tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/pi-zentui/extensions/zentui/index.ts",
+   "ok": true,
+   "ms": 1720
+  },
+  {
+   "name": "differential /tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/pi-hermes-memory/src/index.ts",
+   "ok": true,
+   "ms": 2284
+  },
+  {
+   "name": "differential /tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/pi-claude-bridge/src/index.ts",
+   "ok": true,
+   "ms": 4232
+  },
+  {
+   "name": "differential /tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/@llblab/pi-telegram/dist/pi-telegram/index.js",
+   "ok": true,
+   "ms": 3941
+  },
+  {
+   "name": "differential /tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/pi-ultra-compact/extensions/index.ts",
+   "ok": true,
+   "ms": 100
+  },
+  {
+   "name": "differential /tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/@gotgenes/pi-permission-system/src/index.ts",
+   "ok": true,
+   "ms": 3971
+  },
+  {
+   "name": "differential /tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/pi-hashline-edit-pro/index.ts",
+   "ok": true,
+   "ms": 2101
+  },
+  {
+   "name": "differential /tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/pi-btw/extensions/btw.ts",
+   "ok": true,
+   "ms": 99
+  },
+  {
+   "name": "differential /tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/pi-background-tasks/extensions/background-tasks.ts",
+   "ok": true,
+   "ms": 2345
+  },
+  {
+   "name": "differential /tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/git/github.com/jdtzmn/premind/extensions/premind.ts",
+   "ok": true,
+   "ms": 1084
+  },
+  {
+   "name": "differential /tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/pi-lmstudio/extensions/pi-lmstudio/index.ts",
+   "ok": true,
+   "ms": 719
+  },
+  {
+   "name": "differential /tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/@juicesharp/rpiv-todo/index.ts",
+   "ok": true,
+   "ms": 508
+  },
+  {
+   "name": "differential /tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/@narumitw/pi-plan-mode/dist/index.ts",
+   "ok": true,
+   "ms": 148
+  },
+  {
+   "name": "differential /tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/pi-intercom/index.ts",
+   "ok": true,
+   "ms": 463
+  },
+  {
+   "name": "differential /tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/pi-cmux/extensions/index.ts",
+   "ok": true,
+   "ms": 442
+  },
+  {
+   "name": "differential /tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/pi-sessions/extensions/pi-sessions.ts",
+   "ok": true,
+   "ms": 3595
+  },
+  {
+   "name": "differential /tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/pi-suggest/extensions/next-step-suggestions.ts",
+   "ok": true,
+   "ms": 82
+  },
+  {
+   "name": "differential /tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/pi-hop/src/index.ts",
+   "ok": true,
+   "ms": 154
+  },
+  {
+   "name": "differential /tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/@petechu/pi-rewrite/index.ts",
+   "ok": true,
+   "ms": 61
+  },
+  {
+   "name": "differential /tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/git/github.com/jo-inc/pi-reflect/extensions/index.ts",
+   "ok": true,
+   "ms": 97
+  },
+  {
+   "name": "differential /tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/git/github.com/DietrichGebert/ponytail/pi-extension/index.js",
+   "ok": true,
+   "ms": 23
+  }
+ ],
+ "checks": [
+  {
+   "name": "parity local:agent-progress.ts",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "parity local:bili-claude-route.ts",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "parity local:herdr-agent-state.ts",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "parity local:herdr-permission-state.ts",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "parity local:open-pr.ts",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "parity local:orca-agent-status.ts",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "parity local:orca-prefill.ts",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "parity local:orca-titlebar-spinner.ts",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "parity pi-web-access",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "parity @tintinweb/pi-subagents",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "parity @juicesharp/rpiv-ask-user-question",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "parity pi-lens",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "parity billion-context",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "parity context-mode",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "parity git:jdtzmn/pi-image-view",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "parity pi-zentui",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "parity pi-hermes-memory",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "parity pi-claude-bridge",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "parity @llblab/pi-telegram",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "parity pi-ultra-compact",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "parity @gotgenes/pi-permission-system",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "parity pi-hashline-edit-pro",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "parity pi-btw",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "parity pi-background-tasks",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "parity git:jdtzmn/premind",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "parity pi-lmstudio",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "parity @juicesharp/rpiv-todo",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "parity @narumitw/pi-plan-mode",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "parity pi-intercom",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "parity pi-cmux",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "parity pi-sessions",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "parity pi-suggest",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "parity pi-hop",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "parity @petechu/pi-rewrite",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "parity git:jo-inc/pi-reflect",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "parity git:DietrichGebert/ponytail",
+   "ok": true,
+   "detail": []
+  }
+ ],
+ "differential": [
+  {
+   "file": "/tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/extensions/agent-progress.ts",
+   "pkg": "local:agent-progress.ts",
+   "piMs": 24,
+   "vmFirstMs": 12,
+   "vmSecondMs": 0,
+   "diff": [],
+   "secondDiffers": [],
+   "counts": {
+    "tools": 0,
+    "commands": 0,
+    "handlers": 0,
+    "messageRenderers": 0,
+    "entryRenderers": 0,
+    "flags": 0,
+    "shortcuts": 0
+   },
+   "parity": true
+  },
+  {
+   "file": "/tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/extensions/bili-claude-route.ts",
+   "pkg": "local:bili-claude-route.ts",
+   "piMs": 13,
+   "vmFirstMs": 25,
+   "vmSecondMs": 0,
+   "diff": [],
+   "secondDiffers": [],
+   "counts": {
+    "tools": 0,
+    "commands": 0,
+    "handlers": 1,
+    "messageRenderers": 0,
+    "entryRenderers": 0,
+    "flags": 0,
+    "shortcuts": 0
+   },
+   "parity": true
+  },
+  {
+   "file": "/tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/extensions/herdr-agent-state.ts",
+   "pkg": "local:herdr-agent-state.ts",
+   "piMs": 29,
+   "vmFirstMs": 16,
+   "vmSecondMs": 0,
+   "diff": [],
+   "secondDiffers": [],
+   "counts": {
+    "tools": 0,
+    "commands": 0,
+    "handlers": 0,
+    "messageRenderers": 0,
+    "entryRenderers": 0,
+    "flags": 0,
+    "shortcuts": 0
+   },
+   "parity": true
+  },
+  {
+   "file": "/tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/extensions/herdr-permission-state.ts",
+   "pkg": "local:herdr-permission-state.ts",
+   "piMs": 8,
+   "vmFirstMs": 26,
+   "vmSecondMs": 0,
+   "diff": [],
+   "secondDiffers": [],
+   "counts": {
+    "tools": 0,
+    "commands": 0,
+    "handlers": 0,
+    "messageRenderers": 0,
+    "entryRenderers": 0,
+    "flags": 0,
+    "shortcuts": 0
+   },
+   "parity": true
+  },
+  {
+   "file": "/tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/extensions/open-pr.ts",
+   "pkg": "local:open-pr.ts",
+   "piMs": 13,
+   "vmFirstMs": 70,
+   "vmSecondMs": 0,
+   "diff": [],
+   "secondDiffers": [],
+   "counts": {
+    "tools": 0,
+    "commands": 1,
+    "handlers": 0,
+    "messageRenderers": 0,
+    "entryRenderers": 0,
+    "flags": 0,
+    "shortcuts": 0
+   },
+   "parity": true
+  },
+  {
+   "file": "/tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/extensions/orca-agent-status.ts",
+   "pkg": "local:orca-agent-status.ts",
+   "piMs": 12,
+   "vmFirstMs": 22,
+   "vmSecondMs": 0,
+   "diff": [],
+   "secondDiffers": [],
+   "counts": {
+    "tools": 0,
+    "commands": 0,
+    "handlers": 8,
+    "messageRenderers": 0,
+    "entryRenderers": 0,
+    "flags": 0,
+    "shortcuts": 0
+   },
+   "parity": true
+  },
+  {
+   "file": "/tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/extensions/orca-prefill.ts",
+   "pkg": "local:orca-prefill.ts",
+   "piMs": 5,
+   "vmFirstMs": 6,
+   "vmSecondMs": 0,
+   "diff": [],
+   "secondDiffers": [],
+   "counts": {
+    "tools": 0,
+    "commands": 0,
+    "handlers": 1,
+    "messageRenderers": 0,
+    "entryRenderers": 0,
+    "flags": 0,
+    "shortcuts": 0
+   },
+   "parity": true
+  },
+  {
+   "file": "/tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/extensions/orca-titlebar-spinner.ts",
+   "pkg": "local:orca-titlebar-spinner.ts",
+   "piMs": 7,
+   "vmFirstMs": 7,
+   "vmSecondMs": 0,
+   "diff": [],
+   "secondDiffers": [],
+   "counts": {
+    "tools": 0,
+    "commands": 0,
+    "handlers": 3,
+    "messageRenderers": 0,
+    "entryRenderers": 0,
+    "flags": 0,
+    "shortcuts": 0
+   },
+   "parity": true
+  },
+  {
+   "file": "/tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/pi-web-access/index.ts",
+   "pkg": "pi-web-access",
+   "piMs": 1831,
+   "vmFirstMs": 4894,
+   "vmSecondMs": 10,
+   "diff": [],
+   "secondDiffers": [],
+   "counts": {
+    "tools": 4,
+    "commands": 4,
+    "handlers": 3,
+    "messageRenderers": 0,
+    "entryRenderers": 0,
+    "flags": 0,
+    "shortcuts": 2
+   },
+   "parity": true
+  },
+  {
+   "file": "/tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/@tintinweb/pi-subagents/src/index.ts",
+   "pkg": "@tintinweb/pi-subagents",
+   "piMs": 1529,
+   "vmFirstMs": 985,
+   "vmSecondMs": 5,
+   "diff": [],
+   "secondDiffers": [],
+   "counts": {
+    "tools": 4,
+    "commands": 1,
+    "handlers": 5,
+    "messageRenderers": 1,
+    "entryRenderers": 1,
+    "flags": 1,
+    "shortcuts": 0
+   },
+   "parity": true
+  },
+  {
+   "file": "/tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/@juicesharp/rpiv-ask-user-question/index.ts",
+   "pkg": "@juicesharp/rpiv-ask-user-question",
+   "piMs": 243,
+   "vmFirstMs": 276,
+   "vmSecondMs": 2,
+   "diff": [],
+   "secondDiffers": [],
+   "counts": {
+    "tools": 1,
+    "commands": 0,
+    "handlers": 1,
+    "messageRenderers": 0,
+    "entryRenderers": 0,
+    "flags": 0,
+    "shortcuts": 0
+   },
+   "parity": true
+  },
+  {
+   "file": "/tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/pi-lens/dist/index.js",
+   "pkg": "pi-lens",
+   "piMs": 3223,
+   "vmFirstMs": 103,
+   "vmSecondMs": 8,
+   "diff": [],
+   "secondDiffers": [],
+   "counts": {
+    "tools": 14,
+    "commands": 9,
+    "handlers": 12,
+    "messageRenderers": 1,
+    "entryRenderers": 0,
+    "flags": 19,
+    "shortcuts": 0
+   },
+   "parity": true
+  },
+  {
+   "file": "/tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/billion-context/dist/agent/billion-context.js",
+   "pkg": "billion-context",
+   "piMs": 223,
+   "vmFirstMs": 250,
+   "vmSecondMs": 19,
+   "diff": [],
+   "secondDiffers": [],
+   "counts": {
+    "tools": 0,
+    "commands": 2,
+    "handlers": 13,
+    "messageRenderers": 1,
+    "entryRenderers": 0,
+    "flags": 0,
+    "shortcuts": 0
+   },
+   "parity": true
+  },
+  {
+   "file": "/tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/context-mode/build/adapters/pi/extension.js",
+   "pkg": "context-mode",
+   "piMs": 94,
+   "vmFirstMs": 473,
+   "vmSecondMs": 50,
+   "diff": [],
+   "secondDiffers": [],
+   "counts": {
+    "tools": 0,
+    "commands": 2,
+    "handlers": 10,
+    "messageRenderers": 0,
+    "entryRenderers": 0,
+    "flags": 0,
+    "shortcuts": 0
+   },
+   "parity": true
+  },
+  {
+   "file": "/tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/git/github.com/jdtzmn/pi-image-view/index.ts",
+   "pkg": "git:jdtzmn/pi-image-view",
+   "piMs": 138,
+   "vmFirstMs": 174,
+   "vmSecondMs": 1,
+   "diff": [],
+   "secondDiffers": [],
+   "counts": {
+    "tools": 0,
+    "commands": 1,
+    "handlers": 5,
+    "messageRenderers": 0,
+    "entryRenderers": 0,
+    "flags": 0,
+    "shortcuts": 0
+   },
+   "parity": true
+  },
+  {
+   "file": "/tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/pi-zentui/extensions/zentui/index.ts",
+   "pkg": "pi-zentui",
+   "piMs": 742,
+   "vmFirstMs": 964,
+   "vmSecondMs": 14,
+   "diff": [],
+   "secondDiffers": [],
+   "counts": {
+    "tools": 0,
+    "commands": 1,
+    "handlers": 15,
+    "messageRenderers": 0,
+    "entryRenderers": 1,
+    "flags": 0,
+    "shortcuts": 0
+   },
+   "parity": true
+  },
+  {
+   "file": "/tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/pi-hermes-memory/src/index.ts",
+   "pkg": "pi-hermes-memory",
+   "piMs": 1369,
+   "vmFirstMs": 911,
+   "vmSecondMs": 4,
+   "diff": [],
+   "secondDiffers": [],
+   "counts": {
+    "tools": 6,
+    "commands": 10,
+    "handlers": 8,
+    "messageRenderers": 0,
+    "entryRenderers": 0,
+    "flags": 0,
+    "shortcuts": 0
+   },
+   "parity": true
+  },
+  {
+   "file": "/tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/pi-claude-bridge/src/index.ts",
+   "pkg": "pi-claude-bridge",
+   "piMs": 615,
+   "vmFirstMs": 3577,
+   "vmSecondMs": 39,
+   "diff": [],
+   "secondDiffers": [],
+   "counts": {
+    "tools": 0,
+    "commands": 0,
+    "handlers": 9,
+    "messageRenderers": 0,
+    "entryRenderers": 0,
+    "flags": 0,
+    "shortcuts": 0
+   },
+   "parity": true
+  },
+  {
+   "file": "/tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/@llblab/pi-telegram/dist/pi-telegram/index.js",
+   "pkg": "@llblab/pi-telegram",
+   "piMs": 2680,
+   "vmFirstMs": 1234,
+   "vmSecondMs": 26,
+   "diff": [],
+   "secondDiffers": [],
+   "counts": {
+    "tools": 5,
+    "commands": 4,
+    "handlers": 20,
+    "messageRenderers": 0,
+    "entryRenderers": 0,
+    "flags": 0,
+    "shortcuts": 0
+   },
+   "parity": true
+  },
+  {
+   "file": "/tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/pi-ultra-compact/extensions/index.ts",
+   "pkg": "pi-ultra-compact",
+   "piMs": 65,
+   "vmFirstMs": 35,
+   "vmSecondMs": 0,
+   "diff": [],
+   "secondDiffers": [],
+   "counts": {
+    "tools": 0,
+    "commands": 1,
+    "handlers": 3,
+    "messageRenderers": 0,
+    "entryRenderers": 0,
+    "flags": 0,
+    "shortcuts": 0
+   },
+   "parity": true
+  },
+  {
+   "file": "/tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/@gotgenes/pi-permission-system/src/index.ts",
+   "pkg": "@gotgenes/pi-permission-system",
+   "piMs": 1308,
+   "vmFirstMs": 2656,
+   "vmSecondMs": 7,
+   "diff": [],
+   "secondDiffers": [],
+   "counts": {
+    "tools": 0,
+    "commands": 1,
+    "handlers": 6,
+    "messageRenderers": 0,
+    "entryRenderers": 0,
+    "flags": 0,
+    "shortcuts": 0
+   },
+   "parity": true
+  },
+  {
+   "file": "/tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/pi-hashline-edit-pro/index.ts",
+   "pkg": "pi-hashline-edit-pro",
+   "piMs": 1115,
+   "vmFirstMs": 957,
+   "vmSecondMs": 29,
+   "diff": [],
+   "secondDiffers": [],
+   "counts": {
+    "tools": 8,
+    "commands": 2,
+    "handlers": 8,
+    "messageRenderers": 0,
+    "entryRenderers": 0,
+    "flags": 0,
+    "shortcuts": 0
+   },
+   "parity": true
+  },
+  {
+   "file": "/tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/pi-btw/extensions/btw.ts",
+   "pkg": "pi-btw",
+   "piMs": 81,
+   "vmFirstMs": 18,
+   "vmSecondMs": 0,
+   "diff": [],
+   "secondDiffers": [],
+   "counts": {
+    "tools": 0,
+    "commands": 8,
+    "handlers": 4,
+    "messageRenderers": 1,
+    "entryRenderers": 0,
+    "flags": 0,
+    "shortcuts": 2
+   },
+   "parity": true
+  },
+  {
+   "file": "/tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/pi-background-tasks/extensions/background-tasks.ts",
+   "pkg": "pi-background-tasks",
+   "piMs": 1702,
+   "vmFirstMs": 640,
+   "vmSecondMs": 3,
+   "diff": [],
+   "secondDiffers": [],
+   "counts": {
+    "tools": 11,
+    "commands": 10,
+    "handlers": 2,
+    "messageRenderers": 2,
+    "entryRenderers": 0,
+    "flags": 0,
+    "shortcuts": 2
+   },
+   "parity": true
+  },
+  {
+   "file": "/tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/git/github.com/jdtzmn/premind/extensions/premind.ts",
+   "pkg": "git:jdtzmn/premind",
+   "piMs": 247,
+   "vmFirstMs": 511,
+   "vmSecondMs": 325,
+   "diff": [],
+   "secondDiffers": [],
+   "counts": {
+    "tools": 8,
+    "commands": 10,
+    "handlers": 5,
+    "messageRenderers": 1,
+    "entryRenderers": 0,
+    "flags": 0,
+    "shortcuts": 0
+   },
+   "parity": true
+  },
+  {
+   "file": "/tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/pi-lmstudio/extensions/pi-lmstudio/index.ts",
+   "pkg": "pi-lmstudio",
+   "piMs": 691,
+   "vmFirstMs": 27,
+   "vmSecondMs": 2,
+   "diff": [],
+   "secondDiffers": [],
+   "counts": {
+    "tools": 0,
+    "commands": 0,
+    "handlers": 2,
+    "messageRenderers": 0,
+    "entryRenderers": 0,
+    "flags": 0,
+    "shortcuts": 0
+   },
+   "parity": true
+  },
+  {
+   "file": "/tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/@juicesharp/rpiv-todo/index.ts",
+   "pkg": "@juicesharp/rpiv-todo",
+   "piMs": 264,
+   "vmFirstMs": 243,
+   "vmSecondMs": 1,
+   "diff": [],
+   "secondDiffers": [],
+   "counts": {
+    "tools": 1,
+    "commands": 1,
+    "handlers": 6,
+    "messageRenderers": 0,
+    "entryRenderers": 0,
+    "flags": 0,
+    "shortcuts": 1
+   },
+   "parity": true
+  },
+  {
+   "file": "/tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/@narumitw/pi-plan-mode/dist/index.ts",
+   "pkg": "@narumitw/pi-plan-mode",
+   "piMs": 126,
+   "vmFirstMs": 22,
+   "vmSecondMs": 0,
+   "diff": [],
+   "secondDiffers": [],
+   "counts": {
+    "tools": 2,
+    "commands": 1,
+    "handlers": 13,
+    "messageRenderers": 0,
+    "entryRenderers": 0,
+    "flags": 0,
+    "shortcuts": 0
+   },
+   "parity": true
+  },
+  {
+   "file": "/tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/pi-intercom/index.ts",
+   "pkg": "pi-intercom",
+   "piMs": 266,
+   "vmFirstMs": 196,
+   "vmSecondMs": 1,
+   "diff": [],
+   "secondDiffers": [],
+   "counts": {
+    "tools": 1,
+    "commands": 2,
+    "handlers": 11,
+    "messageRenderers": 1,
+    "entryRenderers": 0,
+    "flags": 0,
+    "shortcuts": 1
+   },
+   "parity": true
+  },
+  {
+   "file": "/tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/pi-cmux/extensions/index.ts",
+   "pkg": "pi-cmux",
+   "piMs": 180,
+   "vmFirstMs": 260,
+   "vmSecondMs": 2,
+   "diff": [],
+   "secondDiffers": [],
+   "counts": {
+    "tools": 1,
+    "commands": 18,
+    "handlers": 3,
+    "messageRenderers": 0,
+    "entryRenderers": 0,
+    "flags": 0,
+    "shortcuts": 0
+   },
+   "parity": true
+  },
+  {
+   "file": "/tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/pi-sessions/extensions/pi-sessions.ts",
+   "pkg": "pi-sessions",
+   "piMs": 1057,
+   "vmFirstMs": 2525,
+   "vmSecondMs": 13,
+   "diff": [],
+   "secondDiffers": [],
+   "counts": {
+    "tools": 4,
+    "commands": 3,
+    "handlers": 10,
+    "messageRenderers": 3,
+    "entryRenderers": 1,
+    "flags": 0,
+    "shortcuts": 1
+   },
+   "parity": true
+  },
+  {
+   "file": "/tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/pi-suggest/extensions/next-step-suggestions.ts",
+   "pkg": "pi-suggest",
+   "piMs": 61,
+   "vmFirstMs": 20,
+   "vmSecondMs": 0,
+   "diff": [],
+   "secondDiffers": [],
+   "counts": {
+    "tools": 0,
+    "commands": 1,
+    "handlers": 3,
+    "messageRenderers": 0,
+    "entryRenderers": 0,
+    "flags": 0,
+    "shortcuts": 6
+   },
+   "parity": true
+  },
+  {
+   "file": "/tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/pi-hop/src/index.ts",
+   "pkg": "pi-hop",
+   "piMs": 52,
+   "vmFirstMs": 46,
+   "vmSecondMs": 57,
+   "diff": [],
+   "secondDiffers": [],
+   "counts": {
+    "tools": 0,
+    "commands": 2,
+    "handlers": 0,
+    "messageRenderers": 0,
+    "entryRenderers": 2,
+    "flags": 0,
+    "shortcuts": 0
+   },
+   "parity": true
+  },
+  {
+   "file": "/tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/npm/node_modules/@petechu/pi-rewrite/index.ts",
+   "pkg": "@petechu/pi-rewrite",
+   "piMs": 48,
+   "vmFirstMs": 13,
+   "vmSecondMs": 0,
+   "diff": [],
+   "secondDiffers": [],
+   "counts": {
+    "tools": 0,
+    "commands": 1,
+    "handlers": 0,
+    "messageRenderers": 0,
+    "entryRenderers": 0,
+    "flags": 0,
+    "shortcuts": 0
+   },
+   "parity": true
+  },
+  {
+   "file": "/tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/git/github.com/jo-inc/pi-reflect/extensions/index.ts",
+   "pkg": "git:jo-inc/pi-reflect",
+   "piMs": 63,
+   "vmFirstMs": 33,
+   "vmSecondMs": 0,
+   "diff": [],
+   "secondDiffers": [],
+   "counts": {
+    "tools": 0,
+    "commands": 5,
+    "handlers": 1,
+    "messageRenderers": 0,
+    "entryRenderers": 0,
+    "flags": 0,
+    "shortcuts": 0
+   },
+   "parity": true
+  },
+  {
+   "file": "/tmp/shared-isolate-runs/differential-eager-vm/home/.pi/agent/git/github.com/DietrichGebert/ponytail/pi-extension/index.js",
+   "pkg": "git:DietrichGebert/ponytail",
+   "piMs": 7,
+   "vmFirstMs": 15,
+   "vmSecondMs": 0,
+   "diff": [],
+   "secondDiffers": [],
+   "counts": {
+    "tools": 0,
+    "commands": 6,
+    "handlers": 8,
+    "messageRenderers": 0,
+    "entryRenderers": 0,
+    "flags": 0,
+    "shortcuts": 0
+   },
+   "parity": true
+  }
+ ],
+ "vmSessions": {
+  "DVM1": {
+   "modules": 1423,
+   "evaluated": 1418,
+   "byPkg": {
+    "local:agent-progress.ts": 1,
+    "local:bili-claude-route.ts": 1,
+    "local:herdr-agent-state.ts": 1,
+    "local:herdr-permission-state.ts": 1,
+    "local:open-pr.ts": 1,
+    "local:orca-agent-status.ts": 1,
+    "local:orca-prefill.ts": 1,
+    "local:orca-titlebar-spinner.ts": 1,
+    "pi-web-access": 51,
+    "linkedom": 125,
+    "htmlparser2": 7,
+    "domhandler": 2,
+    "domelementtype": 1,
+    "domutils": 8,
+    "dom-serializer": 10,
+    "css-select": 10,
+    "boolbase": 1,
+    "css-what": 4,
+    "nth-check": 3,
+    "uhyphen": 1,
+    "cssom": 22,
+    "@tintinweb/pi-subagents": 55,
+    "croner": 1,
+    "nanoid": 2,
+    "@juicesharp/rpiv-ask-user-question": 34,
+    "@juicesharp/rpiv-config": 2,
+    "pi-lens": 1,
+    "billion-context": 2,
+    "context-mode": 17,
+    "git:jdtzmn/pi-image-view": 15,
+    "pi-zentui": 36,
+    "pi-hermes-memory": 56,
+    "strip-ansi": 1,
+    "ansi-regex": 1,
+    "pi-claude-bridge": 20,
+    "@anthropic-ai/claude-agent-sdk": 1,
+    "cc-session-io": 2,
+    "change-case": 1,
+    "@modelcontextprotocol/sdk": 112,
+    "zod-to-json-schema": 39,
+    "zod": 105,
+    "ajv": 63,
+    "fast-deep-equal": 1,
+    "json-schema-traverse": 1,
+    "fast-uri": 3,
+    "ajv-formats": 3,
+    "@llblab/pi-telegram": 75,
+    "pi-ultra-compact": 3,
+    "@gotgenes/pi-permission-system": 169,
+    "pi-hashline-edit-pro": 70,
+    "xxhash-wasm": 1,
+    "file-type": 8,
+    "token-types": 1,
+    "ieee754": 1,
+    "@borewit/text-codec": 1,
+    "strtok3": 16,
+    "@tokenizer/inflate": 5,
+    "debug": 3,
+    "supports-color": 1,
+    "has-flag": 1,
+    "ms": 1,
+    "uint8array-extras": 1,
+    "pi-btw": 1,
+    "pi-background-tasks": 43,
+    "git:jdtzmn/premind": 22,
+    "pi-lmstudio": 1,
+    "@juicesharp/rpiv-todo": 15,
+    "@narumitw/pi-plan-mode": 2,
+    "pi-intercom": 16,
+    "pi-cmux": 11,
+    "pi-sessions": 117,
+    "pi-suggest": 2,
+    "pi-hop": 3,
+    "@petechu/pi-rewrite": 1,
+    "git:jo-inc/pi-reflect": 2,
+    "git:DietrichGebert/ponytail": 3
+   }
+  },
+  "DVM2": {
+   "modules": 1423,
+   "evaluated": 1418,
+   "byPkg": {
+    "local:agent-progress.ts": 1,
+    "local:bili-claude-route.ts": 1,
+    "local:herdr-agent-state.ts": 1,
+    "local:herdr-permission-state.ts": 1,
+    "local:open-pr.ts": 1,
+    "local:orca-agent-status.ts": 1,
+    "local:orca-prefill.ts": 1,
+    "local:orca-titlebar-spinner.ts": 1,
+    "pi-web-access": 51,
+    "linkedom": 125,
+    "htmlparser2": 7,
+    "domhandler": 2,
+    "domelementtype": 1,
+    "domutils": 8,
+    "dom-serializer": 10,
+    "css-select": 10,
+    "boolbase": 1,
+    "css-what": 4,
+    "nth-check": 3,
+    "uhyphen": 1,
+    "cssom": 22,
+    "@tintinweb/pi-subagents": 55,
+    "croner": 1,
+    "nanoid": 2,
+    "@juicesharp/rpiv-ask-user-question": 34,
+    "@juicesharp/rpiv-config": 2,
+    "pi-lens": 1,
+    "billion-context": 2,
+    "context-mode": 17,
+    "git:jdtzmn/pi-image-view": 15,
+    "pi-zentui": 36,
+    "pi-hermes-memory": 56,
+    "strip-ansi": 1,
+    "ansi-regex": 1,
+    "pi-claude-bridge": 20,
+    "@anthropic-ai/claude-agent-sdk": 1,
+    "cc-session-io": 2,
+    "change-case": 1,
+    "@modelcontextprotocol/sdk": 112,
+    "zod-to-json-schema": 39,
+    "zod": 105,
+    "ajv": 63,
+    "fast-deep-equal": 1,
+    "json-schema-traverse": 1,
+    "fast-uri": 3,
+    "ajv-formats": 3,
+    "@llblab/pi-telegram": 75,
+    "pi-ultra-compact": 3,
+    "@gotgenes/pi-permission-system": 169,
+    "pi-hashline-edit-pro": 70,
+    "xxhash-wasm": 1,
+    "file-type": 8,
+    "token-types": 1,
+    "ieee754": 1,
+    "@borewit/text-codec": 1,
+    "strtok3": 16,
+    "@tokenizer/inflate": 5,
+    "debug": 3,
+    "supports-color": 1,
+    "has-flag": 1,
+    "ms": 1,
+    "uint8array-extras": 1,
+    "pi-btw": 1,
+    "pi-background-tasks": 43,
+    "git:jdtzmn/premind": 22,
+    "pi-lmstudio": 1,
+    "@juicesharp/rpiv-todo": 15,
+    "@narumitw/pi-plan-mode": 2,
+    "pi-intercom": 16,
+    "pi-cmux": 11,
+    "pi-sessions": 117,
+    "pi-suggest": 2,
+    "pi-hop": 3,
+    "@petechu/pi-rewrite": 1,
+    "git:jo-inc/pi-reflect": 2,
+    "git:DietrichGebert/ponytail": 3
+   }
+  }
+ },
+ "closed": {
+  "DPI": 13,
+  "DVM1": 4,
+  "DVM2": 4
+ },
+ "vm": {
+  "code": {
+   "transforms": 263,
+   "transformMs": 1141.288248999983,
+   "diskHits": 1047,
+   "compiles": 1418,
+   "compileMs": 537.4282029999458,
+   "sourceBytes": 32357659,
+   "byFormat": {
+    "esm": 1310,
+    "cjs": 108,
+    "json": 5
+   }
+  },
+  "loader": {
+   "sharedImports": {
+    "/Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/host/node_modules/@earendil-works/pi-tui/dist/index.js": 170,
+    "/Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/host/node_modules/typebox/build/index.mjs": 102,
+    "/Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/host/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/pi-ai-extension-view.js": 40,
+    "/Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/host/node_modules/@earendil-works/pi-coding-agent/dist/index.js": 172,
+    "/Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/host/node_modules/typebox/build/value/index.mjs": 6
+   },
+   "unsupported": [],
+   "cjsDynamicImports": 0,
+   "cjsDynamicImportsWithoutSession": 0,
+   "resolveFallbacks": 1201,
+   "cycles": 68
+  },
+  "live": [],
+  "heapCode": {
+   "code_and_metadata_size": 9841318,
+   "bytecode_and_metadata_size": 8567576,
+   "external_script_source_size": 27779432,
+   "cpu_profiler_metadata_size": 0
+  }
+ },
+ "audit": {
+  "calls": {
+   "process.env delete": {
+    "total": 2,
+    "bySession": {
+     "unattributed": 1,
+     "DPI": 1
+    },
+    "bySource": {
+     "dep:jiti": 1,
+     "debug": 1
+    },
+    "samples": [
+     {
+      "session": "unattributed",
+      "source": "dep:jiti",
+      "detail": "DEBUG",
+      "frame": "jiti/dist/babel.cjs:1"
+     },
+     {
+      "session": "DPI",
+      "source": "debug",
+      "detail": "DEBUG",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/debug/src/node.js:209"
+     }
+    ]
+   },
+   "process.cwd replaced": {
+    "total": 1,
+    "bySession": {
+     "unattributed": 1
+    },
+    "bySource": {
+     "dep:graceful-fs": 1
+    },
+    "samples": [
+     {
+      "session": "unattributed",
+      "source": "dep:graceful-fs",
+      "frame": "graceful-fs/polyfills.js:8"
+     }
+    ]
+   },
+   "process.cwd": {
+    "total": 9,
+    "bySession": {
+     "unattributed": 9
+    },
+    "bySource": {
+     "dep:graceful-fs": 1,
+     "pi-core": 7,
+     "dep:jiti": 1
+    },
+    "samples": [
+     {
+      "session": "unattributed",
+      "source": "dep:graceful-fs",
+      "frame": "graceful-fs/polyfills.js:14"
+     },
+     {
+      "session": "unattributed",
+      "source": "pi-core",
+      "frame": "pi-coding-agent/dist/utils/paths.js:124"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:jiti",
+      "frame": "jiti/dist/jiti.cjs:1"
+     }
+    ]
+   },
+   "process.on": {
+    "total": 16,
+    "bySession": {
+     "unattributed": 13,
+     "DPI": 3
+    },
+    "bySource": {
+     "dep:signal-exit": 13,
+     "pi-lens": 1,
+     "billion-context": 1,
+     "context-mode": 1
+    },
+    "samples": [
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGABRT",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGALRM",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGHUP",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGINT",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGTERM",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGVTALRM",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGXCPU",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGXFSZ",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGUSR2",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGTRAP",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGSYS",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGQUIT",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGIOT",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "DPI",
+      "source": "pi-lens",
+      "detail": "exit",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:97960"
+     },
+     {
+      "session": "DPI",
+      "source": "billion-context",
+      "detail": "beforeExit",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/billion-context/dist/agent/pi-native.js:1254"
+     },
+     {
+      "session": "DPI",
+      "source": "context-mode",
+      "detail": "exit",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/db-base.js:481"
+     }
+    ]
+   },
+   "process.cwd (wrong for session)": {
+    "total": 1178,
+    "bySession": {
+     "DPI": 93,
+     "DVM1": 1045,
+     "DVM2": 40
+    },
+    "bySource": {
+     "pi-core": 108,
+     "dep:jiti": 36,
+     "@tintinweb/pi-subagents": 121,
+     "@juicesharp/rpiv-ask-user-question": 65,
+     "@juicesharp/rpiv-config": 1,
+     "pi-lens": 3,
+     "billion-context": 1,
+     "context-mode": 1,
+     "pi-zentui": 78,
+     "pi-hermes-memory": 135,
+     "@anthropic-ai/claude-agent-sdk": 2,
+     "pi-claude-bridge": 24,
+     "@llblab/pi-telegram": 1,
+     "pi-ultra-compact": 2,
+     "@gotgenes/pi-permission-system": 162,
+     "pi-hashline-edit-pro": 272,
+     "pi-background-tasks": 122,
+     "@juicesharp/rpiv-todo": 24,
+     "pi-intercom": 2,
+     "pi-cmux": 1,
+     "pi-sessions": 13,
+     "pi-suggest": 1,
+     "pi-hop": 2,
+     "git:jo-inc/pi-reflect": 1
+    },
+    "samples": [
+     {
+      "session": "DPI",
+      "source": "pi-core",
+      "frame": "pi-coding-agent/dist/utils/paths.js:124"
+     },
+     {
+      "session": "DPI",
+      "source": "dep:jiti",
+      "frame": "jiti/dist/jiti.cjs:1"
+     },
+     {
+      "session": "DVM1",
+      "source": "pi-core",
+      "frame": "pi-coding-agent/dist/utils/paths.js:124"
+     },
+     {
+      "session": "DVM2",
+      "source": "pi-core",
+      "frame": "pi-coding-agent/dist/utils/paths.js:124"
+     },
+     {
+      "session": "DPI",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/index.ts:393"
+     },
+     {
+      "session": "DPI",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/index.ts:397"
+     },
+     {
+      "session": "DPI",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/settings.ts:564"
+     },
+     {
+      "session": "DVM1",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/index.ts:18"
+     },
+     {
+      "session": "DVM1",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/index.ts:19"
+     },
+     {
+      "session": "DVM1",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/agent-color.ts:10"
+     },
+     {
+      "session": "DVM1",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/agent-types.ts:9"
+     },
+     {
+      "session": "DVM1",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/index.ts:20"
+     },
+     {
+      "session": "DVM1",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/agent-file-toggle.ts:31"
+     },
+     {
+      "session": "DVM1",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/custom-agents.ts:8"
+     },
+     {
+      "session": "DVM1",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/index.ts:21"
+     },
+     {
+      "session": "DVM1",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/agent-manager.ts:22"
+     },
+     {
+      "session": "DVM1",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/agent-runner.ts:20"
+     },
+     {
+      "session": "DVM1",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/agent-runner.ts:21"
+     },
+     {
+      "session": "DVM1",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/agent-runner.ts:22"
+     },
+     {
+      "session": "DVM1",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/agent-runner.ts:23"
+     },
+     {
+      "session": "DVM1",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/agent-runner.ts:24"
+     },
+     {
+      "session": "DVM1",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/agent-runner.ts:25"
+     },
+     {
+      "session": "DVM1",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/agent-runner.ts:26"
+     },
+     {
+      "session": "DVM1",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/nested-tools.ts:10"
+     },
+     {
+      "session": "DVM1",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/nested-tools.ts:11"
+     },
+     {
+      "session": "DVM1",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/nested-tools.ts:18"
+     },
+     {
+      "session": "DVM1",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/nested-tools.ts:19"
+     },
+     {
+      "session": "DVM1",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/nested-tools.ts:20"
+     },
+     {
+      "session": "DVM1",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/nested-tools.ts:21"
+     },
+     {
+      "session": "DVM1",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/model-scope.ts:10"
+     },
+     {
+      "session": "DVM1",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/nested-tools.ts:22"
+     },
+     {
+      "session": "DVM1",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/nested-tools.ts:28"
+     },
+     {
+      "session": "DVM1",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/nested-tools.ts:36"
+     },
+     {
+      "session": "DVM1",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/nested-tools.ts:37"
+     },
+     {
+      "session": "DVM1",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/agent-runner.ts:27"
+     },
+     {
+      "session": "DVM1",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/agent-runner.ts:28"
+     },
+     {
+      "session": "DVM1",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/skill-loader.ts:26"
+     },
+     {
+      "session": "DVM1",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/agent-runner.ts:29"
+     },
+     {
+      "session": "DVM1",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/agent-manager.ts:23"
+     },
+     {
+      "session": "DVM1",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/agent-manager.ts:24"
+     }
+    ]
+   },
+   "session process.on": {
+    "total": 6,
+    "bySession": {
+     "DVM1": 3,
+     "DVM2": 3
+    },
+    "bySource": {
+     "pi-lens": 2,
+     "billion-context": 2,
+     "context-mode": 2
+    },
+    "samples": [
+     {
+      "session": "DVM1",
+      "source": "pi-lens",
+      "detail": "exit",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:97960"
+     },
+     {
+      "session": "DVM2",
+      "source": "pi-lens",
+      "detail": "exit",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:97960"
+     },
+     {
+      "session": "DVM1",
+      "source": "billion-context",
+      "detail": "beforeExit",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/billion-context/dist/agent/pi-native.js:9670"
+     },
+     {
+      "session": "DVM2",
+      "source": "billion-context",
+      "detail": "beforeExit",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/billion-context/dist/agent/pi-native.js:9670"
+     },
+     {
+      "session": "DVM1",
+      "source": "context-mode",
+      "detail": "exit",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/db-base.js:481"
+     },
+     {
+      "session": "DVM2",
+      "source": "context-mode",
+      "detail": "exit",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/db-base.js:481"
+     }
+    ]
+   },
+   "process.stderr.on": {
+    "total": 3,
+    "bySession": {
+     "DPI": 1,
+     "DVM1": 1,
+     "DVM2": 1
+    },
+    "bySource": {
+     "billion-context": 3
+    },
+    "samples": [
+     {
+      "session": "DPI",
+      "source": "billion-context",
+      "detail": "error",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/billion-context/dist/agent/pi-native.js:5"
+     },
+     {
+      "session": "DVM1",
+      "source": "billion-context",
+      "detail": "error",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/billion-context/dist/agent/pi-native.js:8421"
+     },
+     {
+      "session": "DVM2",
+      "source": "billion-context",
+      "detail": "error",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/billion-context/dist/agent/pi-native.js:8421"
+     }
+    ]
+   },
+   "process.env write": {
+    "total": 4,
+    "bySession": {
+     "DPI": 4
+    },
+    "bySource": {
+     "billion-context": 2,
+     "@anthropic-ai/claude-agent-sdk": 1,
+     "pi-claude-bridge": 1
+    },
+    "samples": [
+     {
+      "session": "DPI",
+      "source": "billion-context",
+      "detail": "BILLION_CONTEXT_NATIVE",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/billion-context/dist/agent/pi-native.js:944"
+     },
+     {
+      "session": "DPI",
+      "source": "billion-context",
+      "detail": "BILLION_CONTEXT_PROXY",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/billion-context/dist/agent/pi-native.js:8518"
+     },
+     {
+      "session": "DPI",
+      "source": "@anthropic-ai/claude-agent-sdk",
+      "detail": "NoDefaultCurrentDirectoryInExePath",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs:163"
+     },
+     {
+      "session": "DPI",
+      "source": "pi-claude-bridge",
+      "detail": "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-claude-bridge/src/index.ts:2418"
+     }
+    ]
+   },
+   "session env write": {
+    "total": 6,
+    "bySession": {
+     "DVM1": 3,
+     "DVM2": 3
+    },
+    "bySource": {
+     "billion-context": 2,
+     "@anthropic-ai/claude-agent-sdk": 2,
+     "pi-claude-bridge": 2
+    },
+    "samples": [
+     {
+      "session": "DVM1",
+      "source": "billion-context",
+      "detail": "BILLION_CONTEXT_PROXY",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/billion-context/dist/agent/pi-native.js:16934"
+     },
+     {
+      "session": "DVM2",
+      "source": "billion-context",
+      "detail": "BILLION_CONTEXT_PROXY",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/billion-context/dist/agent/pi-native.js:16934"
+     },
+     {
+      "session": "DVM1",
+      "source": "@anthropic-ai/claude-agent-sdk",
+      "detail": "NoDefaultCurrentDirectoryInExePath",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs:291"
+     },
+     {
+      "session": "DVM1",
+      "source": "pi-claude-bridge",
+      "detail": "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-claude-bridge/src/index.ts:2418"
+     },
+     {
+      "session": "DVM2",
+      "source": "@anthropic-ai/claude-agent-sdk",
+      "detail": "NoDefaultCurrentDirectoryInExePath",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs:291"
+     },
+     {
+      "session": "DVM2",
+      "source": "pi-claude-bridge",
+      "detail": "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-claude-bridge/src/index.ts:2418"
+     }
+    ]
+   },
+   "child_process.execFileSync": {
+    "total": 15,
+    "bySession": {
+     "DPI": 5,
+     "DVM1": 5,
+     "DVM2": 5
+    },
+    "bySource": {
+     "context-mode": 3,
+     "@llblab/pi-telegram": 6,
+     "git:jdtzmn/premind": 6
+    },
+    "samples": [
+     {
+      "session": "DPI",
+      "source": "context-mode",
+      "detail": "git -C /private/tmp/shared-isolate-runs/differenti process-env process-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/session/db.js:253"
+     },
+     {
+      "session": "DVM1",
+      "source": "context-mode",
+      "detail": "git -C /tmp/shared-isolate-runs/differential-eager own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/session/db.js:253"
+     },
+     {
+      "session": "DVM2",
+      "source": "context-mode",
+      "detail": "git -C /tmp/shared-isolate-runs/differential-eager own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/session/db.js:253"
+     },
+     {
+      "session": "DPI",
+      "source": "@llblab/pi-telegram",
+      "detail": "ps -o lstart= -p process-env process-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@llblab/pi-telegram/dist/lib/process-identity.js:24"
+     },
+     {
+      "session": "DVM1",
+      "source": "@llblab/pi-telegram",
+      "detail": "ps -o lstart= -p own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@llblab/pi-telegram/dist/lib/process-identity.js:24"
+     },
+     {
+      "session": "DVM2",
+      "source": "@llblab/pi-telegram",
+      "detail": "ps -o lstart= -p own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@llblab/pi-telegram/dist/lib/process-identity.js:24"
+     },
+     {
+      "session": "DPI",
+      "source": "git:jdtzmn/premind",
+      "detail": "git rev-parse --show-toplevel process-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/git/github.com/jdtzmn/premind/src/shared/version.ts:32"
+     },
+     {
+      "session": "DPI",
+      "source": "git:jdtzmn/premind",
+      "detail": "git rev-parse --short=6 HEAD process-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/git/github.com/jdtzmn/premind/src/shared/version.ts:39"
+     },
+     {
+      "session": "DVM1",
+      "source": "git:jdtzmn/premind",
+      "detail": "git rev-parse --show-toplevel own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/git/github.com/jdtzmn/premind/src/shared/version.ts:32"
+     },
+     {
+      "session": "DVM1",
+      "source": "git:jdtzmn/premind",
+      "detail": "git rev-parse --short=6 HEAD own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/git/github.com/jdtzmn/premind/src/shared/version.ts:39"
+     },
+     {
+      "session": "DVM2",
+      "source": "git:jdtzmn/premind",
+      "detail": "git rev-parse --show-toplevel own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/git/github.com/jdtzmn/premind/src/shared/version.ts:32"
+     },
+     {
+      "session": "DVM2",
+      "source": "git:jdtzmn/premind",
+      "detail": "git rev-parse --short=6 HEAD own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/git/github.com/jdtzmn/premind/src/shared/version.ts:39"
+     }
+    ]
+   }
+  },
+  "attribution": {
+   "attributed": 1216,
+   "unattributed": 24,
+   "unattributedFraction": 0.01935483870967742
+  },
+  "processListeners": {
+   "newListener": 4,
+   "removeListener": 3,
+   "internalMessage": 1,
+   "unhandledRejection": 1,
+   "uncaughtException": 1,
+   "SIGABRT": 1,
+   "SIGALRM": 1,
+   "SIGHUP": 1,
+   "SIGINT": 1,
+   "SIGTERM": 1,
+   "SIGVTALRM": 1,
+   "SIGXCPU": 1,
+   "SIGXFSZ": 1,
+   "SIGUSR2": 1,
+   "SIGTRAP": 1,
+   "SIGSYS": 1,
+   "SIGQUIT": 1,
+   "SIGIOT": 1
+  },
+  "exits": [],
+  "failures": []
+ },
+ "exits": [],
+ "failures": [],
+ "variant": "eager",
+ "packages": [
+  "pi-web-access",
+  "@tintinweb/pi-subagents",
+  "@juicesharp/rpiv-ask-user-question",
+  "pi-lens",
+  "@firstpick/pi-themes-bundle",
+  "billion-context",
+  "context-mode",
+  "git:jdtzmn/pi-image-view",
+  "pi-zentui",
+  "pi-hermes-memory",
+  "pi-claude-bridge",
+  "@llblab/pi-telegram",
+  "pi-ultra-compact",
+  "@gotgenes/pi-permission-system",
+  "pi-hashline-edit-pro",
+  "pi-btw",
+  "pi-background-tasks",
+  "git:jdtzmn/premind",
+  "pi-lmstudio",
+  "@juicesharp/rpiv-todo",
+  "@narumitw/pi-plan-mode",
+  "entities",
+  "highlight.js",
+  "pi-intercom",
+  "pi-cmux",
+  "pi-sessions",
+  "pi-suggest",
+  "pi-hop",
+  "@petechu/pi-rewrite",
+  "git:jo-inc/pi-reflect",
+  "git:DietrichGebert/ponytail"
+ ],
+ "locals": [
+  "agent-progress.ts",
+  "bili-claude-route.ts",
+  "herdr-agent-state.ts",
+  "herdr-permission-state.ts",
+  "open-pr.ts",
+  "orca-agent-status.ts",
+  "orca-prefill.ts",
+  "orca-titlebar-spinner.ts"
+ ],
+ "exit": {
+  "code": 0,
+  "signal": null
+ },
+ "wallMs": 45878,
+ "straysKilled": 0,
+ "realStdoutBytes": 0,
+ "stderrTail": "[run differential-eager-vm] done: steps 36/36, checks 36/36, failures 0\n",
+ "measured": {}
+}
