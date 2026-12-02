@@ -131,6 +131,7 @@ class Cohort:
 
     def __init__(self, args, root, count, mode):
         self.args, self.root, self.mode = args, root, mode
+        self.stub = mode == "light" and args.host.name == "stub-host.mjs"
         self.broker = None
         self.seen_pids = set()
         home, tmp, storage = (root / v for v in ("home", "tmp", "storage"))
@@ -157,7 +158,7 @@ class Cohort:
             self.slots.append({"name": name, "marker": f"m{ordinal:02d}", "cwd": cwd, "agent": agent,
                                "sessions": sessions, "control": control,
                                "screen_log": root / f"{name}.raw", "id_file": root / f"{name}.grant",
-                               "expected": [name, READY, MODEL], "result": {"name": name}})
+                               "expected": ["ready"] if self.stub else [name, READY, MODEL], "result": {"name": name}})
 
     # --- tmux / light plumbing
     def tmux(self, *args, check=True, allow_start=False):
@@ -230,6 +231,8 @@ class Cohort:
 
     # --- lifecycle
     def pi_args(self, slot):
+        if self.stub:
+            return []
         return ["--offline", "--agent-dir", slot["agent"], "--session-dir", slot["sessions"],
                 "--no-extensions", "--no-skills", "--no-themes", "--no-context-files",
                 "--no-prompt-templates", "--extension", FIXTURE, "--provider", "light-fixture",
@@ -269,6 +272,9 @@ class Cohort:
 
     def workload(self):
         """One completed `fixture long` turn per session, agent settled (fixture logs agent_settled)."""
+        if self.stub:  # the stub host is not Pi: no prompt, no transcript, no PTY echo
+            return
+
         def turn(slot):
             prompt = f"fixture long {slot['marker']}"
             before = self.settled_events(slot)
@@ -324,6 +330,8 @@ class Cohort:
         return timings
 
     def paints(self):
+        if self.stub:
+            return []
         return [t for slot in self.slots for t in self.key_to_paint(slot)]
 
     # --- light state machine
@@ -351,13 +359,18 @@ class Cohort:
         self.tmux("respawn-pane", "-k", "-t", slot["pane"], str(self.args.light), "attach", slot["id"])
         slot["pid"] = int(self.tmux("display-message", "-p", "-t", slot["pane"], "#{pane_pid}").stdout)
         self.pipe(slot)
-        return self.visible(slot, slot["expected"], started, offset, [slot["expected"][-1], READY])
+        markers = self.repaint_markers(slot)
+        return self.visible(slot, markers if self.stub else slot["expected"], started, offset, markers)
+
+    def repaint_markers(self, slot):
+        return ["[redraw"] if self.stub else [slot["expected"][-1], READY]
 
     def wake(self, slot):
         offset = slot["screen_log"].stat().st_size
         started = CLOCK()
         self.transition("wake", slot)
-        return self.visible(slot, slot["expected"], started, offset, [slot["expected"][-1], READY])
+        markers = ["[woke]"] if self.stub else self.repaint_markers(slot)
+        return self.visible(slot, markers if self.stub else slot["expected"], started, offset, markers)
 
     def phase(self, row, name, func):
         """Run one phase; a failure is recorded and aborts the rest of this cohort's phases."""
@@ -375,11 +388,13 @@ class Cohort:
             row["key_to_paint_ms"] = self.paints()
             return row
         self.start()
+        mem, lat = {}, {}
+        row["memory"], row["latency"] = mem, lat
+        if not self.phase(mem, "idle", lambda: self.measure("idle")):  # fresh start, empty transcript
+            return row
         self.workload()
         for slot in self.slots:
             slot["result"]["id"] = slot.get("id")
-        mem, lat = {}, {}
-        row["memory"], row["latency"] = mem, lat
         if not self.phase(mem, "awake", lambda: self.measure("awake")):
             return row
         self.phase(lat, "awake_key_to_paint_ms", self.paints)
@@ -459,6 +474,7 @@ def metadata(args):
             "sha256": {key: digest(path) for key, path in artifacts.items()},
             "argv": sys.argv, "settle_s": args.settle, "counts": args.counts, "reps": args.reps,
             "keys_per_session": args.keys,
+            "pi_host_path": None if args.stock_only else str(args.host),
             "terminal": {"name": "xterm-256color", "cols": WIDTH, "rows": HEIGHT, "tmux": command([args.tmux, "-V"]).stdout.strip(),
                          "tmux_socket": TMUX_SOCKET, "poll_s": POLL_S},
             "python": sys.version.split()[0], "workload": "one `fixture long <marker>` turn per session"}
@@ -490,9 +506,10 @@ def fmt(value, digits=1):
     return "–" if value is None else f"{value:.{digits}f}"
 
 
-CONFIGS = [("stock", "awake"), ("light", "awake"), ("light", "awake_detached"),
+CONFIGS = [("stock", "idle"), ("light", "idle"), ("stock", "awake"), ("light", "awake"), ("light", "awake_detached"),
            ("light", "napped"), ("light", "woken"), ("light", "napped_detached")]
-CONFIG_NAMES = {("stock", "awake"): "stock (N pi in tmux)", ("light", "awake"): "light-awake (attached)",
+CONFIG_NAMES = {("stock", "idle"): "stock, fresh start (empty transcript)", ("light", "idle"): "light, fresh start (empty transcript)",
+                ("stock", "awake"): "stock (N pi in tmux)", ("light", "awake"): "light-awake (attached)",
                 ("light", "awake_detached"): "light-awake-detached", ("light", "napped"): "light-napped (attached)",
                 ("light", "woken"): "light-woken (after wake)", ("light", "napped_detached"): "light-napped-detached"}
 
@@ -535,6 +552,8 @@ def report(rows, meta, path):
     rss = lambda m: m["rss_kib"] / 1024
     fp = lambda m: m["physical_footprint_bytes"] / MIB
     out = [f"# Light vs stock Pi benchmark, {meta['utc'][:10]}", "",
+           *(["> **Stub host** (`tests/fixtures/stub-host.mjs`): light rows prove plumbing only, they are not Pi and not comparable to stock.", ""]
+             if (meta.get("pi_host_path") or "").endswith("stub-host.mjs") else []),
            "Medians over repetitions (`n` = repetitions that completed the phase). Whole process trees: "
            "stock = N `pi` Node processes; light = `lightd` + N host Node processes (+ N `light` attach clients when attached). "
            "The tmux server is excluded from every config.", ""]
@@ -544,7 +563,9 @@ def report(rows, meta, path):
         base = {n: median(collect("stock", "awake", n, fp)) for n in counts}
         out += ["### phys_footprint vs stock (same N)", "", "| config | " + " | ".join(f"N={n}" for n in counts) + " |",
                 "|---|" + "---:|" * len(counts)]
-        for key in CONFIGS[1:]:
+        for key in CONFIGS:
+            if key == ("stock", "awake"):
+                continue
             cells = []
             for n in counts:
                 v = median(collect(*key, n, fp))
@@ -576,8 +597,7 @@ def report(rows, meta, path):
         for r in samples:
             if r["mode"] == mode and (n is None or r["concurrency"] == n):
                 v = r.get("latency", {}).get(field) if mode != "floor" else r.get(field)
-                if isinstance(v, list):
-                    vals += [x for x in v if isinstance(x, (int, float))]
+                vals += [x for x in (v if isinstance(v, list) else [v]) if isinstance(x, (int, float))]
         return vals
 
     loads = [r["loadavg_before"][0] for r in samples if r.get("loadavg_before")]
@@ -642,7 +662,8 @@ def main():
     parser.add_argument("--tmux", default="tmux")
     parser.add_argument("--light", default=str(REPO / "target/release/light"))
     parser.add_argument("--lightd", default=str(REPO / "target/release/lightd"))
-    parser.add_argument("--host", type=Path, default=REPO / "host/light-host.mjs")
+    parser.add_argument("--host", type=Path, help="host entry (default $LIGHT_PI_HOST, else host/light-host.mjs; "
+                        "falls back to tests/fixtures/stub-host.mjs with a warning if the real host is missing)")
     parser.add_argument("--stock-only", action="store_true", help="diagnostic: skip the light modes")
     parser.add_argument("--counts", nargs="+", type=int, choices=[1, 5, 10], default=[1, 5, 10])
     parser.add_argument("--reps", type=int, default=3, help="repetitions per (mode, N); the report takes medians")
@@ -670,6 +691,11 @@ def main():
         parser.error("counts cannot repeat or exceed 10 sessions")
     if not args.stock_only:
         args.light, args.lightd = map(executable, (args.light, args.lightd))
+        if args.host is None:
+            args.host = Path(os.environ.get("LIGHT_PI_HOST") or REPO / "host/light-host.mjs")
+            if not args.host.exists():
+                print(f"warning: {args.host} missing, benchmarking the stub host (plumbing only, no Pi)", file=sys.stderr)
+                args.host = REPO / "tests/fixtures/stub-host.mjs"
         args.host = args.host.resolve(strict=True)
     if command([args.tmux, "-L", TMUX_SOCKET, "list-sessions"], check=False).returncode == 0:
         parser.error(f"tmux socket -L {TMUX_SOCKET} already has a server; refusing to share it")
