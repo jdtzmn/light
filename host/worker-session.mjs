@@ -7,6 +7,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import tty from 'node:tty';
 import { fileURLToPath } from 'node:url';
 import { parentPort, workerData } from 'node:worker_threads';
+import { relaunchArgs } from './relaunch.mjs';
 import { disableSuspend, installSessionShims } from './session-shims.mjs';
 
 const bundle = new URL('./', import.meta.resolve('@earendil-works/pi-coding-agent')).href + 'bundle/';
@@ -41,7 +42,7 @@ const session = { cwd, stdin, stdout, stderr, exit: code => exit.call(process, c
 installSessionShims(() => session);
 process.argv[1] = fileURLToPath(`${bundle}cli.js`);
 
-const { InteractiveMode } = await import(`${bundle}index.js`);
+const { InteractiveMode, SessionManager, parseArgs } = await import(`${bundle}index.js`);
 const { HostController } = await import('./controller.mjs');
 const controller = new HostController();
 disableSuspend(InteractiveMode);
@@ -51,6 +52,27 @@ InteractiveMode.prototype.init = async function (...args) {
   await init.apply(this, args);
   controller.ready(this);
 };
+
+// The host keeps how to resume this session if the whole process dies: the session file can change
+// (/new, /resume, /fork rebind) and so can the model and thinking level the relaunch must keep.
+const reportRelaunch = () => {
+  const mode = controller.mode;
+  const file = mode?.sessionManager.getSessionFile();
+  if (!file) return;
+  const { model, thinkingLevel } = mode.session;
+  parentPort.postMessage({ type: 'relaunch', session: file, args: relaunchArgs(parseArgs, process.argv.slice(2), file, model, thinkingLevel) });
+};
+const rebind = InteractiveMode.prototype.rebindCurrentSession;
+InteractiveMode.prototype.rebindCurrentSession = async function (...args) {
+  const result = await rebind.apply(this, args);
+  reportRelaunch();
+  return result;
+};
+for (const name of ['appendModelChange', 'appendThinkingLevelChange']) {
+  const append = SessionManager.prototype[name];
+  // The session sets the new value around the append; report once that call has finished.
+  SessionManager.prototype[name] = function (...args) { setImmediate(reportRelaunch); return append.apply(this, args); };
+}
 
 parentPort.on('message', async message => {
   switch (message.type) {

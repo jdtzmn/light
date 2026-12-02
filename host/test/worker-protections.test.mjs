@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { chmodSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
+import { connect } from 'node:net';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { createSandbox, eventually } from '../../tests/harness/sandbox.mjs';
 import { has, typeAndSubmit } from './helpers.mjs';
@@ -59,6 +62,19 @@ test('worker: Ctrl+G runs the external editor on the session terminal', { timeou
   const tty = await start('editor', { EDITOR: editor, VISUAL: '' });
   tty.write('\x07');
   await tty.waitForScreen('edited text in the prompt', screen => has(screen, 'edited-on-tty'));
+});
+
+test('worker: wait reports a relaunch argv that resumes the session file', { timeout: 30000 }, async t => {
+  const { host, start } = await setup(t);
+  const tty = await start('relaunch');
+  const socket = connect(host.socket);
+  t.after(() => socket.destroy());
+  socket.write(`${JSON.stringify({ op: 'wait', session: 'relaunch' })}\n`);
+  const [line] = await once(createInterface({ input: socket }), 'line');
+  const { relaunch } = JSON.parse(line);
+  assert.equal(relaunch.session, tty.slot.historyPath);
+  assert.deepEqual(relaunch.args.slice(-8), ['--provider', 'light-fixture', '--model', 'synthetic-v1', '--thinking', 'off', '--session', tty.slot.historyPath]);
+  assert.equal(relaunch.args.filter(arg => arg === '--session').length, 1);
 });
 
 test('worker: SIGTERM shuts every session down through Pi', { timeout: 30000 }, async t => {

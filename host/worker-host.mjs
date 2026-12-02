@@ -5,14 +5,19 @@
 //   {op:'attach', session} -> {ok} and then the connection carries the session's terminal bytes
 //   {op:'resize', session, columns, rows}
 //   {op:'status'|'redraw'|'nap'|'wake'|'focus'|'quit', session} -> the dedicated host's reply
-//   {op:'wait', session} -> {ok, exitCode} once the session's worker has exited
+//   {op:'wait', session} -> a {relaunch: {session, args}} line whenever the session file, model or
+//     thinking level changes (how to resume it elsewhere if this process dies), then {ok, exitCode}
+//     once the session's worker has exited
+//   {op:'kill', session} -> {ok}: terminates the worker without Pi's shutdown
 //   {op:'list'} -> {ok, sessions: [{session, threadId}]}
 import { createServer } from 'node:net';
 import { rmSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { acquireSlotLease } from '../storage/lease.mjs';
 
-const entry = new URL('./worker-session.mjs', import.meta.url);
+// LIGHT_WORKER_SESSION swaps in another per-session program (the broker tests' stub).
+const entry = process.env.LIGHT_WORKER_SESSION ? pathToFileURL(process.env.LIGHT_WORKER_SESSION) : new URL('./worker-session.mjs', import.meta.url);
 const control = process.env.LIGHT_HOST_CONTROL;
 // shortcut: output while no client is attached is kept up to this cap, then dropped; the broker
 // redraws on attach anyway. Upgrade to backpressure (pause the worker) if output loss ever matters.
@@ -34,11 +39,16 @@ function spawnSession({ session, args = [], cwd, env = process.env, columns = 80
     env.PI_CODING_AGENT_SESSION_DIR = lease.directory;
   }
   const worker = new Worker(entry, { argv: args, env, workerData: { cwd, columns, rows }, resourceLimits, stdin: true, stdout: true, stderr: true });
-  const state = { worker, lease, client: undefined, pending: [], pendingBytes: 0, replies: new Map(), serial: 0, exitCode: undefined, waiters: [] };
+  const state = { worker, lease, client: undefined, pending: [], pendingBytes: 0, replies: new Map(), serial: 0, exitCode: undefined, relaunch: undefined, waiters: new Set() };
   sessions.set(session, state);
   // Like a PTY, stdout and stderr share the one terminal.
   for (const stream of [worker.stdout, worker.stderr]) stream.on('data', data => output(state, data));
   worker.on('message', message => {
+    if (message.type === 'relaunch') {
+      state.relaunch = { session: message.session, args: message.args };
+      for (const socket of state.waiters) socket.write(`${JSON.stringify({ relaunch: state.relaunch })}\n`);
+      return;
+    }
     if (message.type !== 'reply') return;
     state.replies.get(message.id)?.(message.reply);
     state.replies.delete(message.id);
@@ -50,7 +60,7 @@ function spawnSession({ session, args = [], cwd, env = process.env, columns = 80
     state.lease?.db.close();
     for (const resolve of state.replies.values()) resolve({ ok: false, renderer: 'exited', activity: 'idle', reason: 'session exited' });
     state.client?.end();
-    for (const resolve of state.waiters) resolve({ ok: true, exitCode: code });
+    for (const socket of state.waiters) socket.end(`${JSON.stringify({ ok: true, exitCode: code })}\n`);
     sessions.delete(session);
   });
   return { ok: true, session, threadId: worker.threadId };
@@ -96,7 +106,13 @@ async function handle(request, socket) {
       state.worker.postMessage({ type: 'resize', columns: request.columns, rows: request.rows });
       return { ok: true };
     case 'wait':
-      return new Promise(resolve => state.waiters.push(resolve));
+      if (state.relaunch) socket.write(`${JSON.stringify({ relaunch: state.relaunch })}\n`);
+      state.waiters.add(socket);
+      socket.on('close', () => state.waiters.delete(socket));
+      return undefined;
+    case 'kill':
+      await state.worker.terminate();
+      return { ok: true };
     default:
       return forward(state, request.op);
   }
@@ -122,7 +138,8 @@ const server = createServer(socket => {
       reply = { ok: false, reason: error.message };
     }
     if (reply === undefined) {
-      // attach: the connection is now the terminal; bytes after the request line are input.
+      // attach: the connection is now the terminal; bytes after the request line are input. wait:
+      // the connection stays open for its reports.
       const rest = buffer.subarray(end + 1);
       if (rest.length) socket.emit('data', rest);
       return;

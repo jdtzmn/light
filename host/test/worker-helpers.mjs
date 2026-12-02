@@ -8,7 +8,7 @@ import { eventually } from '../../tests/harness/sandbox.mjs';
 
 export const workerHost = fileURLToPath(new URL('../worker-host.mjs', import.meta.url));
 
-// One NDJSON request per connection, as the broker would send it.
+// One NDJSON request per connection, as the broker would send it; resolves with the last reply line.
 export function call(path, request) {
   return new Promise((resolve, reject) => {
     const socket = connect(path);
@@ -17,7 +17,7 @@ export function call(path, request) {
     socket.on('connect', () => socket.write(`${JSON.stringify(request)}\n`));
     socket.on('data', chunk => { reply += chunk; });
     socket.on('end', () => {
-      try { resolve(JSON.parse(reply)); } catch (error) { reject(error); }
+      try { resolve(JSON.parse(reply.trimEnd().split('\n').at(-1))); } catch (error) { reject(error); }
     });
     socket.on('error', reject);
   });
