@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { Terminal } from '@xterm/headless';
+import xterm from '@xterm/headless';
+const { Terminal } = xterm;
 import { spawn } from 'node-pty';
 import { setTimeout } from 'node:timers/promises';
 import { eventually } from './sandbox.mjs';
