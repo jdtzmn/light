@@ -23,7 +23,7 @@ export default function fixture(pi) {
 
   pi.on('session_start', (_event, ctx) => {
     ctx.ui.setStatus('light-test', 'FIXTURE-READY');
-    if (process.env.LIGHT_TEST_DIALOG) {
+    if (mode) {
       ctx.ui.setWidget('test-view', () => {
         record('view-create');
         return { render: () => ['FIXTURE-WIDGET'], invalidate() {}, dispose: () => record('view-dispose') };
@@ -38,14 +38,13 @@ export default function fixture(pi) {
     name: 'fixture_dialog', label: 'Fixture dialog', description: 'Ask the deterministic test question',
     parameters: { type: 'object', properties: {}, additionalProperties: false },
     async execute(_id, _params, signal, _update, ctx) {
-      const mode = process.env.LIGHT_TEST_DIALOG;
       const controller = new AbortController();
       const dialogSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
       if (mode === 'abort') void wait('dialog-abort', dialogSignal).then(() => controller.abort(), () => {});
       record('dialog-open', { hasUI: ctx.hasUI });
       try {
         const value = await ctx.ui.input('FIXTURE-QUESTION', 'enter test answer', {
-          signal: dialogSignal, timeout: mode === 'timeout' ? Number(process.env.LIGHT_TEST_DIALOG_MS) : undefined,
+          signal: dialogSignal, timeout: mode === 'timeout' ? dialogMs : undefined,
         });
         record('dialog-result', { value: value ?? null });
         return { content: [{ type: 'text', text: value ?? 'cancelled' }], details: {} };

@@ -66,9 +66,10 @@ export function createSandbox({ seed = 'parity-1', profile = 'fullscreen', paren
     writeSyntheticHistory(historyPath, { cwd, id: syntheticId(seed, label), bytes });
     writeFileSync(join(agent, 'settings.json'), JSON.stringify({ tuiMode: profile, quietStartup: true, fullscreenExitOutput: 'resume-hint' }), { mode: 0o600 });
     const sessionEnv = {
-      ...environment(slot), LIGHT_SOCKET: socket, PI_CODING_AGENT_DIR: agent, LIGHT_TEST_CONTROL: control,
-      ...(dialog ? { LIGHT_TEST_DIALOG: dialog } : {}),
-      ...(dialogMs !== undefined ? { LIGHT_TEST_DIALOG_MS: String(dialogMs) } : {}),
+      ...environment(slot), LIGHT_SOCKET: socket, PI_CODING_AGENT_DIR: agent, PI_TEST_CONTROL: control,
+      // The broker strips LIGHT_* from client env, so the fixture contract uses PI_TEST_*.
+      ...(dialog ? { PI_TEST_DIALOG: dialog } : {}),
+      ...(dialogMs !== undefined ? { PI_TEST_DIALOG_MS: String(dialogMs) } : {}),
     };
     const events = () => readJsonl(join(control, 'events.jsonl'));
     const release = (marker) => {

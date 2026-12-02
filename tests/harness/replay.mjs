@@ -57,9 +57,9 @@ export async function replay(name, target = 'stock', seed = 'parity-1', profile 
   if (!Object.hasOwn(scenarios, name)) throw new Error(`Unknown scenario: ${name}`);
   if (target === 'both') {
     const stock = await run(name, 'stock', seed, profile);
-    return run(name, 'hosted', seed, profile, stock);
+    return run(name, 'light', seed, profile, stock);
   }
-  if (target !== 'stock' && target !== 'hosted') throw new Error(`Unknown target: ${target}`);
+  if (target !== 'stock' && target !== 'light') throw new Error(`Unknown target: ${target}`);
   return run(name, target, seed, profile);
 }
 

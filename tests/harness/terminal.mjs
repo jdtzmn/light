@@ -84,9 +84,10 @@ export function cellLine({ rows }, text) {
   return rows.find(row => row.trim() === text);
 }
 
-export async function typeAndSubmit(tty, prompt) {
+// `row` is the trimmed cell row that echoes the input; extension input dialogs prefix it with "> ".
+export async function typeAndSubmit(tty, prompt, row = prompt) {
   tty.write(prompt);
-  await tty.waitForScreen(`editor contains ${prompt}`, screen => cellLine(screen, prompt) !== undefined);
+  await tty.waitForScreen(`editor contains ${row}`, screen => cellLine(screen, row) !== undefined);
   tty.write('\r');
 }
 

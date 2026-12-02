@@ -28,11 +28,12 @@ export async function createAdapter(target, sandbox, diagnostics, cleanup) {
       quit,
     };
   }
-  assert.equal(target, 'hosted');
+  assert.equal(target, 'light');
   const light = resolve(process.env.LIGHT_TEST_LIGHT ?? resolve(repo, 'target/debug/light'));
   const lightd = resolve(process.env.LIGHT_TEST_LIGHTD ?? resolve(repo, 'target/debug/lightd'));
   assert.ok(existsSync(light) && existsSync(lightd), `build both binaries first: ${light}, ${lightd}`);
-  const env = { ...sandbox.env, LIGHT_NODE: process.execPath };
+  const env = { ...sandbox.env, LIGHT_NODE: process.execPath,
+    LIGHT_PI_HOST: resolve(process.env.LIGHT_PI_HOST ?? resolve(repo, 'host/light-host.mjs')) };
   const daemon = spawn(lightd, [], { env, cwd: sandbox.root, stdio: ['ignore', 'pipe', 'pipe'] });
   let brokerOutput = '', brokerExit, brokerError;
   const capture = data => { brokerOutput = (brokerOutput + data).slice(-16_384); };
@@ -72,7 +73,7 @@ export async function createAdapter(target, sandbox, diagnostics, cleanup) {
     async open(slot, label) {
       const before = new Set((await list()).map(item => item.id));
       const tty = start(label, light, ['new', '--', ...slot.args], slot);
-      const item = await eventually(`${label}: unique hosted slot`, async () => (await list()).find(entry => !before.has(entry.id)));
+      const item = await eventually(`${label}: unique light slot`, async () => (await list()).find(entry => !before.has(entry.id)));
       assert.ok(item.id, 'new slot has an ID');
       cleanup.push(async () => {
         if (!brokerExit && (await list()).some(entry => entry.id === item.id)) await command('kill', item.id);

@@ -138,7 +138,7 @@ export const scenarios = {
     if (mode === 'answer') {
       await adapter.wake?.(live);
       await live.tty.waitForScreen('plugin question is visible', question);
-      await typeAndSubmit(live.tty, 'synthetic-answer');
+      await typeAndSubmit(live.tty, 'synthetic-answer', '> synthetic-answer');
     } else if (mode === 'abort') {
       slot.abortDialog();
     } else {
