@@ -1,0 +1,708 @@
+{
+ "name": "memory-none-same-5",
+ "scenario": "memory",
+ "steps": [
+  {
+   "name": "open 5 sessions (same)",
+   "ok": true,
+   "ms": 7214
+  },
+  {
+   "name": "nap all",
+   "ok": true,
+   "ms": 29
+  }
+ ],
+ "checks": [],
+ "awake": {
+  "rss": 148340736,
+  "heapTotal": 59539456,
+  "heapUsed": 55595272,
+  "external": 3746336,
+  "arrayBuffers": 559466
+ },
+ "napped": {
+  "rss": 148570112,
+  "heapTotal": 59539456,
+  "heapUsed": 55581752,
+  "external": 3566383,
+  "arrayBuffers": 379473
+ },
+ "probe": {
+  "moduleEvals": 1,
+  "factoryCalls": 5
+ },
+ "probeTs": {
+  "moduleEvals": 1,
+  "factoryCalls": 5
+ },
+ "audit": {
+  "calls": {
+   "process.cwd replaced": {
+    "total": 1,
+    "bySession": {
+     "unattributed": 1
+    },
+    "bySource": {
+     "dep:graceful-fs": 1
+    },
+    "samples": [
+     {
+      "session": "unattributed",
+      "source": "dep:graceful-fs",
+      "frame": "graceful-fs/polyfills.js:8"
+     }
+    ]
+   },
+   "process.cwd": {
+    "total": 1,
+    "bySession": {
+     "unattributed": 1
+    },
+    "bySource": {
+     "dep:graceful-fs": 1
+    },
+    "samples": [
+     {
+      "session": "unattributed",
+      "source": "dep:graceful-fs",
+      "frame": "graceful-fs/polyfills.js:14"
+     }
+    ]
+   },
+   "process.on": {
+    "total": 25,
+    "bySession": {
+     "unattributed": 15,
+     "S0": 2,
+     "S1": 2,
+     "S2": 2,
+     "S3": 2,
+     "S4": 2
+    },
+    "bySource": {
+     "dep:signal-exit": 13,
+     "pi-core": 10,
+     "node/harness": 2
+    },
+    "samples": [
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGABRT",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGALRM",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGHUP",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGINT",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGTERM",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGVTALRM",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGXCPU",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGXFSZ",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGUSR2",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGTRAP",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGSYS",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGQUIT",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGIOT",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "S0",
+      "source": "pi-core",
+      "detail": "exit",
+      "frame": "pi-tui/dist/tui.js:657"
+     },
+     {
+      "session": "S0",
+      "source": "pi-core",
+      "detail": "SIGTSTP",
+      "frame": "pi-tui/dist/tui.js:708"
+     },
+     {
+      "session": "S1",
+      "source": "pi-core",
+      "detail": "exit",
+      "frame": "pi-tui/dist/tui.js:657"
+     },
+     {
+      "session": "S1",
+      "source": "pi-core",
+      "detail": "SIGTSTP",
+      "frame": "pi-tui/dist/tui.js:708"
+     },
+     {
+      "session": "S2",
+      "source": "pi-core",
+      "detail": "exit",
+      "frame": "pi-tui/dist/tui.js:657"
+     },
+     {
+      "session": "S2",
+      "source": "pi-core",
+      "detail": "SIGTSTP",
+      "frame": "pi-tui/dist/tui.js:708"
+     },
+     {
+      "session": "S3",
+      "source": "pi-core",
+      "detail": "exit",
+      "frame": "pi-tui/dist/tui.js:657"
+     },
+     {
+      "session": "S3",
+      "source": "pi-core",
+      "detail": "SIGTSTP",
+      "frame": "pi-tui/dist/tui.js:708"
+     },
+     {
+      "session": "S4",
+      "source": "pi-core",
+      "detail": "exit",
+      "frame": "pi-tui/dist/tui.js:657"
+     },
+     {
+      "session": "S4",
+      "source": "pi-core",
+      "detail": "SIGTSTP",
+      "frame": "pi-tui/dist/tui.js:708"
+     },
+     {
+      "session": "unattributed",
+      "source": "node/harness",
+      "detail": "message",
+      "frame": "at process.<computed> [as on] (file:///Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/experiments/shared-isolate/instrument.mjs:146:5) | at process.once (node:events:652:8) | at process.<computed> [as once] (file:///Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/exper"
+     }
+    ]
+   },
+   "process.cwd (wrong for session)": {
+    "total": 138,
+    "bySession": {
+     "S0": 30,
+     "S1": 27,
+     "S2": 27,
+     "S3": 27,
+     "S4": 27
+    },
+    "bySource": {
+     "pi-core": 135,
+     "dep:jiti": 3
+    },
+    "samples": [
+     {
+      "session": "S0",
+      "source": "pi-core",
+      "frame": "pi-coding-agent/dist/utils/paths.js:124"
+     },
+     {
+      "session": "S0",
+      "source": "dep:jiti",
+      "frame": "jiti/dist/jiti.cjs:1"
+     },
+     {
+      "session": "S0",
+      "source": "pi-core",
+      "frame": "pi-coding-agent/dist/extensions/mcp/index.js:205"
+     },
+     {
+      "session": "S1",
+      "source": "pi-core",
+      "frame": "pi-coding-agent/dist/utils/paths.js:124"
+     },
+     {
+      "session": "S1",
+      "source": "pi-core",
+      "frame": "pi-coding-agent/dist/extensions/mcp/index.js:205"
+     },
+     {
+      "session": "S2",
+      "source": "pi-core",
+      "frame": "pi-coding-agent/dist/utils/paths.js:124"
+     },
+     {
+      "session": "S2",
+      "source": "pi-core",
+      "frame": "pi-coding-agent/dist/extensions/mcp/index.js:205"
+     },
+     {
+      "session": "S3",
+      "source": "pi-core",
+      "frame": "pi-coding-agent/dist/utils/paths.js:124"
+     },
+     {
+      "session": "S3",
+      "source": "pi-core",
+      "frame": "pi-coding-agent/dist/extensions/mcp/index.js:205"
+     },
+     {
+      "session": "S4",
+      "source": "pi-core",
+      "frame": "pi-coding-agent/dist/utils/paths.js:124"
+     },
+     {
+      "session": "S4",
+      "source": "pi-core",
+      "frame": "pi-coding-agent/dist/extensions/mcp/index.js:205"
+     }
+    ]
+   },
+   "process.env delete": {
+    "total": 1,
+    "bySession": {
+     "S0": 1
+    },
+    "bySource": {
+     "dep:jiti": 1
+    },
+    "samples": [
+     {
+      "session": "S0",
+      "source": "dep:jiti",
+      "detail": "DEBUG",
+      "frame": "jiti/dist/babel.cjs:1"
+     }
+    ]
+   },
+   "process.prependListener": {
+    "total": 15,
+    "bySession": {
+     "S0": 3,
+     "S1": 3,
+     "S2": 3,
+     "S3": 3,
+     "S4": 3
+    },
+    "bySource": {
+     "pi-core": 15
+    },
+    "samples": [
+     {
+      "session": "S0",
+      "source": "pi-core",
+      "detail": "SIGTERM",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3787"
+     },
+     {
+      "session": "S0",
+      "source": "pi-core",
+      "detail": "SIGHUP",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3787"
+     },
+     {
+      "session": "S0",
+      "source": "pi-core",
+      "detail": "uncaughtException",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3807"
+     },
+     {
+      "session": "S1",
+      "source": "pi-core",
+      "detail": "SIGTERM",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3787"
+     },
+     {
+      "session": "S1",
+      "source": "pi-core",
+      "detail": "SIGHUP",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3787"
+     },
+     {
+      "session": "S1",
+      "source": "pi-core",
+      "detail": "uncaughtException",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3807"
+     },
+     {
+      "session": "S2",
+      "source": "pi-core",
+      "detail": "SIGTERM",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3787"
+     },
+     {
+      "session": "S2",
+      "source": "pi-core",
+      "detail": "SIGHUP",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3787"
+     },
+     {
+      "session": "S2",
+      "source": "pi-core",
+      "detail": "uncaughtException",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3807"
+     },
+     {
+      "session": "S3",
+      "source": "pi-core",
+      "detail": "SIGTERM",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3787"
+     },
+     {
+      "session": "S3",
+      "source": "pi-core",
+      "detail": "SIGHUP",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3787"
+     },
+     {
+      "session": "S3",
+      "source": "pi-core",
+      "detail": "uncaughtException",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3807"
+     },
+     {
+      "session": "S4",
+      "source": "pi-core",
+      "detail": "SIGTERM",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3787"
+     },
+     {
+      "session": "S4",
+      "source": "pi-core",
+      "detail": "SIGHUP",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3787"
+     },
+     {
+      "session": "S4",
+      "source": "pi-core",
+      "detail": "uncaughtException",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3807"
+     }
+    ]
+   },
+   "process.stdin.on": {
+    "total": 5,
+    "bySession": {
+     "S0": 1,
+     "S1": 1,
+     "S2": 1,
+     "S3": 1,
+     "S4": 1
+    },
+    "bySource": {
+     "pi-core": 5
+    },
+    "samples": [
+     {
+      "session": "S0",
+      "source": "pi-core",
+      "detail": "error",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3800"
+     },
+     {
+      "session": "S1",
+      "source": "pi-core",
+      "detail": "error",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3800"
+     },
+     {
+      "session": "S2",
+      "source": "pi-core",
+      "detail": "error",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3800"
+     },
+     {
+      "session": "S3",
+      "source": "pi-core",
+      "detail": "error",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3800"
+     },
+     {
+      "session": "S4",
+      "source": "pi-core",
+      "detail": "error",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3800"
+     }
+    ]
+   },
+   "process.stdout.on": {
+    "total": 5,
+    "bySession": {
+     "S0": 1,
+     "S1": 1,
+     "S2": 1,
+     "S3": 1,
+     "S4": 1
+    },
+    "bySource": {
+     "pi-core": 5
+    },
+    "samples": [
+     {
+      "session": "S0",
+      "source": "pi-core",
+      "detail": "error",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3800"
+     },
+     {
+      "session": "S1",
+      "source": "pi-core",
+      "detail": "error",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3800"
+     },
+     {
+      "session": "S2",
+      "source": "pi-core",
+      "detail": "error",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3800"
+     },
+     {
+      "session": "S3",
+      "source": "pi-core",
+      "detail": "error",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3800"
+     },
+     {
+      "session": "S4",
+      "source": "pi-core",
+      "detail": "error",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3800"
+     }
+    ]
+   },
+   "process.stderr.on": {
+    "total": 5,
+    "bySession": {
+     "S0": 1,
+     "S1": 1,
+     "S2": 1,
+     "S3": 1,
+     "S4": 1
+    },
+    "bySource": {
+     "pi-core": 5
+    },
+    "samples": [
+     {
+      "session": "S0",
+      "source": "pi-core",
+      "detail": "error",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3800"
+     },
+     {
+      "session": "S1",
+      "source": "pi-core",
+      "detail": "error",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3800"
+     },
+     {
+      "session": "S2",
+      "source": "pi-core",
+      "detail": "error",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3800"
+     },
+     {
+      "session": "S3",
+      "source": "pi-core",
+      "detail": "error",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3800"
+     },
+     {
+      "session": "S4",
+      "source": "pi-core",
+      "detail": "error",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3800"
+     }
+    ]
+   },
+   "child_process.spawnSync": {
+    "total": 10,
+    "bySession": {
+     "S0": 2,
+     "S1": 2,
+     "S2": 2,
+     "S3": 2,
+     "S4": 2
+    },
+    "bySource": {
+     "pi-core": 10
+    },
+    "samples": [
+     {
+      "session": "S0",
+      "source": "pi-core",
+      "detail": "fd --version process-env process-cwd",
+      "frame": "pi-coding-agent/dist/utils/tools-manager.js:53"
+     },
+     {
+      "session": "S0",
+      "source": "pi-core",
+      "detail": "rg --version process-env process-cwd",
+      "frame": "pi-coding-agent/dist/utils/tools-manager.js:53"
+     },
+     {
+      "session": "S1",
+      "source": "pi-core",
+      "detail": "fd --version process-env process-cwd",
+      "frame": "pi-coding-agent/dist/utils/tools-manager.js:53"
+     },
+     {
+      "session": "S1",
+      "source": "pi-core",
+      "detail": "rg --version process-env process-cwd",
+      "frame": "pi-coding-agent/dist/utils/tools-manager.js:53"
+     },
+     {
+      "session": "S2",
+      "source": "pi-core",
+      "detail": "fd --version process-env process-cwd",
+      "frame": "pi-coding-agent/dist/utils/tools-manager.js:53"
+     },
+     {
+      "session": "S2",
+      "source": "pi-core",
+      "detail": "rg --version process-env process-cwd",
+      "frame": "pi-coding-agent/dist/utils/tools-manager.js:53"
+     },
+     {
+      "session": "S3",
+      "source": "pi-core",
+      "detail": "fd --version process-env process-cwd",
+      "frame": "pi-coding-agent/dist/utils/tools-manager.js:53"
+     },
+     {
+      "session": "S3",
+      "source": "pi-core",
+      "detail": "rg --version process-env process-cwd",
+      "frame": "pi-coding-agent/dist/utils/tools-manager.js:53"
+     },
+     {
+      "session": "S4",
+      "source": "pi-core",
+      "detail": "fd --version process-env process-cwd",
+      "frame": "pi-coding-agent/dist/utils/tools-manager.js:53"
+     },
+     {
+      "session": "S4",
+      "source": "pi-core",
+      "detail": "rg --version process-env process-cwd",
+      "frame": "pi-coding-agent/dist/utils/tools-manager.js:53"
+     }
+    ]
+   },
+   "process.once": {
+    "total": 2,
+    "bySession": {
+     "unattributed": 2
+    },
+    "bySource": {
+     "node/harness": 2
+    },
+    "samples": [
+     {
+      "session": "unattributed",
+      "source": "node/harness",
+      "detail": "message",
+      "frame": "at process.<computed> [as once] (file:///Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/experiments/shared-isolate/instrument.mjs:146:5) | at file:///Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/experiments/shared-isolate/run.mjs:231:13 | at new Promise (<anonymous>"
+     }
+    ]
+   }
+  },
+  "attribution": {
+   "attributed": 189,
+   "unattributed": 19,
+   "unattributedFraction": 0.09134615384615384
+  },
+  "processListeners": {
+   "newListener": 4,
+   "removeListener": 3,
+   "warning": 1,
+   "internalMessage": 1,
+   "unhandledRejection": 1,
+   "uncaughtException": 6,
+   "SIGABRT": 1,
+   "SIGALRM": 1,
+   "SIGHUP": 6,
+   "SIGINT": 1,
+   "SIGTERM": 6,
+   "SIGVTALRM": 1,
+   "SIGXCPU": 1,
+   "SIGXFSZ": 1,
+   "SIGUSR2": 1,
+   "SIGTRAP": 1,
+   "SIGSYS": 1,
+   "SIGQUIT": 1,
+   "SIGIOT": 1
+  },
+  "exits": [],
+  "failures": []
+ },
+ "exits": [],
+ "failures": [],
+ "variant": "none",
+ "packages": [],
+ "locals": [],
+ "exit": {
+  "code": 0,
+  "signal": null
+ },
+ "wallMs": 15009,
+ "straysKilled": 0,
+ "realStdoutBytes": 0,
+ "stderrTail": "[run memory-none-same-5] done: steps 2/2, checks 0/0, failures 0\n",
+ "measured": {
+  "awake": {
+   "footprintMiB": 106,
+   "rssMiB": 141.546875
+  },
+  "napped": {
+   "footprintMiB": 106,
+   "rssMiB": 141.734375
+  }
+ }
+}

@@ -1,0 +1,1012 @@
+{
+ "name": "crosstalk-pkg_tintinweb_pi-subagents",
+ "scenario": "crosstalk",
+ "steps": [
+  {
+   "name": "open A,B (same cwd) and C (other cwd)",
+   "ok": true,
+   "ms": 6466
+  },
+  {
+   "name": "probe marks (status, widget, notify)",
+   "ok": true,
+   "ms": 45
+  },
+  {
+   "name": "concurrent turns: park A, long B, fast C",
+   "ok": true,
+   "ms": 2125
+  },
+  {
+   "name": "dialog in A only",
+   "ok": true,
+   "ms": 319
+  },
+  {
+   "name": "interleaved turns",
+   "ok": true,
+   "ms": 593
+  },
+  {
+   "name": "views before switch",
+   "ok": true,
+   "ms": 6
+  },
+  {
+   "name": "/new in A",
+   "ok": true,
+   "ms": 782
+  },
+  {
+   "name": "/quit A while B is mid-turn",
+   "ok": true,
+   "ms": 736
+  },
+  {
+   "name": "screens hold only their own content",
+   "ok": true,
+   "ms": 7
+  },
+  {
+   "name": "retention of closed A",
+   "ok": true,
+   "ms": 4825
+  }
+ ],
+ "checks": [
+  {
+   "name": "dialog only on A",
+   "ok": true
+  },
+  {
+   "name": "before /new: A shows no foreign markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "before /new: A shows its latest marker",
+   "ok": true,
+   "detail": "FA2"
+  },
+  {
+   "name": "before /new: A transcript holds all own markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "before /new: A transcript has no foreign markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "before /new: B shows no foreign markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "before /new: B shows its latest marker",
+   "ok": true,
+   "detail": "FB2"
+  },
+  {
+   "name": "before /new: B transcript holds all own markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "before /new: B transcript has no foreign markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "before /new: C shows no foreign markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "before /new: C shows its latest marker",
+   "ok": true,
+   "detail": "PC2"
+  },
+  {
+   "name": "before /new: C transcript holds all own markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "before /new: C transcript has no foreign markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "A probe status is its own",
+   "ok": true,
+   "detail": "PROBE-S-MKA"
+  },
+  {
+   "name": "A title names its own cwd",
+   "ok": true,
+   "detail": "π - cwd-a"
+  },
+  {
+   "name": "B probe status is its own",
+   "ok": true,
+   "detail": "PROBE-S-MKB"
+  },
+  {
+   "name": "B title names its own cwd",
+   "ok": true,
+   "detail": "π - cwd-a"
+  },
+  {
+   "name": "C probe status is its own",
+   "ok": true,
+   "detail": "PROBE-S-MKC"
+  },
+  {
+   "name": "C title names its own cwd",
+   "ok": true,
+   "detail": "π - cwd-b"
+  },
+  {
+   "name": "after /new: A shows no foreign markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "after /new: A shows its latest marker",
+   "ok": true,
+   "detail": "FA3"
+  },
+  {
+   "name": "after /new: A transcript holds all own markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "after /new: A transcript has no foreign markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "after /new: B shows no foreign markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "after /new: B shows its latest marker",
+   "ok": true,
+   "detail": "FB3"
+  },
+  {
+   "name": "after /new: B transcript holds all own markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "after /new: B transcript has no foreign markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "after /new: C shows no foreign markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "after /new: C shows its latest marker",
+   "ok": true,
+   "detail": "FC3"
+  },
+  {
+   "name": "after /new: C transcript holds all own markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "after /new: C transcript has no foreign markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "after A quit: B shows no foreign markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "after A quit: B shows its latest marker",
+   "ok": true,
+   "detail": "FB5"
+  },
+  {
+   "name": "after A quit: B transcript holds all own markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "after A quit: B transcript has no foreign markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "after A quit: C shows no foreign markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "after A quit: C shows its latest marker",
+   "ok": true,
+   "detail": "FC4"
+  },
+  {
+   "name": "after A quit: C transcript holds all own markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "after A quit: C transcript has no foreign markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "B and C still running",
+   "ok": true
+  }
+ ],
+ "diagnostics": {
+  "A": [],
+  "B": [],
+  "C": []
+ },
+ "extensionCounts": {
+  "A": 7,
+  "B": 7,
+  "C": 7
+ },
+ "extensions": [
+  "/Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/experiments/shared-isolate/fixture-provider.mjs",
+  "/Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/experiments/shared-isolate/probe-extension.mjs",
+  "/tmp/shared-isolate-runs/crosstalk-pkg_tintinweb_pi-subagents/home/.pi/agent/npm/node_modules/@tintinweb/pi-subagents/src/index.ts",
+  "builtin:llama.cpp",
+  "builtin:codemode",
+  "builtin:tool-search",
+  "builtin:mcp"
+ ],
+ "bytesWritten": {
+  "before /new": {
+   "A": 12831,
+   "B": 8001,
+   "C": 7810
+  },
+  "after /new": {
+   "A": 21442,
+   "B": 9258,
+   "C": 9449
+  },
+  "before A quit": {
+   "A": 21442,
+   "B": 10955,
+   "C": 9449
+  },
+  "right after A quit": {
+   "A": 22144,
+   "B": 11827,
+   "C": 9449
+  },
+  "after A quit": {
+   "A": 22144,
+   "B": 13473,
+   "C": 10787
+  }
+ },
+ "views": {
+  "A": {
+   "statuses": {
+    "light-test": "FIXTURE-READY",
+    "probe": "PROBE-S-MKA"
+   },
+   "widgets": [
+    "test-view",
+    "probe"
+   ],
+   "title": "π - cwd-a"
+  },
+  "B": {
+   "statuses": {
+    "light-test": "FIXTURE-READY",
+    "probe": "PROBE-S-MKB"
+   },
+   "widgets": [
+    "test-view",
+    "probe"
+   ],
+   "title": "π - cwd-a"
+  },
+  "C": {
+   "statuses": {
+    "light-test": "FIXTURE-READY",
+    "probe": "PROBE-S-MKC"
+   },
+   "widgets": [
+    "test-view",
+    "probe"
+   ],
+   "title": "π - cwd-b"
+  }
+ },
+ "systemMessages": {
+  "A": 1,
+  "B": 1,
+  "C": 1
+ },
+ "screens": {
+  "A": "\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n",
+  "B": "                                                                                                    \n\n FB2-complete                                                                                       \n\n                                                                                                    \n fixture fast FB3                                                                                   \n                                                                                                    \n\n FB3-complete                                                                                       \n\n                                                                                                    \n fixture park PB4                                                                                   \n                                                                                                    \n\n PB4-chunk1 PB4-complete                                                                            \n\n                                                                                                    \n fixture fast FB5                                                                                   \n                                                                                                    \n\n FB5-complete                                                                                       \n\nFIXTURE-WIDGET\n PROBE-W-MKB                                                                                        \n────────────────────────────────────────────────────────────────────────────────────────────────────\n                                                                                                    \n────────────────────────────────────────────────────────────────────────────────────────────────────\n/tmp/shared-isolate-runs/crosstalk-pkg_tintinweb_pi-subagents/cwd-a\n7.5%/1.0M (auto)                                                                        synthetic-v1\nFIXTURE-READY PROBE-S-MKB",
+  "C": "                                                                                                    \n\n FC1-complete                                                                                       \n\n                                                                                                    \n fixture park PC2                                                                                   \n                                                                                                    \n\n PC2-chunk1 PC2-complete                                                                            \n\n                                                                                                    \n fixture fast FC3                                                                                   \n                                                                                                    \n\n FC3-complete                                                                                       \n\n                                                                                                    \n fixture fast FC4                                                                                   \n                                                                                                    \n\n FC4-complete                                                                                       \n\nFIXTURE-WIDGET\n PROBE-W-MKC                                                                                        \n────────────────────────────────────────────────────────────────────────────────────────────────────\n                                                                                                    \n────────────────────────────────────────────────────────────────────────────────────────────────────\n/tmp/shared-isolate-runs/crosstalk-pkg_tintinweb_pi-subagents/cwd-b\n1.2%/1.0M (auto)                                                                        synthetic-v1\nFIXTURE-READY PROBE-S-MKC"
+ },
+ "viewsAfter": {
+  "B": {
+   "statuses": {
+    "light-test": "FIXTURE-READY",
+    "probe": "PROBE-S-MKB"
+   },
+   "widgets": [
+    "test-view",
+    "probe"
+   ],
+   "title": "π - cwd-a"
+  },
+  "C": {
+   "statuses": {
+    "light-test": "FIXTURE-READY",
+    "probe": "PROBE-S-MKC"
+   },
+   "widgets": [
+    "test-view",
+    "probe"
+   ],
+   "title": "π - cwd-b"
+  }
+ },
+ "probe": {
+  "moduleEvals": 1,
+  "factoryCalls": 4
+ },
+ "timersLeftByA": [],
+ "retention": {
+  "watched": [
+   "A.agentSession1",
+   "A.agentSession2",
+   "A.runtime",
+   "A.mode",
+   "A.terminal"
+  ],
+  "finalized": [
+   "A.agentSession1",
+   "A.runtime",
+   "A.agentSession2",
+   "A.terminal",
+   "A.mode"
+  ],
+  "retainedBeforeThemeShim": [],
+  "retained": []
+ },
+ "audit": {
+  "calls": {
+   "process.cwd replaced": {
+    "total": 1,
+    "bySession": {
+     "unattributed": 1
+    },
+    "bySource": {
+     "dep:graceful-fs": 1
+    },
+    "samples": [
+     {
+      "session": "unattributed",
+      "source": "dep:graceful-fs",
+      "frame": "graceful-fs/polyfills.js:8"
+     }
+    ]
+   },
+   "process.cwd": {
+    "total": 1,
+    "bySession": {
+     "unattributed": 1
+    },
+    "bySource": {
+     "dep:graceful-fs": 1
+    },
+    "samples": [
+     {
+      "session": "unattributed",
+      "source": "dep:graceful-fs",
+      "frame": "graceful-fs/polyfills.js:14"
+     }
+    ]
+   },
+   "process.on": {
+    "total": 19,
+    "bySession": {
+     "unattributed": 13,
+     "A": 2,
+     "C": 2,
+     "B": 2
+    },
+    "bySource": {
+     "dep:signal-exit": 13,
+     "pi-core": 6
+    },
+    "samples": [
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGABRT",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGALRM",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGHUP",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGINT",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGTERM",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGVTALRM",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGXCPU",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGXFSZ",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGUSR2",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGTRAP",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGSYS",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGQUIT",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGIOT",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "A",
+      "source": "pi-core",
+      "detail": "exit",
+      "frame": "pi-tui/dist/tui.js:657"
+     },
+     {
+      "session": "A",
+      "source": "pi-core",
+      "detail": "SIGTSTP",
+      "frame": "pi-tui/dist/tui.js:708"
+     },
+     {
+      "session": "C",
+      "source": "pi-core",
+      "detail": "exit",
+      "frame": "pi-tui/dist/tui.js:657"
+     },
+     {
+      "session": "C",
+      "source": "pi-core",
+      "detail": "SIGTSTP",
+      "frame": "pi-tui/dist/tui.js:708"
+     },
+     {
+      "session": "B",
+      "source": "pi-core",
+      "detail": "exit",
+      "frame": "pi-tui/dist/tui.js:657"
+     },
+     {
+      "session": "B",
+      "source": "pi-core",
+      "detail": "SIGTSTP",
+      "frame": "pi-tui/dist/tui.js:708"
+     }
+    ]
+   },
+   "process.cwd (wrong for session)": {
+    "total": 129,
+    "bySession": {
+     "A": 63,
+     "B": 33,
+     "C": 33
+    },
+    "bySource": {
+     "pi-core": 106,
+     "dep:jiti": 9,
+     "@tintinweb/pi-subagents": 14
+    },
+    "samples": [
+     {
+      "session": "A",
+      "source": "pi-core",
+      "frame": "pi-coding-agent/dist/utils/paths.js:124"
+     },
+     {
+      "session": "B",
+      "source": "pi-core",
+      "frame": "pi-coding-agent/dist/utils/paths.js:124"
+     },
+     {
+      "session": "C",
+      "source": "pi-core",
+      "frame": "pi-coding-agent/dist/utils/paths.js:124"
+     },
+     {
+      "session": "A",
+      "source": "dep:jiti",
+      "frame": "jiti/dist/jiti.cjs:1"
+     },
+     {
+      "session": "A",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/index.ts:393"
+     },
+     {
+      "session": "A",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/index.ts:397"
+     },
+     {
+      "session": "A",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/settings.ts:564"
+     },
+     {
+      "session": "A",
+      "source": "pi-core",
+      "frame": "pi-coding-agent/dist/extensions/mcp/index.js:205"
+     },
+     {
+      "session": "C",
+      "source": "dep:jiti",
+      "frame": "jiti/dist/jiti.cjs:1"
+     },
+     {
+      "session": "C",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/index.ts:393"
+     },
+     {
+      "session": "C",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/index.ts:397"
+     },
+     {
+      "session": "C",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/settings.ts:564"
+     },
+     {
+      "session": "C",
+      "source": "pi-core",
+      "frame": "pi-coding-agent/dist/extensions/mcp/index.js:205"
+     },
+     {
+      "session": "B",
+      "source": "dep:jiti",
+      "frame": "jiti/dist/jiti.cjs:1"
+     },
+     {
+      "session": "B",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/index.ts:393"
+     },
+     {
+      "session": "B",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/index.ts:397"
+     },
+     {
+      "session": "B",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/settings.ts:564"
+     },
+     {
+      "session": "B",
+      "source": "pi-core",
+      "frame": "pi-coding-agent/dist/extensions/mcp/index.js:205"
+     },
+     {
+      "session": "A",
+      "source": "@tintinweb/pi-subagents",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/agent-manager.ts:1571"
+     }
+    ]
+   },
+   "process.env delete": {
+    "total": 1,
+    "bySession": {
+     "A": 1
+    },
+    "bySource": {
+     "dep:jiti": 1
+    },
+    "samples": [
+     {
+      "session": "A",
+      "source": "dep:jiti",
+      "detail": "DEBUG",
+      "frame": "jiti/dist/babel.cjs:1"
+     }
+    ]
+   },
+   "process.prependListener": {
+    "total": 9,
+    "bySession": {
+     "A": 3,
+     "C": 3,
+     "B": 3
+    },
+    "bySource": {
+     "pi-core": 9
+    },
+    "samples": [
+     {
+      "session": "A",
+      "source": "pi-core",
+      "detail": "SIGTERM",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3787"
+     },
+     {
+      "session": "A",
+      "source": "pi-core",
+      "detail": "SIGHUP",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3787"
+     },
+     {
+      "session": "A",
+      "source": "pi-core",
+      "detail": "uncaughtException",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3807"
+     },
+     {
+      "session": "C",
+      "source": "pi-core",
+      "detail": "SIGTERM",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3787"
+     },
+     {
+      "session": "C",
+      "source": "pi-core",
+      "detail": "SIGHUP",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3787"
+     },
+     {
+      "session": "C",
+      "source": "pi-core",
+      "detail": "uncaughtException",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3807"
+     },
+     {
+      "session": "B",
+      "source": "pi-core",
+      "detail": "SIGTERM",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3787"
+     },
+     {
+      "session": "B",
+      "source": "pi-core",
+      "detail": "SIGHUP",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3787"
+     },
+     {
+      "session": "B",
+      "source": "pi-core",
+      "detail": "uncaughtException",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3807"
+     }
+    ]
+   },
+   "process.stdin.on": {
+    "total": 3,
+    "bySession": {
+     "A": 1,
+     "C": 1,
+     "B": 1
+    },
+    "bySource": {
+     "pi-core": 3
+    },
+    "samples": [
+     {
+      "session": "A",
+      "source": "pi-core",
+      "detail": "error",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3800"
+     },
+     {
+      "session": "C",
+      "source": "pi-core",
+      "detail": "error",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3800"
+     },
+     {
+      "session": "B",
+      "source": "pi-core",
+      "detail": "error",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3800"
+     }
+    ]
+   },
+   "process.stdout.on": {
+    "total": 4,
+    "bySession": {
+     "A": 2,
+     "C": 1,
+     "B": 1
+    },
+    "bySource": {
+     "pi-core": 4
+    },
+    "samples": [
+     {
+      "session": "A",
+      "source": "pi-core",
+      "detail": "error",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3800"
+     },
+     {
+      "session": "C",
+      "source": "pi-core",
+      "detail": "error",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3800"
+     },
+     {
+      "session": "B",
+      "source": "pi-core",
+      "detail": "error",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3800"
+     },
+     {
+      "session": "A",
+      "source": "pi-core",
+      "detail": "error",
+      "frame": "pi-coding-agent/dist/utils/flush-stdout.js:19"
+     }
+    ]
+   },
+   "process.stderr.on": {
+    "total": 3,
+    "bySession": {
+     "A": 1,
+     "C": 1,
+     "B": 1
+    },
+    "bySource": {
+     "pi-core": 3
+    },
+    "samples": [
+     {
+      "session": "A",
+      "source": "pi-core",
+      "detail": "error",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3800"
+     },
+     {
+      "session": "C",
+      "source": "pi-core",
+      "detail": "error",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3800"
+     },
+     {
+      "session": "B",
+      "source": "pi-core",
+      "detail": "error",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3800"
+     }
+    ]
+   },
+   "child_process.spawnSync": {
+    "total": 6,
+    "bySession": {
+     "A": 2,
+     "C": 2,
+     "B": 2
+    },
+    "bySource": {
+     "pi-core": 6
+    },
+    "samples": [
+     {
+      "session": "A",
+      "source": "pi-core",
+      "detail": "fd --version process-env process-cwd",
+      "frame": "pi-coding-agent/dist/utils/tools-manager.js:53"
+     },
+     {
+      "session": "A",
+      "source": "pi-core",
+      "detail": "rg --version process-env process-cwd",
+      "frame": "pi-coding-agent/dist/utils/tools-manager.js:53"
+     },
+     {
+      "session": "C",
+      "source": "pi-core",
+      "detail": "fd --version process-env process-cwd",
+      "frame": "pi-coding-agent/dist/utils/tools-manager.js:53"
+     },
+     {
+      "session": "C",
+      "source": "pi-core",
+      "detail": "rg --version process-env process-cwd",
+      "frame": "pi-coding-agent/dist/utils/tools-manager.js:53"
+     },
+     {
+      "session": "B",
+      "source": "pi-core",
+      "detail": "fd --version process-env process-cwd",
+      "frame": "pi-coding-agent/dist/utils/tools-manager.js:53"
+     },
+     {
+      "session": "B",
+      "source": "pi-core",
+      "detail": "rg --version process-env process-cwd",
+      "frame": "pi-coding-agent/dist/utils/tools-manager.js:53"
+     }
+    ]
+   },
+   "child_process.spawn": {
+    "total": 2,
+    "bySession": {
+     "A": 2
+    },
+    "bySource": {
+     "@tintinweb/pi-subagents": 2
+    },
+    "samples": [
+     {
+      "session": "A",
+      "source": "@tintinweb/pi-subagents",
+      "detail": "git worktree prune process-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/worktree.ts:74"
+     }
+    ]
+   },
+   "process.stdout.write": {
+    "total": 1,
+    "bySession": {
+     "A": 1
+    },
+    "bySource": {
+     "pi-core": 1
+    },
+    "samples": [
+     {
+      "session": "A",
+      "source": "pi-core",
+      "detail": "",
+      "frame": "pi-coding-agent/dist/utils/flush-stdout.js:20"
+     }
+    ]
+   },
+   "process.exit": {
+    "total": 1,
+    "bySession": {
+     "A": 1
+    },
+    "bySource": {
+     "pi-core": 1
+    },
+    "samples": [
+     {
+      "session": "A",
+      "source": "pi-core",
+      "detail": "code=0",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3709"
+     }
+    ]
+   }
+  },
+  "attribution": {
+   "attributed": 165,
+   "unattributed": 15,
+   "unattributedFraction": 0.08333333333333333
+  },
+  "processListeners": {
+   "newListener": 4,
+   "removeListener": 3,
+   "warning": 1,
+   "internalMessage": 1,
+   "unhandledRejection": 1,
+   "uncaughtException": 3,
+   "SIGABRT": 1,
+   "SIGALRM": 1,
+   "SIGHUP": 3,
+   "SIGINT": 1,
+   "SIGTERM": 3,
+   "SIGVTALRM": 1,
+   "SIGXCPU": 1,
+   "SIGXFSZ": 1,
+   "SIGUSR2": 1,
+   "SIGTRAP": 1,
+   "SIGSYS": 1,
+   "SIGQUIT": 1,
+   "SIGIOT": 1,
+   "exit": 2,
+   "SIGTSTP": 2
+  },
+  "exits": [
+   {
+    "session": "A",
+    "code": 0,
+    "source": "pi-core",
+    "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3709"
+   }
+  ],
+  "failures": []
+ },
+ "exits": [
+  {
+   "session": "A",
+   "code": 0,
+   "source": "pi-core",
+   "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3709"
+  }
+ ],
+ "failures": [],
+ "variant": "pkg:@tintinweb/pi-subagents",
+ "packages": [
+  "@tintinweb/pi-subagents"
+ ],
+ "locals": [],
+ "exit": {
+  "code": 0,
+  "signal": null
+ },
+ "wallMs": 21380,
+ "straysKilled": 0,
+ "realStdoutBytes": 0,
+ "stderrTail": "[run crosstalk-pkg_tintinweb_pi-subagents] done: steps 10/10, checks 40/40, failures 0\n",
+ "measured": {}
+}

@@ -1,0 +1,18 @@
+# pass 1
+memory-all-same-1: exit 0 19284ms steps-failed=[] checks-failed=[] failures=0 retained=undefined {"awake":{"footprintMiB":249,"rssMiB":367.453125},"napped":{"footprintMiB":249,"rssMiB":366.390625}}
+memory-all-same-5: exit 0 63522ms steps-failed=[] checks-failed=[] failures=0 retained=undefined {"awake":{"footprintMiB":249,"rssMiB":382.140625},"napped":{"footprintMiB":249,"rssMiB":381.78125}}
+memory-all-same-10: exit 0 88292ms steps-failed=[] checks-failed=[] failures=0 retained=undefined {"awake":{"footprintMiB":281,"rssMiB":422.453125},"napped":{"footprintMiB":281,"rssMiB":422.453125}}
+memory-all-distinct-5: exit 0 66337ms steps-failed=[] checks-failed=[] failures=0 retained=undefined {"awake":{"footprintMiB":284,"rssMiB":417.234375},"napped":{"footprintMiB":283,"rssMiB":416.359375}}
+memory-all-distinct-10: exit 0 88743ms steps-failed=[] checks-failed=[] failures=0 retained=undefined {"awake":{"footprintMiB":322,"rssMiB":496.65625},"napped":{"footprintMiB":322,"rssMiB":496.734375}}
+memory-none-same-1: exit 0 10009ms steps-failed=[] checks-failed=[] failures=0 retained=undefined {"awake":{"footprintMiB":88,"rssMiB":127.078125},"napped":{"footprintMiB":87,"rssMiB":125.421875}}
+memory-none-same-5: exit 0 15271ms steps-failed=[] checks-failed=[] failures=0 retained=undefined {"awake":{"footprintMiB":93,"rssMiB":131.3125},"napped":{"footprintMiB":94,"rssMiB":131.5625}}
+memory-none-same-10: exit 0 22997ms steps-failed=[] checks-failed=[] failures=0 retained=undefined {"awake":{"footprintMiB":102,"rssMiB":138.546875},"napped":{"footprintMiB":103,"rssMiB":138.5}}
+# pass 2
+memory-all-same-1: exit 0 22529ms steps-failed=[] checks-failed=[] failures=0 retained=undefined {"awake":{"footprintMiB":251,"rssMiB":352.28125},"napped":{"footprintMiB":248,"rssMiB":349.90625}}
+memory-all-same-5: exit 0 60856ms steps-failed=[] checks-failed=[] failures=0 retained=undefined {"awake":{"footprintMiB":252,"rssMiB":389.734375},"napped":{"footprintMiB":252,"rssMiB":390.203125}}
+memory-all-same-10: exit 0 91761ms steps-failed=[] checks-failed=[] failures=0 retained=undefined {"awake":{"footprintMiB":266,"rssMiB":433.140625},"napped":{"footprintMiB":266,"rssMiB":432.953125}}
+memory-all-distinct-5: exit 0 87640ms steps-failed=[] checks-failed=[] failures=0 retained=undefined {"awake":{"footprintMiB":308,"rssMiB":409.265625},"napped":{"footprintMiB":308,"rssMiB":409}}
+memory-all-distinct-10: exit 0 87467ms steps-failed=[] checks-failed=[] failures=0 retained=undefined {"awake":{"footprintMiB":331,"rssMiB":455.71875},"napped":{"footprintMiB":327,"rssMiB":451.65625}}
+memory-none-same-1: exit 0 10962ms steps-failed=[] checks-failed=[] failures=0 retained=undefined {"awake":{"footprintMiB":86,"rssMiB":123.390625},"napped":{"footprintMiB":86,"rssMiB":123.328125}}
+memory-none-same-5: exit 0 16052ms steps-failed=[] checks-failed=[] failures=0 retained=undefined {"awake":{"footprintMiB":92,"rssMiB":131.09375},"napped":{"footprintMiB":92,"rssMiB":130.609375}}
+memory-none-same-10: exit 0 23306ms steps-failed=[] checks-failed=[] failures=0 retained=undefined {"awake":{"footprintMiB":100,"rssMiB":137.609375},"napped":{"footprintMiB":101,"rssMiB":137.859375}}
