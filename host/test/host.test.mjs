@@ -87,6 +87,7 @@ test('wake mid-turn keeps streaming into one live message', { timeout: 30000 }, 
   const rows = screen.rows.filter(row => row.includes('B-chunk1'));
   assert.equal(rows.length, 1, `assistant message drawn ${rows.length} times`);
   assert.match(rows[0], /B-chunk1 B-complete/);
+  assert.ok(has(screen, 'Warning: ripgrep not found'), 'launch notices survive a nap');
 });
 
 test('a dialog raised while napped is held and shown on wake', { timeout: 30000 }, async t => {

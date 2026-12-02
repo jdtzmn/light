@@ -31,6 +31,12 @@ export class HostController {
       if (this.renderer !== 'napped') set(key, content, options);
     };
     mode.clearExtensionWidgets = () => { this.widgets.clear(); clear(); };
+    // Launch notices (managed tool warnings, scope notices) sit above the transcript and are not in the session.
+    const renderInitial = mode.renderInitialMessages.bind(mode);
+    mode.renderInitialMessages = () => {
+      this.launchNotices = [...mode.chatContainer.children];
+      renderInitial();
+    };
   }
 
   ready(mode) {
@@ -112,6 +118,7 @@ export class HostController {
     // handleEvent kept the live assistant message and its tool rows while napped; keep them.
     const live = mode.streamingComponent ? [...mode.pendingTools] : [];
     mode.rebuildChatFromMessages();
+    mode.chatContainer.children.unshift(...this.launchNotices ?? []);
     if (mode.streamingComponent) mode.chatContainer.addChild(mode.streamingComponent);
     for (const [id, component] of live) {
       if (mode.pendingTools.has(id)) continue;
