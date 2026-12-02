@@ -160,8 +160,9 @@ impl Conn {
 
     /// Collects output for this epoch until `token` appears; any other frame fails the test.
     fn output_until(&mut self, token: &[u8]) -> Vec<u8> {
-        let mut output = Vec::new();
-        while !output.windows(token.len()).any(|bytes| bytes == token) {
+        let (mut output, mut searched) = (Vec::new(), 0);
+        while !output[searched..].windows(token.len()).any(|bytes| bytes == token) {
+            searched = output.len().saturating_sub(token.len() - 1);
             let frame = self.next();
             assert_eq!((frame["op"].as_str(), frame["epoch"].as_u64()), (Some("output"), Some(self.epoch)),
                 "while waiting for {:?} after {:?}: {frame}", String::from_utf8_lossy(token), String::from_utf8_lossy(&output));
@@ -319,6 +320,18 @@ fn input_while_napped_is_delivered_in_order_after_wake(model: &str) {
     assert_eq!(output.matches("[woke]").count(), 1, "{output}");
 }
 
+fn slow_writer_holds_back_output_instead_of_losing_it(model: &str) {
+    let daemon = Daemon::start(model);
+    let (mut conn, _, _) = daemon.create(&[], json!({}), 80, 24);
+    // Far more than the broker's 1 MiB per-client queue, read only after it has piled up.
+    conn.input("flood 3000000\r");
+    std::thread::sleep(Duration::from_millis(500));
+    let output = conn.output_until(b"<flood-end>");
+    assert!(output.iter().filter(|&&byte| byte == b'x').count() >= 3_000_000);
+    conn.input("after\r");
+    conn.output_until(b"echo:after");
+}
+
 fn session_survives_client_crash(model: &str) {
     let daemon = Daemon::start(model);
     let (conn, id, pid) = daemon.create(&[], json!({}), 80, 24);
@@ -348,7 +361,7 @@ macro_rules! both_hosts {
     )*};
 }
 
-both_hosts!(create_relays_io_and_scrubs_host_environment, reattach_redraws_before_revoking_previous_writer, detach_from_another_client_revokes_writer, resize_reaches_host_pty, kill_quits_host_and_notifies_writer, host_exit_propagates_and_cleans_up, list_status_and_nap_wake_relay_host_control, input_while_napped_is_delivered_in_order_after_wake, session_survives_client_crash, oversized_frame_is_rejected_and_broker_keeps_serving, sigterm_quits_hosts_and_removes_socket, cli_new_detach_key_and_attach);
+both_hosts!(slow_writer_holds_back_output_instead_of_losing_it, create_relays_io_and_scrubs_host_environment, reattach_redraws_before_revoking_previous_writer, detach_from_another_client_revokes_writer, resize_reaches_host_pty, kill_quits_host_and_notifies_writer, host_exit_propagates_and_cleans_up, list_status_and_nap_wake_relay_host_control, input_while_napped_is_delivered_in_order_after_wake, session_survives_client_crash, oversized_frame_is_rejected_and_broker_keeps_serving, sigterm_quits_hosts_and_removes_socket, cli_new_detach_key_and_attach);
 
 #[test]
 fn refuses_shared_socket_directory() {

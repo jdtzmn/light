@@ -52,12 +52,14 @@ struct Client {
     attachment: Option<(SessionId, u64)>,
     pending_attach: bool,
     closing: bool,
+    /// When the client last drained queued output (or the queue last became non-empty).
+    progress: Instant,
 }
 
 impl Client {
     fn new(stream: UnixStream) -> Self {
         Self { stream, decoder: Decoder::default(), hello: false, deadline: Some(Instant::now() + FRAME_TIMEOUT),
-            out: VecDeque::new(), queued: 0, attachment: None, pending_attach: false, closing: false }
+            out: VecDeque::new(), queued: 0, attachment: None, pending_attach: false, closing: false, progress: Instant::now() }
     }
 
     fn send(&mut self, value: Value, epoch: Option<u64>) -> bool {
@@ -66,9 +68,16 @@ impl Client {
             self.closing = true;
             return false;
         }
+        if self.out.is_empty() { self.progress = Instant::now(); }
         self.queued += wire.len();
         self.out.push_back(Packet { wire, sent: 0, epoch });
         true
+    }
+
+    /// A writer that is behind but still reading: stop reading its host so output waits upstream, the way a
+    /// PTY blocks its writer. One stalled past FRAME_TIMEOUT is no longer waited for and overflows as before.
+    fn backlogged(&self) -> bool {
+        self.queued > OUTPUT_LIMIT / 2 && self.progress.elapsed() < FRAME_TIMEOUT
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -79,6 +88,7 @@ impl Client {
             match self.stream.write(&remaining[..remaining.len().min(budget)]) {
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
                 Ok(written) => {
+                    self.progress = Instant::now();
                     packet.sent += written;
                     budget -= written;
                     if packet.sent == packet.wire.len() {
@@ -262,7 +272,8 @@ impl Broker {
             }
             for (&id, session) in &self.sessions {
                 if session.pty_closed { continue; }
-                let mut events = libc::POLLIN;
+                let backlogged = session.writer.and_then(|writer| self.clients.get(&writer.client)).is_some_and(Client::backlogged);
+                let mut events = if backlogged { 0 } else { libc::POLLIN };
                 // Input typed into a napped host waits for the wake it triggered.
                 if !session.input.is_empty() && session.report.renderer != "napped" { events |= libc::POLLOUT; }
                 watch(Source::Pty(id), session.fd(), events);
