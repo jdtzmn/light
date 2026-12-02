@@ -33,7 +33,7 @@ The default host is **one dedicated Pi Node process per session, on its own PTY,
 
 ## Broker → host contract
 
-`LIGHT_HOST_MODEL` picks the host: `worker` (default) or `dedicated`.
+`LIGHT_HOST_MODEL` picks the host: `dedicated` (default) or `worker`. With real extensions the worker host saves no memory per session (docs/benchmarks/host-bakeoff-extensions-2026-12-01.md).
 
 **Worker (default).** The broker runs a pool of shards, `$LIGHT_NODE $LIGHT_WORKER_HOST(=host/worker-host.mjs)`, each
 holding at most `LIGHT_SESSIONS_PER_HOST` (default 5) sessions as Node workers. A new shard starts when every shard is

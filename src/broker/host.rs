@@ -53,8 +53,8 @@ impl Host {
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no daemon Node executable; set LIGHT_NODE to an absolute path"))?,
         };
         let model = match env::var("LIGHT_HOST_MODEL").as_deref() {
-            Ok("dedicated") => Model::Dedicated,
-            Ok("worker") | Err(env::VarError::NotPresent) => Model::Worker,
+            Ok("dedicated") | Err(env::VarError::NotPresent) => Model::Dedicated,
+            Ok("worker") => Model::Worker,
             _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "LIGHT_HOST_MODEL must be worker or dedicated")),
         };
         let per_shard = match env::var("LIGHT_SESSIONS_PER_HOST") {
