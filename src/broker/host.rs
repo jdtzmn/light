@@ -81,7 +81,9 @@ fn checked_path(path: &Path, executable: bool) -> io::Result<PathBuf> {
 #[derive(Clone, Deserialize)]
 pub(super) struct Report {
     pub ok: bool,
+    #[serde(default)]
     pub renderer: String,
+    #[serde(default)]
     pub activity: String,
     pub reason: Option<String>,
 }

@@ -210,7 +210,8 @@ impl Broker {
             for (&id, session) in &self.sessions {
                 if session.pty_closed { continue; }
                 let mut events = libc::POLLIN;
-                if !session.input.is_empty() { events |= libc::POLLOUT; }
+                // Input typed into a napped host waits for the wake it triggered.
+                if !session.input.is_empty() && session.report.renderer != "napped" { events |= libc::POLLOUT; }
                 watch(Source::Pty(id), session.pty.master.as_raw_fd(), events);
             }
             let n = unsafe { libc::poll(poll.as_mut_ptr(), poll.len() as libc::nfds_t, 20) };
@@ -381,6 +382,9 @@ impl Broker {
         let size = size(frame)?;
         let session = self.sessions.get_mut(&slot).unwrap();
         if session.quit.is_some() || session.pty_closed { return Err("session is closing".into()); }
+        // Resize before asking for the redraw so the host repaints at the new geometry; completion
+        // resizes again (and reports failure) in case the old writer resized meanwhile.
+        if session.work.is_none() { let _ = session.pty.resize(size); }
         let action = Action::Attach { size, redraw: Vec::new(), bytes: 0, overflow: false };
         session.start(Some(client), action, "redraw").map_err(|error| error.to_string())?;
         self.clients.get_mut(&client).unwrap().pending_attach = true;
@@ -419,7 +423,6 @@ impl Broker {
         if op == "resize" {
             session.pty.resize(size(frame)?).map_err(|_| "could not resize PTY")?;
         } else {
-            if session.report.renderer == "napped" { return Err("wake the session before sending input".into()); }
             let data = frame["data"].as_str().ok_or("expected base64 input")?;
             if data.len() > INPUT_LIMIT.div_ceil(3) * 4 { return Err("input frame too large".into()); }
             let decoded = STANDARD.decode(data).map_err(|_| "invalid base64 input")?;
@@ -428,6 +431,9 @@ impl Broker {
                 return Err("input queue exceeded; reattach to resume".into());
             }
             session.input.extend(decoded);
+            if session.report.renderer == "napped" && session.work.is_none() {
+                session.start(None, Action::Control, "wake").map_err(|_| "could not wake the Pi host")?;
+            }
         }
         Ok(())
     }
@@ -541,9 +547,16 @@ impl Broker {
         let session = self.sessions.get_mut(&slot).unwrap();
         let work = session.work.take().unwrap();
         let report = match result {
-            Ok(report) => { session.report = report.clone(); Ok(report) }
+            Ok(report) => {
+                if report.ok { session.report = report.clone(); }
+                Ok(report)
+            }
             Err(_) => Err("Pi host control unavailable or timed out".to_string()),
         };
+        // Input typed into a napped host while other work was in flight still needs its wake.
+        if work.client.is_some() && session.report.renderer == "napped" && !session.input.is_empty() && session.quit.is_none() {
+            let _ = session.start(None, Action::Control, "wake");
+        }
         let Some(id) = work.client else { return };
         let Some(client) = self.clients.get_mut(&id) else { return };
         if matches!(work.action, Action::Attach { .. }) { client.pending_attach = false; }
