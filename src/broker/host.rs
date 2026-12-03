@@ -144,6 +144,9 @@ impl Host {
                     && !["LIGHT_", "LD_", "DYLD_"].iter().any(|prefix| key.starts_with(prefix))
             })
             .collect();
+        // Hosts point Pi at the slot's storage; `light` run inside the session gives Pi this back.
+        let user = env.get("PI_CODING_AGENT_SESSION_DIR").cloned().unwrap_or_default();
+        env.insert("LIGHT_USER_SESSION_DIR".into(), user);
         env.insert("LIGHT_STORAGE_ROOT".into(), storage.to_string_lossy().into_owned());
         env.insert("LIGHT_SLOT_ID".into(), id.into());
         Ok(Prepared {
@@ -176,7 +179,12 @@ pub fn pi_command() -> io::Result<Command> {
     let mut command = Command::new(node()?);
     command.arg(script("LIGHT_PI_HOST", "host/light-host.mjs")?);
     // Inside a Light session these would turn the host script back into a managed host.
-    for key in ["LIGHT_HOST_CONTROL", "LIGHT_STORAGE_ROOT", "LIGHT_SLOT_ID"] {
+    for key in [
+        "LIGHT_HOST_CONTROL",
+        "LIGHT_STORAGE_ROOT",
+        "LIGHT_SLOT_ID",
+        "OSC7577_TOKEN",
+    ] {
         command.env_remove(key);
     }
     Ok(command)

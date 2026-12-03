@@ -336,7 +336,7 @@ fn find<'a>(sessions: &'a [Value], id: &str) -> Option<&'a Value> {
 fn create_relays_io_and_scrubs_host_environment(model: &str) {
     let daemon = Daemon::start(model);
     let env = json!({"PATH":"/usr/bin:/bin", "STUB_KEPT":"yes", "LIGHT_SLOT_ID":"forged", "LIGHT_EXTRA":"x",
-        "OSC7577_TOKEN":"secret", "NODE_OPTIONS":"--require /nonexistent"});
+        "OSC7577_TOKEN":"secret", "NODE_OPTIONS":"--require /nonexistent", "PI_CODING_AGENT_SESSION_DIR":"/mine"});
     let mut conn = daemon.connect();
     conn.send(json!({"op":"create", "cwd":daemon.dir.canonicalize().unwrap(), "env":env, "argv":["--model", "a b", ""], "cols":91, "rows":33}));
     let grant = conn.next();
@@ -353,7 +353,8 @@ fn create_relays_io_and_scrubs_host_environment(model: &str) {
     let line = String::from_utf8_lossy(&output);
     let report: Value = serde_json::from_str(line[line.find("env {").unwrap() + 4..].trim()).unwrap();
     let storage = daemon.dir.canonicalize().unwrap().join("storage").join(&id);
-    let mut expected = json!({"STUB_KEPT":"yes", "LIGHT_SLOT_ID":id, "LIGHT_STORAGE_ROOT":storage});
+    let mut expected = json!({"STUB_KEPT":"yes", "LIGHT_SLOT_ID":id, "LIGHT_STORAGE_ROOT":storage,
+        "LIGHT_USER_SESSION_DIR":"/mine"});
     // Only a dedicated host serves its own control socket; a shard's is not the session's business.
     if model == "dedicated" {
         expected["LIGHT_HOST_CONTROL"] = report["env"]["LIGHT_HOST_CONTROL"].clone();
@@ -672,7 +673,7 @@ fn refuses_shared_socket_directory() {
 #[test]
 fn pi_commands_and_non_interactive_modes_run_pi_directly() {
     let dir = Daemon::dir(0o700);
-    let pi = |args: &[&str]| {
+    let pi_with = |args: &[&str], env: &[(&str, &str)]| {
         Command::new(env!("CARGO_BIN_EXE_light"))
             .env_clear()
             .env("LIGHT_SOCKET", dir.join("s"))
@@ -682,17 +683,26 @@ fn pi_commands_and_non_interactive_modes_run_pi_directly() {
                 Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/stub-pi.mjs"),
             )
             .env("LIGHT_HOST_CONTROL", dir.join("control"))
+            .envs(env.iter().copied())
             .current_dir(&dir)
             .args(args)
             .stdin(Stdio::null())
             .output()
             .unwrap()
     };
+    let pi = |args: &[&str]| pi_with(args, &[]);
+    let report = |output: Output| -> Value {
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
     for (args, argv) in [
         (&["-p", "hi"][..], &["-p", "hi"][..]),
         (&["list"], &["list"]),
         (&["--mode", "json", "go"], &["--mode", "json", "go"]),
         (&["--", "attach", "1"], &["attach", "1"]),
+        // Without a terminal Pi prints, so it never needs a session.
+        (&["fix it"], &["fix it"]),
+        (&[], &[]),
     ] {
         let output = pi(args);
         assert!(
@@ -702,10 +712,24 @@ fn pi_commands_and_non_interactive_modes_run_pi_directly() {
         );
         assert_eq!(
             serde_json::from_slice::<Value>(&output.stdout).unwrap(),
-            json!({"argv":argv, "cwd":dir.canonicalize().unwrap(), "control":null}),
+            json!({"argv":argv, "cwd":dir.canonicalize().unwrap(), "control":null, "sessionDir":null, "token":null}),
             "{args:?}"
         );
     }
+    // Inside a session, Pi run directly gets the user's session directory back, not the session's storage.
+    let inside = [
+        ("PI_CODING_AGENT_SESSION_DIR", "/storage/slot"),
+        ("OSC7577_TOKEN", "secret"),
+    ];
+    let unset = report(pi_with(
+        &["-p", "x"],
+        &[inside[0], inside[1], ("LIGHT_USER_SESSION_DIR", "")],
+    ));
+    assert_eq!((&unset["sessionDir"], &unset["token"]), (&Value::Null, &Value::Null));
+    let own = report(pi_with(&["-p", "x"], &[inside[0], ("LIGHT_USER_SESSION_DIR", "/mine")]));
+    assert_eq!(own["sessionDir"], "/mine");
+    let outside = report(pi_with(&["-p", "x"], &[("PI_CODING_AGENT_SESSION_DIR", "/mine")]));
+    assert_eq!(outside["sessionDir"], "/mine");
     assert_eq!(pi(&["-p", "fail"]).status.code(), Some(3));
     let output = pi(&["--version"]);
     assert_eq!(

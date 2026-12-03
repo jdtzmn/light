@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn main() -> ExitCode {
+    restore_user_environment();
     match run() {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
@@ -35,8 +36,27 @@ fn main() -> ExitCode {
     }
 }
 
+/// Inside a Light session the host points Pi at the session's private storage, and the broker saves the
+/// user's own setting in LIGHT_USER_SESSION_DIR (empty when unset). Pi that `light` runs from there, directly
+/// or in a new session, gets the user's setting back.
+fn restore_user_environment() {
+    let Some(user) = env::var_os("LIGHT_USER_SESSION_DIR") else {
+        return;
+    };
+    // SAFETY: no other thread exists yet.
+    unsafe {
+        if user.is_empty() {
+            env::remove_var("PI_CODING_AGENT_SESSION_DIR");
+        } else {
+            env::set_var("PI_CODING_AGENT_SESSION_DIR", user);
+        }
+        env::remove_var("LIGHT_USER_SESSION_DIR");
+    }
+}
+
 fn run() -> io::Result<u8> {
-    let route = client_cli::route(env::args_os().skip(1).collect()).unwrap_or_else(|error| error.exit());
+    let terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
+    let route = client_cli::route(env::args_os().skip(1).collect(), terminal).unwrap_or_else(|error| error.exit());
     let (op, session) = match route {
         Route::Help => {
             print!("{}", client_cli::help());
