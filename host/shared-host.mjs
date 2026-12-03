@@ -15,13 +15,20 @@ import { Readable, Writable } from 'node:stream';
 import tty from 'node:tty';
 import { pathToFileURL } from 'node:url';
 import { acquireSlotLease } from '../storage/lease.mjs';
+import { installDetachedChildren, shellFileUrl } from './detached-children.mjs';
 import { installExtensionIsolation } from './isolate/index.mjs';
 import { installSessionShims } from './session-shims.mjs';
 
 const als = new AsyncLocalStorage();
 const current = () => als.getStore();
+// Each session kills only its own bash commands; like extension isolation, it must be in place before Pi loads.
+const detachedChildren = installDetachedChildren(current);
 // Extension isolation hooks Pi's unbundled extension loader, so it must be installed before anything imports Pi.
 const isolation = await installExtensionIsolation({ sessionOf: () => current()?.id });
+// However the host ends, every session's bash commands end with it, as each Pi's own shutdown would end its own.
+// Loading shell.js now also refuses to start on a Pi whose tracking changed, rather than at the first session.
+const { killTrackedDetachedChildren } = await import(shellFileUrl());
+process.on('exit', () => als.exit(killTrackedDetachedChildren));
 
 // LIGHT_SHARED_SESSION swaps in another per-session program (the broker tests' stub).
 const entry = process.env.LIGHT_SHARED_SESSION
@@ -273,6 +280,7 @@ function finish(state, code) {
   try {
     als.run(state, () => state.handle?.end?.());
   } catch {}
+  detachedChildren.close(state);
   void Promise.resolve()
     .then(() => isolation.closeSession(state.id))
     .catch(() => {});
