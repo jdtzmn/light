@@ -200,12 +200,14 @@ python3 -m unittest discover -s benchmarks  # chart tests
 
 ## CI
 
-[`benchmark.yml`](../.github/workflows/benchmark.yml) runs `matrix/ci.json` on every `v*` tag and on demand
-(`gh workflow run benchmark.yml --ref <branch>`), on the free `macos-15` runner (about 7 GB, so at most 15
-sessions; startup times there are noisy and latency is not measured). A run where every cell passed commits its
-JSON and report to `results/` on the [`benchmarks`](https://github.com/jdtzmn/light/tree/benchmarks) branch and
-redraws `memory.svg` there, which the top-level README shows. A run with a failed cell keeps its output only as a
-workflow artifact. Nothing is committed to `main`.
+[`benchmark.yml`](../.github/workflows/benchmark.yml) runs `matrix/ci.json` on every `v*` tag. Run by hand
+(`gh workflow run benchmark.yml --ref <branch>`), it runs `matrix/smoke.json` to check the plumbing in minutes;
+add `-f matrix=ci` for the full matrix. It uses the standard `macos-15` runner: about 7 GB, so at most 15
+sessions, noisy startup times and no latency phase, and minutes bill at 10× on a private repo. A run where every
+cell passed commits its JSON and report to `results/` on the
+[`benchmarks`](https://github.com/jdtzmn/light/tree/benchmarks) branch and redraws `memory.svg` there from that
+run, which the top-level README shows. A run with a failed cell keeps its output only as a workflow artifact.
+Nothing is committed to `main`.
 
 ## Why a custom runner
 

@@ -1,10 +1,16 @@
 name: Benchmark
 
-# Runs benchmarks/matrix/ci.json and publishes the result and the README chart to the `benchmarks` branch.
+# Runs benchmarks/matrix/ci.json (or the smoke matrix on demand) and publishes the result and the README chart to the `benchmarks` branch.
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      matrix:
+        description: Matrix in benchmarks/matrix (smoke checks the plumbing in minutes; ci is the published run)
+        type: choice
+        options: [smoke, ci]
+        default: smoke
 
 permissions:
   contents: read
@@ -41,11 +47,13 @@ jobs:
         working-directory: benchmarks/extensions
       - name: Run the CI matrix
         id: bench
+        env:
+          MATRIX: ${{ inputs.matrix || 'ci' }}
         run: |
-          name="$(date -u +%F)-${GITHUB_REF_NAME//\//-}-${GITHUB_SHA::7}"
+          name="$(date -u +%F)-$MATRIX-${GITHUB_REF_NAME//\//-}-${GITHUB_SHA::7}"
           echo "name=$name" >> "$GITHUB_OUTPUT"
-          python3 benchmarks/bench.py run benchmarks/matrix/ci.json --out "out/results/$name.json"
-          python3 benchmarks/chart.py "out/results/$name.json" --extensions 20 --out out/memory.svg
+          python3 benchmarks/bench.py run "benchmarks/matrix/$MATRIX.json" --out "out/results/$name.json"
+          python3 benchmarks/chart.py "out/results/$name.json" --out out/memory.svg
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
