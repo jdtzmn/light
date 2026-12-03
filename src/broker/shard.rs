@@ -19,6 +19,9 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 pub(super) struct Shard {
     child: Child,
     pub control: PathBuf,
+    /// Listening on `control`; until then the broker holds the shard's sessions (see `poll`).
+    pub ready: bool,
+    deadline: Instant,
 }
 
 impl Shard {
@@ -33,17 +36,15 @@ impl Shard {
         command.arg(&host.script).env_clear().env("LIGHT_HOST_CONTROL", &control).process_group(0)
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::inherit());
         if let Some(limit) = std::env::var_os("LIGHT_WORKER_HEAP_MB") { command.env("LIGHT_WORKER_HEAP_MB", limit); }
-        let mut shard = Self { child: command.spawn()?, control };
-        // shortcut: blocks the broker loop while Node starts (~100 ms); move to the poll loop if shard
-        // starts ever need to overlap with serving other clients.
-        let deadline = Instant::now() + START_TIMEOUT;
-        while UnixStream::connect(&shard.control).is_err() {
-            if shard.child.try_wait()?.is_some() || Instant::now() >= deadline {
-                return Err(io::Error::other("worker host did not start"));
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
-        Ok(shard)
+        // Not waited for here: the shared host loads Pi before it listens, seconds the broker keeps serving through.
+        Ok(Self { child: command.spawn()?, control, ready: false, deadline: Instant::now() + START_TIMEOUT })
+    }
+
+    /// Whether the shard listens yet; an error once it has missed its start deadline.
+    pub fn poll(&mut self) -> io::Result<bool> {
+        if !self.ready && UnixStream::connect(&self.control).is_ok() { self.ready = true; }
+        if !self.ready && Instant::now() >= self.deadline { return Err(io::Error::other("worker host did not start")); }
+        Ok(self.ready)
     }
 
     pub fn pid(&self) -> u32 {

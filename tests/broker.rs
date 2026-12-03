@@ -503,6 +503,27 @@ fn shard_pool_fills_grows_and_stops_empty_shards() {
 }
 
 #[test]
+fn broker_serves_while_a_shard_starts() {
+    let slow = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/slow-shard.mjs");
+    let daemon = Daemon::start_with("worker", &[("LIGHT_WORKER_HOST", slow.to_str().unwrap())]);
+    let started = Instant::now();
+    let mut conn = daemon.connect();
+    conn.send(json!({"op":"create", "cwd":daemon.dir.canonicalize().unwrap(), "env":{}, "argv":[], "cols":80, "rows":24}));
+    let grant = conn.next();
+    assert_eq!(grant["op"], "grant", "{grant}");
+    conn.epoch = grant["epoch"].as_u64().unwrap();
+    let id = grant["id"].as_str().unwrap();
+
+    // Granted, listed and typed into while the shard is still starting (it blocks for 2 s).
+    assert!(find(&daemon.list(), id).is_some());
+    assert_eq!(daemon.light(&["status", id])["activity"], "unknown");
+    conn.input("early\r");
+    assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+    conn.output_until(b"ready ");
+    conn.output_until(b"echo:early");
+}
+
+#[test]
 fn killed_shard_relaunches_its_sessions_from_their_transcripts() {
     let daemon = Daemon::start_with("worker", &[("LIGHT_SESSIONS_PER_HOST", "3")]);
     let (mut resumed, resumed_id, shard) = daemon.create(&["--flag"], json!({}), 80, 24);

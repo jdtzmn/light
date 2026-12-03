@@ -133,15 +133,21 @@ struct Quit {
     forced: bool,
 }
 
-/// Where a session's Pi runs: its own host process on a PTY, or a worker in a shard.
+/// Where a session's Pi runs: its own host process on a PTY, or a worker in a shard. A session waits
+/// in Starting, keeping its input, until its shard listens.
 enum Term {
     Pty { pty: Pty, control: PathBuf },
     Shard { shard: ShardId, pid: u32, remote: Remote },
+    Starting { shard: ShardId, pid: u32, argv: Vec<String> },
 }
 
 impl Term {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        match self { Term::Pty { pty, .. } => pty.master.write(bytes), Term::Shard { remote, .. } => remote.stream.write(bytes) }
+        match self {
+            Term::Pty { pty, .. } => pty.master.write(bytes),
+            Term::Shard { remote, .. } => remote.stream.write(bytes),
+            Term::Starting { .. } => Err(io::ErrorKind::WouldBlock.into()),
+        }
     }
 }
 
@@ -167,21 +173,34 @@ impl Session {
     }
 
     fn start(&mut self, client: Option<ClientId>, action: Action, op: &'static str) -> io::Result<()> {
-        if self.work.is_some() { return Err(io::Error::other(wire::BUSY)); }
+        if self.work.is_some() || self.starting() { return Err(io::Error::other(wire::BUSY)); }
         self.work = Some(Work { client, action, result: self.control.request(op)? });
         Ok(())
     }
 
+    fn starting(&self) -> bool {
+        matches!(self.term, Term::Starting { .. })
+    }
+
     fn pid(&self) -> u32 {
-        match &self.term { Term::Pty { pty, .. } => pty.pid(), Term::Shard { pid, .. } => *pid }
+        match &self.term { Term::Pty { pty, .. } => pty.pid(), Term::Shard { pid, .. } | Term::Starting { pid, .. } => *pid }
     }
 
     fn fd(&self) -> RawFd {
-        match &self.term { Term::Pty { pty, .. } => pty.master.as_raw_fd(), Term::Shard { remote, .. } => remote.stream.as_raw_fd() }
+        match &self.term {
+            Term::Pty { pty, .. } => pty.master.as_raw_fd(),
+            Term::Shard { remote, .. } => remote.stream.as_raw_fd(),
+            // poll(2) skips negative descriptors.
+            Term::Starting { .. } => -1,
+        }
     }
 
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        match &mut self.term { Term::Pty { pty, .. } => pty.master.read(buffer), Term::Shard { remote, .. } => remote.stream.read(buffer) }
+        match &mut self.term {
+            Term::Pty { pty, .. } => pty.master.read(buffer),
+            Term::Shard { remote, .. } => remote.stream.read(buffer),
+            Term::Starting { .. } => Err(io::ErrorKind::WouldBlock.into()),
+        }
     }
 
     fn resize(&mut self, size: Size) -> io::Result<()> {
@@ -189,6 +208,8 @@ impl Session {
         match &self.term {
             Term::Pty { pty, .. } => pty.resize(size),
             Term::Shard { .. } => { self.control.notify(json!({"op":"resize","columns":size.cols,"rows":size.rows})); Ok(()) }
+            // The spawn carries the size.
+            Term::Starting { .. } => Ok(()),
         }
     }
 
@@ -197,15 +218,20 @@ impl Session {
             Term::Pty { pty, .. } => pty.exit_code(),
             // The host ends the terminal connection at exit; finish only once its last bytes are read.
             Term::Shard { remote, .. } => Ok(remote.exit_code().filter(|_| self.pty_closed)),
+            Term::Starting { .. } => Ok(None),
         }
     }
 
     fn force(&mut self) {
-        match &mut self.term { Term::Pty { pty, .. } => pty.force(), Term::Shard { .. } => self.control.notify(json!({"op":"kill"})) }
+        match &mut self.term {
+            Term::Pty { pty, .. } => pty.force(),
+            Term::Shard { .. } => self.control.notify(json!({"op":"kill"})),
+            Term::Starting { .. } => {}
+        }
     }
 
     fn shard(&self) -> Option<ShardId> {
-        match self.term { Term::Shard { shard, .. } => Some(shard), Term::Pty { .. } => None }
+        match self.term { Term::Shard { shard, .. } | Term::Starting { shard, .. } => Some(shard), Term::Pty { .. } => None }
     }
 }
 
@@ -456,10 +482,41 @@ impl Broker {
             }
         };
         let host = &self.shards[&shard];
-        let placed = host.spawn(id, launch, argv).and_then(|remote|
-            Ok((Control::new(host.control.clone(), Some(id.into()))?, Term::Shard { shard, pid: host.pid(), remote })));
+        let placed = Control::new(host.control.clone(), Some(id.into())).and_then(|control| {
+            if !host.ready { return Ok((control, Term::Starting { shard, pid: host.pid(), argv: argv.to_vec() })); }
+            Ok((control, Term::Shard { shard, pid: host.pid(), remote: host.spawn(id, launch, argv)? }))
+        });
         if placed.is_err() && self.load(shard) == 0 { self.shards.remove(&shard); }
         placed
+    }
+
+    /// Spawns the sessions waiting on shards that have started listening; one that never does is
+    /// killed, and recovery ends its sessions.
+    fn start_shards(&mut self) {
+        let mut ready = Vec::new();
+        for (&id, shard) in &mut self.shards {
+            match shard.poll() {
+                Ok(true) => ready.push(id),
+                Ok(false) => {}
+                Err(_) => shard.kill(),
+            }
+        }
+        let mut failed = Vec::new();
+        for (&slot, session) in &mut self.sessions {
+            let Term::Starting { shard, pid, argv } = &session.term else { continue };
+            if !ready.contains(shard) { continue; }
+            let (shard, pid) = (*shard, *pid);
+            match self.shards[&shard].spawn(&session.id, &session.launch, argv) {
+                Ok(remote) => session.term = Term::Shard { shard, pid, remote },
+                Err(error) => failed.push((slot, error)),
+            }
+        }
+        for (slot, error) in failed {
+            if let Some(writer) = self.sessions[&slot].writer {
+                self.output(writer, format!("light: could not launch Pi host: {error}\r\n").as_bytes());
+            }
+            self.finish(slot, 1);
+        }
     }
 
     fn target(&self, client: ClientId, frame: &Value) -> Result<SessionId, String> {
@@ -476,6 +533,13 @@ impl Broker {
         let size = size(frame)?;
         let session = self.sessions.get_mut(&slot).unwrap();
         if session.quit.is_some() || session.pty_closed { return Err("session is closing".into()); }
+        if session.starting() {
+            // Nothing drawn yet to redraw: hand the session over, at the new size.
+            let _ = session.resize(size);
+            self.release(slot, Some("replaced"));
+            self.grant(client, slot);
+            return Ok(());
+        }
         // Resize before asking for the redraw so the host repaints at the new geometry; completion
         // resizes again (and reports failure) in case the old writer resized meanwhile.
         if session.work.is_none() { let _ = session.resize(size); }
@@ -559,6 +623,11 @@ impl Broker {
             && session.writer.map(|w| (w.client, w.epoch)) != epoch.as_u64().map(|e| (client, e)) {
             return Err("stale attachment epoch".into());
         }
+        if op == "status" && session.starting() {
+            let info = session.info("ok");
+            self.send(client, info);
+            return Ok(());
+        }
         session.start(Some(client), Action::Control, op).map_err(|error| error.to_string())
     }
 
@@ -618,9 +687,12 @@ impl Broker {
         if force { for shard in self.shards.values_mut() { shard.kill(); } }
         let dead: Vec<_> = self.shards.iter_mut().filter_map(|(&id, shard)| shard.exited().map(|code| (id, code))).collect();
         for (shard, code) in dead { self.recover(shard, code); }
+        self.start_shards();
         let slots: Vec<_> = self.sessions.keys().copied().collect();
         for slot in slots {
             let session = self.sessions.get_mut(&slot).unwrap();
+            // No Pi yet to quit gracefully.
+            if session.quit.is_some() && session.starting() { self.finish(slot, 1); continue; }
             if let Some(quit) = session.quit.as_mut() {
                 if force || Instant::now() >= quit.deadline {
                     if !quit.forced { quit.forced = true; session.force(); }
@@ -709,7 +781,7 @@ impl Broker {
                 drop(pty);
                 let _ = fs::remove_file(control);
             }
-            Term::Shard { shard, .. } => if self.load(shard) == 0 { self.shards.remove(&shard); },
+            Term::Shard { shard, .. } | Term::Starting { shard, .. } => if self.load(shard) == 0 { self.shards.remove(&shard); },
         }
     }
 
@@ -723,13 +795,18 @@ impl Broker {
             // Relay what the shard sent before it died.
             while !self.drain_pty(slot) {}
             let session = self.sessions.get_mut(&slot).unwrap();
-            let Term::Shard { remote, .. } = &mut session.term else { unreachable!() };
+            let Term::Shard { remote, .. } = &mut session.term else {
+                // Its shard never started.
+                if let Some(writer) = session.writer { self.output(writer, b"light: could not launch Pi host: worker host did not start\r\n"); }
+                self.finish(slot, code);
+                continue;
+            };
             let args = remote.resumable().filter(|_| !self.stopping && session.quit.is_none()).map(<[String]>::to_vec);
             let Some(args) = args else { self.finish(slot, code); continue };
             let (id, launch) = (session.id.clone(), session.launch.clone());
             let Ok((control, term)) = self.place(&id, &launch, &args, target) else { self.finish(slot, code); continue };
             let session = self.sessions.get_mut(&slot).unwrap();
-            target = match term { Term::Shard { shard, .. } => Some(shard), Term::Pty { .. } => None };
+            target = match term { Term::Shard { shard, .. } | Term::Starting { shard, .. } => Some(shard), Term::Pty { .. } => None };
             session.control = control;
             session.term = term;
             session.pty_closed = false;
