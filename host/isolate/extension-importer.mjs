@@ -6,15 +6,45 @@
 // gating, Pi's jiti import and its shared `extensionCache`) is untouched, which matches the upstream
 // proposal `importExtension?: (resolvedPath, { cwd }) => Promise<ExtensionFactory | undefined>`.
 //
-// loader.js cannot import anything of ours, so the importer travels through a well-known global symbol.
-// The whole original function text is checked against PREIMAGE first: a Pi upgrade that changes it fails
-// loudly instead of silently loading extensions unisolated.
+// loader.js cannot import anything of ours, so the importer travels through a well-known global symbol. It also
+// gets Pi's cacheToken and hears about clearExtensionCache() (a /reload), so a host can keep Pi's factory cache
+// per session; Pi's own cache-clear when the load cwd changes stays silent, as a shared host's sessions differ
+// in cwd. The original texts are checked against PREIMAGE and CACHE_PREIMAGE first: a Pi upgrade that changes
+// them fails loudly instead of silently loading extensions unisolated.
 //
 // Import this module and call installExtensionImporter() BEFORE importing anything from pi-coding-agent;
 // registerHooks only affects modules loaded after it runs.
 import { registerHooks } from 'node:module';
 
 export const IMPORTER_SYMBOL = Symbol.for('light.extensionImporter');
+export const CLEARED_SYMBOL = Symbol.for('light.extensionCacheCleared');
+
+export const CACHE_PREIMAGE = `export function clearExtensionCache() {
+    extensionCache.clear();
+    extensionCacheCwd = undefined;
+    extensionCacheGeneration++;
+}
+function useExtensionCacheCwd(cwd) {
+    const resolvedCwd = resolvePath(cwd);
+    if (extensionCacheCwd !== undefined && !pathsEqual(extensionCacheCwd, resolvedCwd)) {
+        clearExtensionCache();
+    }
+`;
+const CACHE_PATCHED = `export function clearExtensionCache() {
+    globalThis[Symbol.for("light.extensionCacheCleared")]?.();
+    resetExtensionCache();
+}
+function resetExtensionCache() {
+    extensionCache.clear();
+    extensionCacheCwd = undefined;
+    extensionCacheGeneration++;
+}
+function useExtensionCacheCwd(cwd) {
+    const resolvedCwd = resolvePath(cwd);
+    if (extensionCacheCwd !== undefined && !pathsEqual(extensionCacheCwd, resolvedCwd)) {
+        resetExtensionCache();
+    }
+`;
 
 export const PREIMAGE = `async function loadExtensionModule(extensionPath, cacheToken) {
     if (isCurrentCacheToken(cacheToken)) {
@@ -50,7 +80,7 @@ export const PREIMAGE = `async function loadExtensionModule(extensionPath, cache
 
 const HEAD = 'async function loadExtensionModule(extensionPath, cacheToken) {\n';
 const INSERT =
-  '    const lightFactory = await globalThis[Symbol.for("light.extensionImporter")]?.(extensionPath); if (lightFactory) return lightFactory;\n';
+  '    const lightFactory = await globalThis[Symbol.for("light.extensionImporter")]?.(extensionPath, cacheToken); if (lightFactory) return lightFactory;\n';
 
 // The loader lives next to the package's "import" entry (the only condition it exports).
 export function loaderFileUrl() {
@@ -64,16 +94,22 @@ export function patchLoaderSource(source, file = loaderFileUrl()) {
       `${file}: loadExtensionModule does not match the text Light patches; Pi changed and host/isolate/extension-importer.mjs needs updating`,
     );
   }
+  const cache = source.indexOf(CACHE_PREIMAGE);
+  if (cache === -1 || source.indexOf(CACHE_PREIMAGE, cache + 1) !== -1) {
+    throw new Error(`${file}: clearExtensionCache does not match the text Light patches; Pi changed and host/isolate/extension-importer.mjs needs updating`);
+  }
   const body = start + HEAD.length;
-  return source.slice(0, body) + INSERT + source.slice(body);
+  const patched = source.slice(0, body) + INSERT + source.slice(body);
+  return patched.replace(CACHE_PREIMAGE, CACHE_PATCHED);
 }
 
 let hooked;
 
-// importer(resolvedPath, { cwd }) -> Promise<factory | undefined>. Pi's loader only knows the resolved path, so
-// `cwd` is whatever the host chooses to pass; hosts normally close over their session context instead.
-export function installExtensionImporter(importer, { loaderUrl = loaderFileUrl() } = {}) {
+// importer(resolvedPath, cacheToken) -> Promise<factory | undefined>; cacheToken is Pi's { cwd, generation } for
+// cached loads, undefined otherwise. cleared() runs on every clearExtensionCache(), in the caller's context.
+export function installExtensionImporter(importer, { loaderUrl = loaderFileUrl(), cleared } = {}) {
   globalThis[IMPORTER_SYMBOL] = importer;
+  globalThis[CLEARED_SYMBOL] = cleared;
   if (hooked) return;
   hooked = loaderUrl;
   registerHooks({

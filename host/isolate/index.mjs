@@ -62,9 +62,12 @@ export async function installExtensionIsolation({ sessionOf, shared = [] } = {})
   const piPackages = fileURLToPath(new URL('../../../../', loaderUrl)); // .../@earendil-works/
   vmLoader.configure({ aliasTable, shared: [piPackages, ...shared], info });
 
-  installExtensionImporter(resolvedPath => {
+  installExtensionImporter((resolvedPath, cacheToken) => {
     const sid = sessionOf();
-    return sid ? vmLoader.loadFactory(sid, resolvedPath) : undefined;
+    return sid ? vmLoader.loadFactory(sid, resolvedPath, cacheToken) : undefined;
+  }, {
+    // A session's /reload clears Pi's extension cache: only that session's cached factories go.
+    cleared: () => { const sid = sessionOf(); if (sid) vmLoader.clearFactories(sid); },
   });
 
   return {

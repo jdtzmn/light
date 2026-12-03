@@ -6,7 +6,10 @@
 //   Pi's alias table (captured from Pi's own jiti instance) and the configured shared roots (always Pi's
 //     @earendil-works packages) -> the SHARED real module, so objects crossing into Pi are Pi's classes.
 //   .node addons -> shared (process.dlopen loads once per process anyway).
-//   Everything else (the extension and its node_modules) -> evaluated once per session in its registry.
+//   Everything else (the extension and its node_modules) -> evaluated in the session's registry, as often as
+//     stock Pi evaluates it: files Node loads natively (.mjs, CommonJS, type:module .js) once per session, as
+//     Node caches them for the process; files Pi's jiti transforms (TS, ESM-syntax .js) afresh for every
+//     extension Pi loads (jiti's moduleCache: false), unless a native module imported them.
 // Interop follows the importer: native-ESM files (.mjs, type:module .js) see CommonJS the way Node does
 // ({ default: module.exports, ...names }); jiti-transpiled files (TS, ESM-syntax .js) get module.exports (babel).
 import fs from 'node:fs';
@@ -180,14 +183,20 @@ function builtinNamespace(S, pkg, name) {
 const sessions = new Map(); // sid -> registry
 export function registry(sid) {
   let S = sessions.get(sid);
-  if (!S) sessions.set(sid, S = { sid, records: new Map(), requireCache: { __proto__: null }, builtins: new Map() });
+  if (!S) sessions.set(sid, S = { sid, records: new Map(), evaluated: new Set(), requireCache: { __proto__: null }, builtins: new Map(), factories: new Map() });
   return S;
+}
+// clearExtensionCache() in this session (its /reload): the next cached loads evaluate the extensions again.
+export function clearFactories(sid) {
+  const S = sessions.get(sid);
+  if (S) { S.factories.clear(); S.cacheCwd = undefined; }
 }
 export function close(sid) {
   const S = sessions.get(sid);
   if (!S) return undefined;
-  const summary = { modules: S.records.size };
+  const summary = { modules: S.evaluated.size };
   S.records.clear();
+  S.factories.clear();
   S.builtins.clear();
   for (const k of Object.keys(S.requireCache)) delete S.requireCache[k];
   sessions.delete(sid);
@@ -195,13 +204,19 @@ export function close(sid) {
 }
 export const liveSessions = () => [...sessions.keys()];
 
-function newRecord(S, file, parent) {
+// Where a file's record lives: jiti-transformed files in the scope of the extension load that reached them
+// (the importer's scope), everything else for the session's lifetime.
+const transformed = ({ format, native }) => format === 'esm' && !native;
+const scopeOf = (S, file, scope) => (transformed(formatOf(file)) && scope) || S.records;
+function newRecord(S, file, parent, records) {
   const m = new Module(file);
   m.filename = file;
   m.paths = Module._nodeModulePaths(path.dirname(file));
   const rec = { file, pkg: infoOf(file)?.pkg ?? 'other', ...formatOf(file), module: m, status: 'loading', parent };
+  rec.scope = transformed(rec) ? records : S.records;
   m.require = makeRequire(S, file, rec);
-  S.records.set(file, rec);
+  records.set(file, rec);
+  S.evaluated.add(file);
   S.requireCache[file] = m;
   return rec;
 }
@@ -221,17 +236,18 @@ const finish = (rec, error) => {
 
 // require: synchronous; ESM-format files evaluate in sync mode (no top-level await, like Node's require(esm)).
 function requireFile(S, file, parent) {
-  let rec = S.records.get(file);
+  const records = scopeOf(S, file, parent?.scope);
+  let rec = records.get(file);
   if (rec) {
     if (rec.status === 'error') throw rec.error;
     return rec.module.exports;
   }
-  rec = newRecord(S, file, parent);
+  rec = newRecord(S, file, parent, records);
   try {
     if (rec.format === 'json') rec.module.exports = jsonFor(file);
     else run(S, rec, rec.format === 'cjs' ? 'cjs' : 'sync');
     finish(rec);
-  } catch (error) { finish(rec, error); S.records.delete(file); delete S.requireCache[file]; throw error; }
+  } catch (error) { finish(rec, error); records.delete(file); delete S.requireCache[file]; throw error; }
   return rec.module.exports;
 }
 function makeRequire(S, parentFile, rec) {
@@ -256,8 +272,9 @@ function makeRequire(S, parentFile, rec) {
 // import: asynchronous; a module still loading that is an ancestor of the importer is a cycle and yields its
 // partial exports (as babel/jiti do), otherwise the importer waits for it.
 const isAncestor = (rec, of) => { for (let r = of; r; r = r.parent) if (r === rec) return true; return false; };
-async function importFile(S, file, parent) {
-  let rec = S.records.get(file);
+async function importFile(S, file, parent, scope = parent?.scope) {
+  const records = scopeOf(S, file, scope);
+  let rec = records.get(file);
   if (rec) {
     if (rec.status === 'loading') {
       if (!rec.promise || isAncestor(rec, parent)) return rec;
@@ -266,13 +283,13 @@ async function importFile(S, file, parent) {
     if (rec.status === 'error') throw rec.error;
     return rec;
   }
-  rec = newRecord(S, file, parent);
+  rec = newRecord(S, file, parent, records);
   try {
     if (rec.format === 'json') rec.module.exports = jsonFor(file);
     else if (rec.format === 'cjs') run(S, rec, 'cjs');
     else { rec.promise = run(S, rec, 'async'); await rec.promise; rec.promise = undefined; }
     finish(rec);
-  } catch (error) { finish(rec, error); S.records.delete(file); delete S.requireCache[file]; throw error; }
+  } catch (error) { finish(rec, error); records.delete(file); delete S.requireCache[file]; throw error; }
   return rec;
 }
 // What an importer sees of a module record.
@@ -313,13 +330,18 @@ setDynamicImport(async (file, specifier) => {
   return synthetic;
 });
 
-// Step 1 of Pi's loader, per session: path -> factory (loader.js loadExtensionModule: jiti.import(path, { default: true })).
-export async function loadFactory(sid, extensionPath) {
+// Step 1 of Pi's loader, per session: path -> factory (loader.js loadExtensionModule: jiti.import(path, { default: true })),
+// with Pi's factory cache kept per session: cached loads (a cacheToken) hit until the session clears it or its cwd changes.
+export async function loadFactory(sid, extensionPath, cacheToken) {
   const S = registry(sid);
+  if (cacheToken && S.cacheCwd !== cacheToken.cwd) { S.factories.clear(); S.cacheCwd = cacheToken.cwd; }
+  const cached = cacheToken && S.factories.get(extensionPath);
+  if (cached) return cached;
   const file = fs.realpathSync(extensionPath);
-  const rec = await importFile(S, file, undefined);
+  const rec = await importFile(S, file, undefined, new Map());
   const exports = rec.module.exports;
   const factory = exports?.__esModule || (exports && typeof exports === 'object' && 'default' in exports) ? exports.default ?? exports : exports;
   if (typeof factory !== 'function') throw new Error(`Extension does not export a valid factory function: ${extensionPath}`);
+  if (cacheToken) S.factories.set(extensionPath, factory);
   return factory;
 }

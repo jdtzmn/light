@@ -54,6 +54,10 @@ test('sessions do not share module state or process.env', () => {
   assert.equal(out.counter.b1.env, '2');
 });
 
+test('Pi\'s factory cache is kept per session: cached loads reuse the module until that session clears it', () => {
+  assert.deepEqual(out.cache, { pi: [1, 2, 1], A: [1, 2, 3, 1] });
+});
+
 test('closing a session drains its resources and drops its registry', () => {
   assert.ok(out.closeA.resources.byKind.interval >= 1, JSON.stringify(out.closeA));
   assert.deepEqual(out.closeA.errors, []);

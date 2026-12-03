@@ -16,7 +16,7 @@ if (process.argv[2] === 'install-only') {
 const als = new AsyncLocalStorage();
 const isolation = await installExtensionIsolation({ sessionOf: () => als.getStore() });
 const { loaderFileUrl } = await import('../../../isolate/extension-importer.mjs');
-const { loadExtensions } = await import(loaderFileUrl());
+const { clearExtensionCache, loadExtensions, loadExtensionsCached } = await import(loaderFileUrl());
 const vmLoader = await import('../../../isolate/vm-loader.mjs');
 
 const exitLog = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'light-isolate-')), 'exit.log');
@@ -51,7 +51,7 @@ for (const file of files) {
     if (errors.length) (out.errors[name] ??= {})[sid ?? 'pi'] = errors;
   }
 }
-out.registryFiles = Object.fromEntries(['A', 'B'].map(sid => [sid, [...vmLoader.registry(sid).records.keys()].map(f => path.relative(dir, f))]));
+out.registryFiles = Object.fromEntries(['A', 'B'].map(sid => [sid, [...vmLoader.registry(sid).evaluated].map(f => path.relative(dir, f))]));
 
 const counter = loaded['counter.mjs'];
 out.counter = {
@@ -62,6 +62,21 @@ out.counter = {
 };
 out.realEnv = process.env.LIGHT_ISOLATE_FIXTURE;
 out.typed = { a: await run('A', loaded['typed.ts'].A, 'typed', { n: 5 }), b: await run('B', loaded['typed.ts'].B, 'typed', { n: 1 }) };
+
+// Pi's factory cache (what /reload clears), per session: a cached load reuses the transformed module until that
+// session clears the cache; another session's clear leaves it alone.
+const cachedTyped = async sid => {
+  const { extensions: [extension] } = await als.run(sid, () => loadExtensionsCached([files[1]], dir));
+  return (await run(sid, extension, 'typed', { n: 1 })).n;
+};
+const clear = sid => als.run(sid, () => clearExtensionCache());
+out.cache = { pi: [await cachedTyped(undefined), await cachedTyped(undefined)], A: [await cachedTyped('A'), await cachedTyped('A')] };
+await clear('B');
+out.cache.A.push(await cachedTyped('A'));
+await clear('A');
+out.cache.A.push(await cachedTyped('A'));
+await clear(undefined);
+out.cache.pi.push(await cachedTyped(undefined));
 
 out.closeA = isolation.closeSession('A');
 out.afterCloseA = {

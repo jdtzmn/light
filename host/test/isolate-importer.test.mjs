@@ -42,4 +42,5 @@ test('altered loadExtensionModule throws a clear error', () => {
   const altered = source.replace('moduleCache: false,', 'moduleCache: true,');
   assert.throws(() => patchLoaderSource(altered, 'file:///x/loader.js'), /file:\/\/\/x\/loader\.js: loadExtensionModule does not match .* Pi changed/);
   assert.throws(() => patchLoaderSource(source.replace('async function loadExtensionModule', 'async function other'), 'f'), /Pi changed/);
+  assert.throws(() => patchLoaderSource(source.replace('extensionCacheGeneration++;', 'extensionCacheGeneration += 1;'), 'f'), /f: clearExtensionCache does not match .* Pi changed/);
 });
