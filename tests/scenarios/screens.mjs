@@ -7,20 +7,26 @@ const shows = text => screen => screen.rows.some(row => row.includes(text));
 // The sandbox root differs per run; replace its random suffix in place so columns do not shift.
 function normalize(screen, root) {
   const placeholder = root.replace(/[^-]{6}$/, 'XXXXXX');
-  const rows = screen.rows.map(row => row.replaceAll(`/private${root}`, `/private${placeholder}`).replaceAll(root, placeholder));
+  const rows = screen.rows.map(row =>
+    row.replaceAll(`/private${root}`, `/private${placeholder}`).replaceAll(root, placeholder),
+  );
   return { ...screen, rows };
 }
 
 // The final screen: the first cell snapshot that matches and then stays unchanged for 500 ms.
 async function finalScreen(sandbox, tty, description, predicate) {
   let last, since;
-  const screen = await eventually(`${description}, then a stable screen`, () => {
-    const value = tty.cells();
-    if (!predicate(value)) return void (last = undefined);
-    const key = JSON.stringify(value);
-    if (key !== last) return void ([last, since] = [key, performance.now()]);
-    if (performance.now() - since >= 500) return value;
-  }, { ms: 20000, diagnostic: () => JSON.stringify(tty.screen()) });
+  const screen = await eventually(
+    `${description}, then a stable screen`,
+    () => {
+      const value = tty.cells();
+      if (!predicate(value)) return void (last = undefined);
+      const key = JSON.stringify(value);
+      if (key !== last) return void ([last, since] = [key, performance.now()]);
+      if (performance.now() - since >= 500) return value;
+    },
+    { ms: 20000, diagnostic: () => JSON.stringify(tty.screen()) },
+  );
   return normalize(screen, sandbox.root);
 }
 

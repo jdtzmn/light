@@ -4,7 +4,8 @@ import { createSandbox, eventually } from '../../tests/harness/sandbox.mjs';
 import { has, terminal, typeAndSubmit } from './helpers.mjs';
 import { startWorkerHost } from './worker-helpers.mjs';
 
-const stockCli = new URL('../node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js', import.meta.url).pathname;
+const stockCli = new URL('../node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js', import.meta.url)
+  .pathname;
 
 async function workerHost(t) {
   const host = await startWorkerHost();
@@ -29,21 +30,27 @@ async function silentWhile(tty, action) {
 }
 
 for (const profile of ['fullscreen', 'regular']) {
-  test(`${profile}: two workers in one host each render the same startup screen as stock Pi`, { timeout: 30000 }, async t => {
+  test(`${profile}: two workers in one host each render the same startup screen as stock Pi`, {
+    timeout: 30000,
+  }, async t => {
     const sandbox = createSandbox({ profile });
     t.after(() => sandbox.dispose());
     const stock = createSandbox({ profile });
     t.after(() => stock.dispose());
     const host = await workerHost(t);
-    const normalize = (screen, root) => JSON.stringify({ ...screen, rows: screen.rows.map(row => row.replaceAll(root, '<root>')) });
+    const normalize = (screen, root) =>
+      JSON.stringify({ ...screen, rows: screen.rows.map(row => row.replaceAll(root, '<root>')) });
     for (const label of ['parity-a', 'parity-b']) {
       const worker = await started(t, host, label, sandbox.session(label));
       const plain = stock.session(label);
       const tty = terminal(process.execPath, [stockCli, ...plain.args], { cwd: plain.cwd, env: plain.env });
       t.after(() => tty.dispose());
       await tty.waitForScreen('stock fixture ready', screen => has(screen, 'FIXTURE-READY'), { ms: 15000 });
-      await eventually(`${label} parity`, () => normalize(worker.screen(), sandbox.root) === normalize(tty.screen(), stock.root) || undefined,
-        { diagnostic: () => JSON.stringify({ worker: worker.screen(), stock: tty.screen() }) });
+      await eventually(
+        `${label} parity`,
+        () => normalize(worker.screen(), sandbox.root) === normalize(tty.screen(), stock.root) || undefined,
+        { diagnostic: () => JSON.stringify({ worker: worker.screen(), stock: tty.screen() }) },
+      );
     }
   });
 }
@@ -114,5 +121,8 @@ test('worker: quitting one session leaves its neighbour running', { timeout: 300
   assert.equal((await leaving.waitForExit({ ms: 10000 })).exitCode, 0);
   await typeAndSubmit(staying, 'fixture fast S1');
   await staying.waitForScreen('neighbour answers', screen => has(screen, 'S1-complete'));
-  assert.deepEqual((await host.call({ op: 'list' })).sessions.map(session => session.session), ['staying']);
+  assert.deepEqual(
+    (await host.call({ op: 'list' })).sessions.map(session => session.session),
+    ['staying'],
+  );
 });

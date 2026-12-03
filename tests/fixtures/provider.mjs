@@ -15,7 +15,8 @@ export default function fixture(pi) {
   const mode = process.env.PI_TEST_DIALOG ?? process.env.LIGHT_TEST_DIALOG;
   const dialogMs = Number(process.env.PI_TEST_DIALOG_MS ?? process.env.LIGHT_TEST_DIALOG_MS);
   if (!dir) throw new Error('Fixture requires PI_TEST_CONTROL');
-  const record = (type, details = {}) => appendFileSync(join(dir, 'events.jsonl'), JSON.stringify({ type, ...details }) + '\n');
+  const record = (type, details = {}) =>
+    appendFileSync(join(dir, 'events.jsonl'), JSON.stringify({ type, ...details }) + '\n');
   const wait = async (gate, signal) => {
     while (!existsSync(join(dir, gate))) await setTimeout(10, undefined, { signal });
     signal?.throwIfAborted();
@@ -35,16 +36,23 @@ export default function fixture(pi) {
   pi.on('session_shutdown', () => record('shutdown'));
 
   pi.registerTool({
-    name: 'fixture_dialog', label: 'Fixture dialog', description: 'Ask the deterministic test question',
+    name: 'fixture_dialog',
+    label: 'Fixture dialog',
+    description: 'Ask the deterministic test question',
     parameters: { type: 'object', properties: {}, additionalProperties: false },
     async execute(_id, _params, signal, _update, ctx) {
       const controller = new AbortController();
       const dialogSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
-      if (mode === 'abort') void wait('dialog-abort', dialogSignal).then(() => controller.abort(), () => {});
+      if (mode === 'abort')
+        void wait('dialog-abort', dialogSignal).then(
+          () => controller.abort(),
+          () => {},
+        );
       record('dialog-open', { hasUI: ctx.hasUI });
       try {
         const value = await ctx.ui.input('FIXTURE-QUESTION', 'enter test answer', {
-          signal: dialogSignal, timeout: mode === 'timeout' ? dialogMs : undefined,
+          signal: dialogSignal,
+          timeout: mode === 'timeout' ? dialogMs : undefined,
         });
         record('dialog-result', { value: value ?? null });
         return { content: [{ type: 'text', text: value ?? 'cancelled' }], details: {} };
@@ -55,13 +63,40 @@ export default function fixture(pi) {
   });
 
   pi.registerProvider(provider, {
-    baseUrl: 'http://127.0.0.1:1', apiKey: 'synthetic-not-a-credential', api,
-    models: [{ id: model, name: 'Fixture synthetic', reasoning: false, input: ['text'], cost, contextWindow: 1048576, maxTokens: 1024 }],
+    baseUrl: 'http://127.0.0.1:1',
+    apiKey: 'synthetic-not-a-credential',
+    api,
+    models: [
+      {
+        id: model,
+        name: 'Fixture synthetic',
+        reasoning: false,
+        input: ['text'],
+        cost,
+        contextWindow: 1048576,
+        maxTokens: 1024,
+      },
+    ],
     streamSimple(selected, context, options) {
       const stream = createAssistantMessageEventStream();
-      const message = { role: 'assistant', content: [], api, provider, model: selected.id, usage, stopReason: 'stop', timestamp: Date.now() };
+      const message = {
+        role: 'assistant',
+        content: [],
+        api,
+        provider,
+        model: selected.id,
+        usage,
+        stopReason: 'stop',
+        timestamp: Date.now(),
+      };
       const user = context.messages.findLast(entry => entry.role === 'user');
-      const prompt = typeof user?.content === 'string' ? user.content : user?.content.filter(block => block.type === 'text').map(block => block.text).join('');
+      const prompt =
+        typeof user?.content === 'string'
+          ? user.content
+          : user?.content
+              .filter(block => block.type === 'text')
+              .map(block => block.text)
+              .join('');
       const match = /^fixture (fast|park|dialog|long) ([a-zA-Z0-9]{1,64})$/.exec(prompt);
       const afterTool = context.messages.at(-1)?.role === 'toolResult';
       const [, kind, marker] = match ?? [];

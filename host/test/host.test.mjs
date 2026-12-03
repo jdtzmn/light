@@ -6,7 +6,8 @@ import test from 'node:test';
 import { createSandbox, eventually } from '../../tests/harness/sandbox.mjs';
 import { connected, has, host, launch, terminal, typeAndSubmit } from './helpers.mjs';
 
-const stockCli = new URL('../node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js', import.meta.url).pathname;
+const stockCli = new URL('../node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js', import.meta.url)
+  .pathname;
 
 async function started(t, slot, options) {
   const live = launch(slot, options);
@@ -38,10 +39,14 @@ for (const profile of ['fullscreen', 'regular']) {
     t.after(() => tty.dispose());
     const ready = await tty.waitForScreen('stock fixture ready', screen => has(screen, 'FIXTURE-READY'), { ms: 15000 });
     const normalize = (screen, root) => ({ ...screen, rows: screen.rows.map(row => row.replaceAll(root, '<root>')) });
-    await eventually('parity', () => {
-      const ours = normalize(live.tty.screen(), sandbox.root);
-      return JSON.stringify(ours) === JSON.stringify(normalize(tty.screen(), stock.root)) || undefined;
-    }, { diagnostic: () => JSON.stringify({ host: live.tty.screen(), stock: ready }) });
+    await eventually(
+      'parity',
+      () => {
+        const ours = normalize(live.tty.screen(), sandbox.root);
+        return JSON.stringify(ours) === JSON.stringify(normalize(tty.screen(), stock.root)) || undefined;
+      },
+      { diagnostic: () => JSON.stringify({ host: live.tty.screen(), stock: ready }) },
+    );
   });
 }
 
@@ -117,7 +122,10 @@ test('a dialog raised while napped is held and shown on wake', { timeout: 30000 
   assert.equal(views('view-create'), 1, 'a held dialog must not construct a view');
 
   assert.equal((await live.request('wake')).renderer, 'awake');
-  await live.tty.waitForScreen('held dialog', screen => has(screen, 'FIXTURE-QUESTION') && has(screen, 'FIXTURE-WIDGET'));
+  await live.tty.waitForScreen(
+    'held dialog',
+    screen => has(screen, 'FIXTURE-QUESTION') && has(screen, 'FIXTURE-WIDGET'),
+  );
   assert.deepEqual([views('view-create'), views('view-dispose')], [2, 1]);
   live.tty.write('held-answer');
   await live.tty.waitForScreen('typed answer', screen => has(screen, 'held-answer'));
@@ -136,8 +144,9 @@ test('redraw repaints a blank screen; nap and wake are idempotent', { timeout: 3
   live.tty.clearLocal();
   await live.tty.waitForScreen('cleared', screen => screen.active === 'normal' && screen.rows.every(row => row === ''));
   assert.equal((await live.request('redraw')).ok, true);
-  await eventually('repainted', () => JSON.stringify(live.tty.screen()) === JSON.stringify(before) || undefined,
-    { diagnostic: () => JSON.stringify({ before, after: live.tty.screen() }) });
+  await eventually('repainted', () => JSON.stringify(live.tty.screen()) === JSON.stringify(before) || undefined, {
+    diagnostic: () => JSON.stringify({ before, after: live.tty.screen() }),
+  });
 
   assert.equal((await live.request('nap')).renderer, 'napped');
   assert.equal((await live.request('nap')).renderer, 'napped');
@@ -187,7 +196,12 @@ test('the storage lease admits one host per slot', { timeout: 30000 }, async t =
   mkdirSync(storage, { mode: 0o700 });
   slot.env.LIGHT_STORAGE_ROOT = storage;
   await started(t, slot);
-  const second = spawnSync(process.execPath, [host, ...slot.args], { cwd: slot.cwd, env: slot.env, encoding: 'utf8', timeout: 10000 });
+  const second = spawnSync(process.execPath, [host, ...slot.args], {
+    cwd: slot.cwd,
+    env: slot.env,
+    encoding: 'utf8',
+    timeout: 10000,
+  });
   assert.equal(second.status, 1);
   assert.match(second.stderr, /slot already has a writer/);
 });

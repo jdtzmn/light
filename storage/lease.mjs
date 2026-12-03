@@ -17,7 +17,7 @@ export function inspect(path) {
 
 function privateDirectory(path) {
   const stats = inspect(path);
-  if (!stats?.isDirectory() || stats.uid !== BigInt(process.getuid()) || (stats.mode & 0o077n)) {
+  if (!stats?.isDirectory() || stats.uid !== BigInt(process.getuid()) || stats.mode & 0o077n) {
     throw denied('expected an owner-only real directory');
   }
   return stats;
@@ -25,7 +25,7 @@ function privateDirectory(path) {
 
 function privateLeaseFile(path) {
   const stats = inspect(path);
-  if (!stats?.isFile() || stats.nlink !== 1n || stats.uid !== BigInt(process.getuid()) || (stats.mode & 0o077n)) {
+  if (!stats?.isFile() || stats.nlink !== 1n || stats.uid !== BigInt(process.getuid()) || stats.mode & 0o077n) {
     throw denied('expected an owner-only regular lease file with one link');
   }
   return stats;
@@ -58,9 +58,11 @@ export function acquireSlotLease(root) {
     if (!inspect(directory)) mkdirSync(directory, { mode: 0o700 });
     const directoryStats = privateDirectory(directory);
     function assertHeld() {
-      if (!sameInode(rootStats, privateDirectory(canonicalRoot)) ||
-          !sameInode(leaseStats, privateLeaseFile(leaseFile)) ||
-          !sameInode(directoryStats, privateDirectory(directory))) {
+      if (
+        !sameInode(rootStats, privateDirectory(canonicalRoot)) ||
+        !sameInode(leaseStats, privateLeaseFile(leaseFile)) ||
+        !sameInode(directoryStats, privateDirectory(directory))
+      ) {
         throw denied('the slot or its lease was replaced');
       }
     }
@@ -69,7 +71,9 @@ export function acquireSlotLease(root) {
   } catch (error) {
     db.close();
     if ((error.errcode & 0xff) === 5 || (error.errcode & 0xff) === 6) {
-      throw Object.assign(new Error('Light session storage: slot already has a writer'), { code: 'LIGHT_STORAGE_BUSY' });
+      throw Object.assign(new Error('Light session storage: slot already has a writer'), {
+        code: 'LIGHT_STORAGE_BUSY',
+      });
     }
     throw error;
   }

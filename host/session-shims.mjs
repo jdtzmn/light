@@ -38,7 +38,10 @@ export function installSessionShims(current) {
     if (!current() || signal === 0 || !refused.has(Number(pid))) return kill.call(process, pid, signal);
     // Pi's refreshTerminalDimensions(); a session's size only changes through its terminal.
     if (pid === process.pid && signal === 'SIGWINCH') return true;
-    throw Object.assign(new Error(`kill(${pid}, ${signal}) would signal the shared host`), { code: 'EPERM', syscall: 'kill' });
+    throw Object.assign(new Error(`kill(${pid}, ${signal}) would signal the shared host`), {
+      code: 'EPERM',
+      syscall: 'kill',
+    });
   };
 
   // spawn, exec, execFile and fork all end in ChildProcess#spawn with normalized options.
@@ -47,7 +50,8 @@ export function installSessionShims(current) {
     const session = current();
     if (!session) return spawn.call(this, options);
     options = { ...options, cwd: options.cwd ?? session.cwd };
-    const stdio = typeof options.stdio === 'string' ? [options.stdio, options.stdio, options.stdio] : [...options.stdio ?? []];
+    const stdio =
+      typeof options.stdio === 'string' ? [options.stdio, options.stdio, options.stdio] : [...(options.stdio ?? [])];
     const terminal = [0, 1, 2].map(fd => isTerminal(stdio[fd], fd));
     if (!terminal.some(Boolean)) return spawn.call(this, options);
     const pty = terminal.every(Boolean) && openPty(session.stdout);
@@ -82,7 +86,10 @@ export function disableSuspend(InteractiveMode) {
 
 function hostGroup() {
   try {
-    return Number(childProcess.execFileSync('ps', ['-o', 'pgid=', '-p', String(process.pid)], { encoding: 'utf8' })) || process.pid;
+    return (
+      Number(childProcess.execFileSync('ps', ['-o', 'pgid=', '-p', String(process.pid)], { encoding: 'utf8' })) ||
+      process.pid
+    );
   } catch {
     return process.pid;
   }
@@ -115,7 +122,11 @@ function spawnOnPty(child, spawn, options, stdio, { master, slave }, session) {
     // A worker warns (onto the session's terminal) when it closes an fd it did not open through fs.
     const { emitWarning } = process;
     process.emitWarning = () => {};
-    try { closeSync(slave); } finally { process.emitWarning = emitWarning; }
+    try {
+      closeSync(slave);
+    } finally {
+      process.emitWarning = emitWarning;
+    }
   }
   const terminal = new tty.ReadStream(master);
   terminal.on('data', data => session.stdout.write(data));

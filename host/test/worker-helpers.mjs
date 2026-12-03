@@ -15,9 +15,15 @@ export function call(path, request) {
     let reply = '';
     socket.setEncoding('utf8');
     socket.on('connect', () => socket.write(`${JSON.stringify(request)}\n`));
-    socket.on('data', chunk => { reply += chunk; });
+    socket.on('data', chunk => {
+      reply += chunk;
+    });
     socket.on('end', () => {
-      try { resolve(JSON.parse(reply.trimEnd().split('\n').at(-1))); } catch (error) { reject(error); }
+      try {
+        resolve(JSON.parse(reply.trimEnd().split('\n').at(-1)));
+      } catch (error) {
+        reject(error);
+      }
     });
     socket.on('error', reject);
   });
@@ -26,20 +32,42 @@ export function call(path, request) {
 export async function startWorkerHost({ nodeArgs = [], env = {} } = {}) {
   const dir = mkdtempSync('/tmp/light-worker-host-');
   const socket = join(dir, 'host.sock');
-  const child = spawn(process.execPath, [...nodeArgs, workerHost], { env: { ...process.env, ...env, LIGHT_HOST_CONTROL: socket }, stdio: ['ignore', 'ignore', 'pipe'] });
+  const child = spawn(process.execPath, [...nodeArgs, workerHost], {
+    env: { ...process.env, ...env, LIGHT_HOST_CONTROL: socket },
+    stdio: ['ignore', 'ignore', 'pipe'],
+  });
   let stderr = '';
-  child.stderr.on('data', data => { stderr += data; });
-  await eventually('worker host socket', async () => {
-    if (child.exitCode !== null) throw new Error(`worker host exited: ${stderr}`);
-    try { return (await call(socket, { op: 'list' })).ok; } catch { return false; }
-  }, { ms: 10000 });
+  child.stderr.on('data', data => {
+    stderr += data;
+  });
+  await eventually(
+    'worker host socket',
+    async () => {
+      if (child.exitCode !== null) throw new Error(`worker host exited: ${stderr}`);
+      try {
+        return (await call(socket, { op: 'list' })).ok;
+      } catch {
+        return false;
+      }
+    },
+    { ms: 10000 },
+  );
   return {
     pid: child.pid,
     socket,
     stderr: () => stderr,
     call: request => call(socket, request),
     async spawn(id, slot, { columns = 100, rows = 28, storage } = {}) {
-      const reply = await call(socket, { op: 'spawn', session: id, args: slot.args, cwd: slot.cwd, env: slot.env, columns, rows, storage });
+      const reply = await call(socket, {
+        op: 'spawn',
+        session: id,
+        args: slot.args,
+        cwd: slot.cwd,
+        env: slot.env,
+        columns,
+        rows,
+        storage,
+      });
       if (!reply.ok) throw new Error(reply.reason);
       return session(socket, id, { columns, rows });
     },
@@ -56,36 +84,59 @@ export async function startWorkerHost({ nodeArgs = [], env = {} } = {}) {
 // A client terminal on one session: the same surface host/test/helpers.mjs gives a PTY.
 export async function session(path, id, { columns = 100, rows = 28 } = {}) {
   const term = new xterm.Terminal({ cols: columns, rows, allowProposedApi: true, scrollback: 100 });
-  let socket, exit, pending = 0, bytes = 0, closed = false;
+  let socket,
+    exit,
+    pending = 0,
+    bytes = 0,
+    closed = false;
   const show = data => {
     pending++;
-    term.write(data, () => { pending--; });
+    term.write(data, () => {
+      pending--;
+    });
   };
-  const attach = () => new Promise((resolve, reject) => {
-    const next = connect(path);
-    let head = Buffer.alloc(0);
-    const onData = chunk => {
-      head = Buffer.concat([head, chunk]);
-      const end = head.indexOf(10);
-      if (end === -1) return;
-      next.off('data', onData);
-      const reply = JSON.parse(head.subarray(0, end).toString('utf8'));
-      if (!reply.ok) return reject(new Error(reply.reason));
-      next.on('data', data => { bytes += data.length; show(data); });
-      const rest = head.subarray(end + 1);
-      if (rest.length) { bytes += rest.length; show(rest); }
-      resolve(next);
-    };
-    next.on('connect', () => next.write(`${JSON.stringify({ op: 'attach', session: id })}\n`));
-    next.on('data', onData);
-    next.on('error', reject);
-  });
+  const attach = () =>
+    new Promise((resolve, reject) => {
+      const next = connect(path);
+      let head = Buffer.alloc(0);
+      const onData = chunk => {
+        head = Buffer.concat([head, chunk]);
+        const end = head.indexOf(10);
+        if (end === -1) return;
+        next.off('data', onData);
+        const reply = JSON.parse(head.subarray(0, end).toString('utf8'));
+        if (!reply.ok) return reject(new Error(reply.reason));
+        next.on('data', data => {
+          bytes += data.length;
+          show(data);
+        });
+        const rest = head.subarray(end + 1);
+        if (rest.length) {
+          bytes += rest.length;
+          show(rest);
+        }
+        resolve(next);
+      };
+      next.on('connect', () => next.write(`${JSON.stringify({ op: 'attach', session: id })}\n`));
+      next.on('data', onData);
+      next.on('error', reject);
+    });
   socket = await attach();
-  term.onData(reply => { if (!closed) socket.write(reply); });
-  call(path, { op: 'wait', session: id }).then(reply => { exit = reply; }, () => {});
+  term.onData(reply => {
+    if (!closed) socket.write(reply);
+  });
+  call(path, { op: 'wait', session: id }).then(
+    reply => {
+      exit = reply;
+    },
+    () => {},
+  );
   const screen = () => {
     const { active } = term.buffer;
-    const lines = Array.from({ length: term.rows }, (_, row) => active.getLine(active.viewportY + row)?.translateToString(true) ?? '');
+    const lines = Array.from(
+      { length: term.rows },
+      (_, row) => active.getLine(active.viewportY + row)?.translateToString(true) ?? '',
+    );
     return { active: active.type, rows: lines };
   };
   const diagnostic = () => JSON.stringify({ ...screen(), exit });
@@ -100,11 +151,16 @@ export async function session(path, id, { columns = 100, rows = 28 } = {}) {
       term.resize(cols, rowCount);
       await call(path, { op: 'resize', session: id, columns: cols, rows: rowCount });
     },
-    waitForScreen: (description, predicate, options) => eventually(description, () => {
-      const value = screen();
-      if (pending === 0 && predicate(value)) return value;
-      if (exit && pending === 0) throw new Error(`session exited before ${description}\n${diagnostic()}`);
-    }, { diagnostic, ...options }),
+    waitForScreen: (description, predicate, options) =>
+      eventually(
+        description,
+        () => {
+          const value = screen();
+          if (pending === 0 && predicate(value)) return value;
+          if (exit && pending === 0) throw new Error(`session exited before ${description}\n${diagnostic()}`);
+        },
+        { diagnostic, ...options },
+      ),
     waitForExit: options => eventually('session exit', () => pending === 0 && exit, { diagnostic, ...options }),
     async dispose() {
       closed = true;

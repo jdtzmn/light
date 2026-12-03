@@ -8,7 +8,7 @@ export default function typed(pi: any): void {
   loads++;
   const n: number = generation('typed');
   pi.registerCommand('typed-state', {
-    description: 'Record this module instance\'s state',
+    description: "Record this module instance's state",
     handler: async () => record('typed', { calls: ++calls, loads, generation: n }),
   });
 }

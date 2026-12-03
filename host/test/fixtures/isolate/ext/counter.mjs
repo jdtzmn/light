@@ -7,7 +7,9 @@ let count = 0;
 export default function (pi) {
   const ticker = setInterval(() => {}, 60_000);
   ticker.unref();
-  process.on('exit', code => fs.appendFileSync(process.env.LIGHT_ISOLATE_EXIT_LOG, `exit ${code} env=${process.env.LIGHT_ISOLATE_FIXTURE}\n`));
+  process.on('exit', code =>
+    fs.appendFileSync(process.env.LIGHT_ISOLATE_EXIT_LOG, `exit ${code} env=${process.env.LIGHT_ISOLATE_FIXTURE}\n`),
+  );
   process.env.LIGHT_ISOLATE_FIXTURE = String(Number(process.env.LIGHT_ISOLATE_FIXTURE ?? 0) + 1);
   pi.registerTool({
     name: 'counter',

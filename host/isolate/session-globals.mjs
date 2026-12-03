@@ -6,7 +6,19 @@ import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { hooks, withSid } from './ledger.mjs';
 
-export const NAMES = ['globalThis', 'global', 'console', 'process', 'Symbol', 'setTimeout', 'setInterval', 'clearTimeout', 'clearInterval', 'setImmediate', 'fetch'];
+export const NAMES = [
+  'globalThis',
+  'global',
+  'console',
+  'process',
+  'Symbol',
+  'setTimeout',
+  'setInterval',
+  'clearTimeout',
+  'clearInterval',
+  'setImmediate',
+  'fetch',
+];
 const real = globalThis;
 const realProcess = process;
 const realSymbol = Symbol;
@@ -22,7 +34,17 @@ const states = new Map(); // sid -> session state
 function state(sid) {
   let s = states.get(sid);
   if (s) return s;
-  s = { sid, overlay: {}, envOverlay: Object.create(null), deleted: new Set(), events: new EventEmitter(), cwd: undefined, bindings: new Map(), revokers: [], console: Object.create(realConsole) };
+  s = {
+    sid,
+    overlay: {},
+    envOverlay: Object.create(null),
+    deleted: new Set(),
+    events: new EventEmitter(),
+    cwd: undefined,
+    bindings: new Map(),
+    revokers: [],
+    console: Object.create(realConsole),
+  };
   states.set(sid, s);
   return s;
 }
@@ -31,15 +53,34 @@ const cwdOf = s => s.cwd ?? realProcess.cwd();
 function makeEnv(s) {
   const env = realProcess.env;
   const visible = key => !s.deleted.has(key) && (key in s.envOverlay || key in env);
-  const read = key => (typeof key !== 'string' ? env[key] : s.deleted.has(key) ? undefined : key in s.envOverlay ? s.envOverlay[key] : env[key]);
-  return new Proxy({}, {
-    get: (_, key) => read(key),
-    set: (_, key, value) => { s.envOverlay[key] = String(value); s.deleted.delete(key); return true; },
-    deleteProperty: (_, key) => { delete s.envOverlay[key]; s.deleted.add(key); return true; },
-    has: (_, key) => visible(key),
-    ownKeys: () => [...new Set([...Object.keys(env), ...Object.keys(s.envOverlay)])].filter(k => !s.deleted.has(k)),
-    getOwnPropertyDescriptor: (_, key) => (visible(key) ? { value: read(key), writable: true, enumerable: true, configurable: true } : undefined),
-  });
+  const read = key =>
+    typeof key !== 'string'
+      ? env[key]
+      : s.deleted.has(key)
+        ? undefined
+        : key in s.envOverlay
+          ? s.envOverlay[key]
+          : env[key];
+  return new Proxy(
+    {},
+    {
+      get: (_, key) => read(key),
+      set: (_, key, value) => {
+        s.envOverlay[key] = String(value);
+        s.deleted.delete(key);
+        return true;
+      },
+      deleteProperty: (_, key) => {
+        delete s.envOverlay[key];
+        s.deleted.add(key);
+        return true;
+      },
+      has: (_, key) => visible(key),
+      ownKeys: () => [...new Set([...Object.keys(env), ...Object.keys(s.envOverlay)])].filter(k => !s.deleted.has(k)),
+      getOwnPropertyDescriptor: (_, key) =>
+        visible(key) ? { value: read(key), writable: true, enumerable: true, configurable: true } : undefined,
+    },
+  );
 }
 
 function makeProcess(s, pkg) {
@@ -49,31 +90,49 @@ function makeProcess(s, pkg) {
     else withSid(s.sid, pkg, () => realProcess[method](event, listener));
     return proxy;
   };
-  const off = (event, listener) => { s.events.removeListener(event, listener); realProcess.removeListener(event, listener); return proxy; };
+  const off = (event, listener) => {
+    s.events.removeListener(event, listener);
+    realProcess.removeListener(event, listener);
+    return proxy;
+  };
   const overrides = {
     env,
     cwd: () => cwdOf(s),
-    chdir: dir => { s.cwd = path.resolve(cwdOf(s), String(dir)); },
-    on: on('on'), addListener: on('addListener'), once: on('once'), prependListener: on('prependListener'), prependOnceListener: on('prependOnceListener'),
-    off, removeListener: off,
-    listenerCount: event => s.events.listenerCount(event) + (PROCESS_SESSION_EVENTS.has(event) ? 0 : realProcess.listenerCount(event)),
+    chdir: dir => {
+      s.cwd = path.resolve(cwdOf(s), String(dir));
+    },
+    on: on('on'),
+    addListener: on('addListener'),
+    once: on('once'),
+    prependListener: on('prependListener'),
+    prependOnceListener: on('prependOnceListener'),
+    off,
+    removeListener: off,
+    listenerCount: event =>
+      s.events.listenerCount(event) + (PROCESS_SESSION_EVENTS.has(event) ? 0 : realProcess.listenerCount(event)),
     listeners: event => (PROCESS_SESSION_EVENTS.has(event) ? s.events.listeners(event) : realProcess.listeners(event)),
   };
   // Methods stay unbound (process.hrtime.bigint must survive); EventEmitter internals reach the real
   // process through the get/set traps.
-  const proxy = new Proxy({}, {
-    get: (_, key) => (Object.hasOwn(overrides, key) ? overrides[key] : Reflect.get(realProcess, key, realProcess)),
-    set: (_, key, value) => (Object.hasOwn(overrides, key) ? (overrides[key] = value, true) : Reflect.set(realProcess, key, value, realProcess)),
-    has: (_, key) => key in realProcess,
-    ownKeys: () => Reflect.ownKeys(realProcess),
-    getOwnPropertyDescriptor: (_, key) => {
-      const d = Reflect.getOwnPropertyDescriptor(realProcess, key);
-      return d && { ...d, configurable: true };
+  const proxy = new Proxy(
+    {},
+    {
+      get: (_, key) => (Object.hasOwn(overrides, key) ? overrides[key] : Reflect.get(realProcess, key, realProcess)),
+      set: (_, key, value) =>
+        Object.hasOwn(overrides, key)
+          ? ((overrides[key] = value), true)
+          : Reflect.set(realProcess, key, value, realProcess),
+      has: (_, key) => key in realProcess,
+      ownKeys: () => Reflect.ownKeys(realProcess),
+      getOwnPropertyDescriptor: (_, key) => {
+        const d = Reflect.getOwnPropertyDescriptor(realProcess, key);
+        return d && { ...d, configurable: true };
+      },
+      getPrototypeOf: () => Object.getPrototypeOf(realProcess),
+      defineProperty: (_, key, descriptor) => Reflect.defineProperty(realProcess, key, descriptor),
+      deleteProperty: (_, key) => Reflect.deleteProperty(realProcess, key),
     },
-    getPrototypeOf: () => Object.getPrototypeOf(realProcess),
-    defineProperty: (_, key, descriptor) => Reflect.defineProperty(realProcess, key, descriptor),
-    deleteProperty: (_, key) => Reflect.deleteProperty(realProcess, key),
-  });
+  );
   return proxy;
 }
 
@@ -83,8 +142,16 @@ function makeSymbol(s) {
   const shared = key => SHARED_SYMBOL_PREFIXES.some(p => key.startsWith(p));
   return new Proxy(realSymbol, {
     get(target, key) {
-      if (key === 'for') return k => { k = String(k); return realSymbol.for(shared(k) ? k : prefix + k); };
-      if (key === 'keyFor') return sym => { const k = realSymbol.keyFor(sym); return k?.startsWith(prefix) ? k.slice(prefix.length) : k; };
+      if (key === 'for')
+        return k => {
+          k = String(k);
+          return realSymbol.for(shared(k) ? k : prefix + k);
+        };
+      if (key === 'keyFor')
+        return sym => {
+          const k = realSymbol.keyFor(sym);
+          return k?.startsWith(prefix) ? k.slice(prefix.length) : k;
+        };
       return Reflect.get(target, key);
     },
   });
@@ -102,7 +169,8 @@ function makeGlobal(s, b) {
       if (Object.hasOwn(b, key)) return b[key];
       return Reflect.get(real, key, real);
     },
-    set: (_, key, value) => Reflect.defineProperty(overlay, key, { value, writable: true, enumerable: true, configurable: true }),
+    set: (_, key, value) =>
+      Reflect.defineProperty(overlay, key, { value, writable: true, enumerable: true, configurable: true }),
     defineProperty: (_, key, descriptor) => Reflect.defineProperty(overlay, key, descriptor),
     deleteProperty: (_, key) => Reflect.deleteProperty(overlay, key),
     has: (_, key) => Object.hasOwn(overlay, key) || key in real,
@@ -124,16 +192,23 @@ export function bindings(sid, pkg) {
   const s = state(sid);
   const cached = s.bindings.get(pkg);
   if (cached) return cached;
-  const timer = name => function (...args) { return withSid(sid, pkg, () => real[name].apply(this, args)); };
+  const timer = name =>
+    function (...args) {
+      return withSid(sid, pkg, () => real[name].apply(this, args));
+    };
   const b = {
     // `console.warn = fn` lands on the session's console; methods inherit the real ones.
     console: s.console,
     process: makeProcess(s, pkg),
     Symbol: makeSymbol(s),
-    setTimeout: timer('setTimeout'), setInterval: timer('setInterval'),
-    clearTimeout: real.clearTimeout, clearInterval: real.clearInterval,
+    setTimeout: timer('setTimeout'),
+    setInterval: timer('setInterval'),
+    clearTimeout: real.clearTimeout,
+    clearInterval: real.clearInterval,
     setImmediate: timer('setImmediate'),
-    fetch: function (...args) { return withSid(sid, pkg, () => real.fetch.apply(this, args)); },
+    fetch: function (...args) {
+      return withSid(sid, pkg, () => real.fetch.apply(this, args));
+    },
   };
   // Session-level overlay writes (globalThis.fetch = wrapper) win over the binding defaults.
   b.globalThis = b.global = makeGlobal(s, b);
@@ -151,7 +226,11 @@ export function closeSession(sid) {
   const errors = [];
   for (const event of ['beforeExit', 'exit']) {
     for (const listener of s.events.listeners(event)) {
-      try { listener(0); } catch (error) { errors.push(String(error?.stack ?? error).slice(0, 300)); }
+      try {
+        listener(0);
+      } catch (error) {
+        errors.push(String(error?.stack ?? error).slice(0, 300));
+      }
     }
   }
   s.events.removeAllListeners();
@@ -171,6 +250,11 @@ export function install() {
     const s = states.get(sid);
     if (!s) return undefined;
     const dirty = Object.keys(s.envOverlay).length || s.deleted.size;
-    return { cwd: cwdOf(s), env: dirty ? { ...Object.fromEntries(Object.entries(realProcess.env).filter(([k]) => !s.deleted.has(k))), ...s.envOverlay } : undefined };
+    return {
+      cwd: cwdOf(s),
+      env: dirty
+        ? { ...Object.fromEntries(Object.entries(realProcess.env).filter(([k]) => !s.deleted.has(k))), ...s.envOverlay }
+        : undefined,
+    };
   };
 }

@@ -96,7 +96,9 @@ export function patchLoaderSource(source, file = loaderFileUrl()) {
   }
   const cache = source.indexOf(CACHE_PREIMAGE);
   if (cache === -1 || source.indexOf(CACHE_PREIMAGE, cache + 1) !== -1) {
-    throw new Error(`${file}: clearExtensionCache does not match the text Light patches; Pi changed and host/isolate/extension-importer.mjs needs updating`);
+    throw new Error(
+      `${file}: clearExtensionCache does not match the text Light patches; Pi changed and host/isolate/extension-importer.mjs needs updating`,
+    );
   }
   const body = start + HEAD.length;
   const patched = source.slice(0, body) + INSERT + source.slice(body);

@@ -10,7 +10,10 @@ import setup from '../../host/shared-session.mjs';
 import { shape } from './shape.mjs';
 
 const SYMBOLS = ['claude-bridge:promptCaptures', 'claude-bridge:markRebuildHooks'];
-const runnerModule = new URL('../../host/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/runner.js', import.meta.url);
+const runnerModule = new URL(
+  '../../host/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/runner.js',
+  import.meta.url,
+);
 
 function host() {
   const real = globalThis[Symbol.for('light.test.realConsole')];
@@ -22,7 +25,10 @@ function host() {
 }
 
 const write = (state, record) =>
-  fs.appendFileSync(path.join(state.env.PI_TEST_CONTROL, 'observer.jsonl'), JSON.stringify({ at: Date.now(), ...record }) + '\n');
+  fs.appendFileSync(
+    path.join(state.env.PI_TEST_CONTROL, 'observer.jsonl'),
+    JSON.stringify({ at: Date.now(), ...record }) + '\n',
+  );
 
 export default async function observed(als) {
   const start = await setup(als);
@@ -42,16 +48,21 @@ export default async function observed(als) {
   return state => {
     const handle = start(state);
     // Polled from outside the session's store, so the session's resource ledger does not own this timer.
-    const timer = als.exit(() => setInterval(() => {
-      if (state.ended) { write(state, { type: 'ended', host: host() }); return clearInterval(timer); }
-      const last = seen.get(state);
-      if (!last || state.controller?.mode?.session?.extensionRunner !== last.runner) return;
-      const extensions = last.runner.extensions.map(shape);
-      const json = JSON.stringify(extensions);
-      if (json === last.json) return;
-      write(state, { type: 'runner-updated', extensions, host: host() });
-      last.json = json;
-    }, 250));
+    const timer = als.exit(() =>
+      setInterval(() => {
+        if (state.ended) {
+          write(state, { type: 'ended', host: host() });
+          return clearInterval(timer);
+        }
+        const last = seen.get(state);
+        if (!last || state.controller?.mode?.session?.extensionRunner !== last.runner) return;
+        const extensions = last.runner.extensions.map(shape);
+        const json = JSON.stringify(extensions);
+        if (json === last.json) return;
+        write(state, { type: 'runner-updated', extensions, host: host() });
+        last.json = json;
+      }, 250),
+    );
     return handle;
   };
 }

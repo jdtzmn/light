@@ -19,7 +19,8 @@ export default function fixture(pi) {
   const dialogMs = Number(process.env.PI_TEST_DIALOG_MS ?? process.env.LIGHT_TEST_DIALOG_MS);
   if (!dir) throw new Error('Fixture requires PI_TEST_CONTROL');
   // Real-extensions copy: records carry a timestamp, to compare when turns settle with stock Pi.
-  const record = (type, details = {}) => appendFileSync(join(dir, 'events.jsonl'), JSON.stringify({ type, at: Date.now(), ...details }) + '\n');
+  const record = (type, details = {}) =>
+    appendFileSync(join(dir, 'events.jsonl'), JSON.stringify({ type, at: Date.now(), ...details }) + '\n');
   const wait = async (gate, signal) => {
     while (!existsSync(join(dir, gate))) await setTimeout(10, undefined, { signal });
     signal?.throwIfAborted();
@@ -39,16 +40,23 @@ export default function fixture(pi) {
   pi.on('session_shutdown', () => record('shutdown'));
 
   pi.registerTool({
-    name: 'fixture_dialog', label: 'Fixture dialog', description: 'Ask the deterministic test question',
+    name: 'fixture_dialog',
+    label: 'Fixture dialog',
+    description: 'Ask the deterministic test question',
     parameters: { type: 'object', properties: {}, additionalProperties: false },
     async execute(_id, _params, signal, _update, ctx) {
       const controller = new AbortController();
       const dialogSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
-      if (mode === 'abort') void wait('dialog-abort', dialogSignal).then(() => controller.abort(), () => {});
+      if (mode === 'abort')
+        void wait('dialog-abort', dialogSignal).then(
+          () => controller.abort(),
+          () => {},
+        );
       record('dialog-open', { hasUI: ctx.hasUI });
       try {
         const value = await ctx.ui.input('FIXTURE-QUESTION', 'enter test answer', {
-          signal: dialogSignal, timeout: mode === 'timeout' ? dialogMs : undefined,
+          signal: dialogSignal,
+          timeout: mode === 'timeout' ? dialogMs : undefined,
         });
         record('dialog-result', { value: value ?? null });
         return { content: [{ type: 'text', text: value ?? 'cancelled' }], details: {} };
@@ -59,20 +67,54 @@ export default function fixture(pi) {
   });
 
   pi.registerProvider(provider, {
-    baseUrl: 'http://127.0.0.1:1', apiKey: 'synthetic-not-a-credential', api,
-    models: [{ id: model, name: 'Fixture synthetic', reasoning: false, input: ['text'], cost, contextWindow: 1048576, maxTokens: 1024 }],
+    baseUrl: 'http://127.0.0.1:1',
+    apiKey: 'synthetic-not-a-credential',
+    api,
+    models: [
+      {
+        id: model,
+        name: 'Fixture synthetic',
+        reasoning: false,
+        input: ['text'],
+        cost,
+        contextWindow: 1048576,
+        maxTokens: 1024,
+      },
+    ],
     streamSimple(selected, context, options) {
       const stream = createAssistantMessageEventStream();
-      const message = { role: 'assistant', content: [], api, provider, model: selected.id, usage, stopReason: 'stop', timestamp: Date.now() };
+      const message = {
+        role: 'assistant',
+        content: [],
+        api,
+        provider,
+        model: selected.id,
+        usage,
+        stopReason: 'stop',
+        timestamp: Date.now(),
+      };
       // Real-extensions copy: context-mode appends its own user message after the prompt, so take the last fixture prompt
       // and count the extension-injected user messages that follow it.
-      const text = entry => typeof entry.content === 'string' ? entry.content : entry.content.filter(block => block.type === 'text').map(block => block.text).join('');
+      const text = entry =>
+        typeof entry.content === 'string'
+          ? entry.content
+          : entry.content
+              .filter(block => block.type === 'text')
+              .map(block => block.text)
+              .join('');
       const pattern = /^fixture (fast|park|dialog|ask|long) ([a-zA-Z0-9]{1,64})$/;
       const promptIndex = context.messages.findLastIndex(entry => entry.role === 'user' && pattern.test(text(entry)));
       const match = promptIndex < 0 ? null : pattern.exec(text(context.messages[promptIndex]));
-      const injected = context.messages.slice(promptIndex + 1).filter(entry => entry.role === 'user').map(entry => text(entry).length);
+      const injected = context.messages
+        .slice(promptIndex + 1)
+        .filter(entry => entry.role === 'user')
+        .map(entry => text(entry).length);
       // Every fixture prompt this session's context holds: one from another session would be cross-talk.
-      const prompts = context.messages.filter(entry => entry.role === 'user').map(text).filter(value => pattern.test(value)).map(value => pattern.exec(value)[2]);
+      const prompts = context.messages
+        .filter(entry => entry.role === 'user')
+        .map(text)
+        .filter(value => pattern.test(value))
+        .map(value => pattern.exec(value)[2]);
       // Real-extensions copy: an extension in the user's set appends an empty role:'system' message after tool results.
       const afterTool = context.messages.filter(entry => entry.role !== 'system').at(-1)?.role === 'toolResult';
       const [, kind, marker] = match ?? [];
@@ -87,11 +129,26 @@ export default function fixture(pi) {
             await wait(`release-${marker}`, options?.signal);
             push('toolcall_start', { contentIndex: 0 });
             // Real-extensions copy: `ask` opens the user's ask_user_question questionnaire instead of the fixture's input.
-            const toolCall = kind === 'dialog'
-              ? { type: 'toolCall', id: `fixture-${marker}`, name: 'fixture_dialog', arguments: {} }
-              : { type: 'toolCall', id: `fixture-${marker}`, name: 'ask_user_question', arguments: { questions: [{
-                question: `ASKQ-${marker}?`, header: 'Fixture',
-                options: [{ label: `yes-${marker}`, description: 'first' }, { label: 'no', description: 'second' }] }] } };
+            const toolCall =
+              kind === 'dialog'
+                ? { type: 'toolCall', id: `fixture-${marker}`, name: 'fixture_dialog', arguments: {} }
+                : {
+                    type: 'toolCall',
+                    id: `fixture-${marker}`,
+                    name: 'ask_user_question',
+                    arguments: {
+                      questions: [
+                        {
+                          question: `ASKQ-${marker}?`,
+                          header: 'Fixture',
+                          options: [
+                            { label: `yes-${marker}`, description: 'first' },
+                            { label: 'no', description: 'second' },
+                          ],
+                        },
+                      ],
+                    },
+                  };
             message.content.push(toolCall);
             push('toolcall_delta', { contentIndex: 0, delta: '{}' });
             push('toolcall_end', { contentIndex: 0, toolCall });

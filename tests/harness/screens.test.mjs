@@ -8,6 +8,8 @@ const profiles = (process.env.LIGHT_TEST_PROFILE ?? 'fullscreen,regular').split(
 
 for (const profile of profiles) {
   for (const scenario of Object.keys(screenScenarios)) {
-    test(`screens/${profile}/${scenario}`, async () => { await replay(scenario, 'both', seed, profile); });
+    test(`screens/${profile}/${scenario}`, async () => {
+      await replay(scenario, 'both', seed, profile);
+    });
   }
 }

@@ -9,7 +9,10 @@ import { createSandbox, eventually } from '../../tests/harness/sandbox.mjs';
 import { has, typeAndSubmit } from './helpers.mjs';
 import { startSharedHost } from './shared-helpers.mjs';
 
-const fixtures = ['crash', 'where'].flatMap(name => ['--extension', new URL(`./fixtures/${name}.mjs`, import.meta.url).pathname]);
+const fixtures = ['crash', 'where'].flatMap(name => [
+  '--extension',
+  new URL(`./fixtures/${name}.mjs`, import.meta.url).pathname,
+]);
 
 // One shared host and a sandbox whose sessions also load the crash and where fixture extensions.
 async function setup(t) {
@@ -24,7 +27,9 @@ async function setup(t) {
     const tty = await host.spawn(label, { ...slot, args: [...slot.args, ...fixtures] }, options);
     t.after(() => tty.dispose());
     await tty.waitForScreen(`${label} ready`, screen => has(screen, 'FIXTURE-READY'), { ms: 20000 });
-    await eventually(`${label} awake`, async () => (await tty.request('status')).renderer === 'awake' || undefined, { ms: 10000 });
+    await eventually(`${label} awake`, async () => (await tty.request('status')).renderer === 'awake' || undefined, {
+      ms: 10000,
+    });
     return Object.assign(tty, { slot });
   };
   return { sandbox, host, start };
@@ -32,7 +37,9 @@ async function setup(t) {
 
 const sessionsOf = async host => (await host.call({ op: 'list' })).sessions.map(({ session }) => session).sort();
 
-test('shared: two sessions keep their own input and answers, and /quit ends only its own', { timeout: 60000 }, async t => {
+test('shared: two sessions keep their own input and answers, and /quit ends only its own', {
+  timeout: 60000,
+}, async t => {
   const { host, start } = await setup(t);
   const [a, b] = [await start('a'), await start('b')];
   a.write('only-in-a');
@@ -68,7 +75,10 @@ test('shared: resizing one session leaves the other at its size', { timeout: 600
   assert.ok(border(100)(b.screen()), 'b is no longer 100 wide');
 });
 
-for (const [command, expected] of [['/crash exit', 7], ['/crash throw', 1]]) {
+for (const [command, expected] of [
+  ['/crash exit', 7],
+  ['/crash throw', 1],
+]) {
   test(`shared: ${command} ends only that session with code ${expected}`, { timeout: 60000 }, async t => {
     const { host, start } = await setup(t);
     const [victim, neighbour] = [await start('victim'), await start('neighbour')];
@@ -87,7 +97,10 @@ test('shared: Ctrl+C twice quits that session through Pi, not the host', { timeo
   a.write('\x03');
   a.write('\x03');
   assert.equal((await a.waitForExit({ ms: 15000 })).exitCode, 0);
-  assert.ok(a.slot.events().some(event => event.type === 'shutdown'), 'a saw no session_shutdown');
+  assert.ok(
+    a.slot.events().some(event => event.type === 'shutdown'),
+    'a saw no session_shutdown',
+  );
   assert.ok(host.alive());
   assert.ok(!b.slot.events().some(event => event.type === 'shutdown'), 'b was shut down too');
   assert.equal((await b.request('status')).renderer, 'awake');
@@ -117,14 +130,22 @@ test('shared: nap, wake, status and redraw act on one session', { timeout: 60000
   await a.waitForScreen('redrawn', screen => has(screen, 'P-complete'));
 });
 
-test('shared: an extension sees its own session\'s cwd, in process.cwd() and in children, and its own module state', { timeout: 60000 }, async t => {
+test("shared: an extension sees its own session's cwd, in process.cwd() and in children, and its own module state", {
+  timeout: 60000,
+}, async t => {
   const { start } = await setup(t);
   for (const tty of [await start('a'), await start('b')]) {
     await typeAndSubmit(tty, '/where');
     const file = join(tty.slot.control, 'where.json');
     await eventually(`${tty.id} where`, () => existsSync(file) || undefined);
     const cwd = realpathSync(tty.slot.cwd);
-    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { cwd: tty.slot.cwd, pwdSync: cwd, pwd: cwd, control: tty.slot.control, calls: 1 });
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), {
+      cwd: tty.slot.cwd,
+      pwdSync: cwd,
+      pwd: cwd,
+      control: tty.slot.control,
+      calls: 1,
+    });
   }
 });
 
@@ -137,17 +158,31 @@ test('shared: wait reports a relaunch argv that resumes the session file', { tim
   const [line] = await once(createInterface({ input: socket }), 'line');
   const reply = JSON.parse(line);
   assert.equal(reply.relaunch.session, tty.slot.historyPath);
-  assert.deepEqual(reply.relaunch.args.slice(-8), ['--provider', 'light-fixture', '--model', 'synthetic-v1', '--thinking', 'off', '--session', tty.slot.historyPath]);
+  assert.deepEqual(reply.relaunch.args.slice(-8), [
+    '--provider',
+    'light-fixture',
+    '--model',
+    'synthetic-v1',
+    '--thinking',
+    'off',
+    '--session',
+    tty.slot.historyPath,
+  ]);
 });
 
-test('shared: kill ends one session without Pi\'s shutdown', { timeout: 60000 }, async t => {
+test("shared: kill ends one session without Pi's shutdown", { timeout: 60000 }, async t => {
   const { host, start } = await setup(t);
   const [a, b] = [await start('a'), await start('b')];
   assert.deepEqual(await host.call({ op: 'kill', session: 'a' }), { ok: true });
   assert.equal((await a.waitForExit({ ms: 5000 })).exitCode, 1);
   assert.ok(!a.slot.events().some(event => event.type === 'shutdown'));
   assert.deepEqual(await sessionsOf(host), ['b']);
-  assert.deepEqual(await host.call({ op: 'status', session: 'a' }), { ok: false, renderer: 'exited', activity: 'idle', reason: 'unknown session' });
+  assert.deepEqual(await host.call({ op: 'status', session: 'a' }), {
+    ok: false,
+    renderer: 'exited',
+    activity: 'idle',
+    reason: 'unknown session',
+  });
   await typeAndSubmit(b, 'fixture fast B1');
   await b.waitForScreen('b answers', screen => has(screen, 'B1-complete'));
 });
@@ -158,6 +193,9 @@ test('shared: SIGTERM shuts every session down through Pi, then the host exits',
   host.signal('SIGTERM');
   assert.deepEqual(await host.exited, { code: 0, signal: null });
   for (const tty of sessions) {
-    assert.ok(tty.slot.events().some(event => event.type === 'shutdown'), `${tty.slot.cwd} saw no session_shutdown`);
+    assert.ok(
+      tty.slot.events().some(event => event.type === 'shutdown'),
+      `${tty.slot.cwd} saw no session_shutdown`,
+    );
   }
 });

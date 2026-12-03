@@ -9,13 +9,21 @@ let calls = 0;
 
 export default function where(pi) {
   pi.registerCommand('where', {
-    description: 'Record this session\'s working directory',
+    description: "Record this session's working directory",
     handler: async () => {
       const child = spawn('pwd', { stdio: ['ignore', 'pipe', 'ignore'] });
       let pwd = '';
-      child.stdout.on('data', data => { pwd += data; });
+      child.stdout.on('data', data => {
+        pwd += data;
+      });
       await new Promise(resolve => child.on('close', resolve));
-      const record = { cwd: process.cwd(), pwdSync: execFileSync('pwd', { encoding: 'utf8' }).trim(), pwd: pwd.trim(), control: process.env.PI_TEST_CONTROL, calls: ++calls };
+      const record = {
+        cwd: process.cwd(),
+        pwdSync: execFileSync('pwd', { encoding: 'utf8' }).trim(),
+        pwd: pwd.trim(),
+        control: process.env.PI_TEST_CONTROL,
+        calls: ++calls,
+      };
       writeFileSync(join(process.env.PI_TEST_CONTROL, 'where.json'), JSON.stringify(record));
     },
   });

@@ -10,12 +10,15 @@ evaluations++;
 export function generation(name) {
   const control = process.env.PI_TEST_CONTROL;
   const key = `lightReload:${name}`;
-  const n = globalThis[key] = (globalThis[key] ?? 0) + 1;
+  const n = (globalThis[key] = (globalThis[key] ?? 0) + 1);
   setInterval(() => appendFileSync(join(control, `ticks-${name}-${n}`), '.'), 100);
   process.on('exit', () => appendFileSync(join(control, 'exits'), `${name}-${n}\n`));
   return n;
 }
 
 export function record(name, state) {
-  writeFileSync(join(process.env.PI_TEST_CONTROL, `${name}-state.json`), JSON.stringify({ ...state, helper: evaluations }));
+  writeFileSync(
+    join(process.env.PI_TEST_CONTROL, `${name}-state.json`),
+    JSON.stringify({ ...state, helper: evaluations }),
+  );
 }

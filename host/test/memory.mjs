@@ -14,8 +14,12 @@ try {
   await connected(live);
   for (let turn = 0; turn < turns; turn++) {
     await typeAndSubmit(live.tty, `fixture long L${turn}`);
-    await slot.waitForProviderEvent(event => event.type === 'completed' && event.marker === `L${turn}`, `L${turn}`, { ms: 30000 });
-    await eventually('idle', async () => (await live.request('status')).activity === 'idle' || undefined, { ms: 30000 });
+    await slot.waitForProviderEvent(event => event.type === 'completed' && event.marker === `L${turn}`, `L${turn}`, {
+      ms: 30000,
+    });
+    await eventually('idle', async () => (await live.request('status')).activity === 'idle' || undefined, {
+      ms: 30000,
+    });
   }
   const samples = [];
   const sample = async label => {
@@ -34,7 +38,8 @@ try {
   await live.request('nap');
   await sample('napped again');
   console.log(`transcript: ${turns} x fixture long (~${turns * 256} KiB)`);
-  for (const { label, rss, footprint } of samples) console.log(`${label.padEnd(18)} rss ${mib(rss)} MiB  phys_footprint ${mib(footprint)} MiB`);
+  for (const { label, rss, footprint } of samples)
+    console.log(`${label.padEnd(18)} rss ${mib(rss)} MiB  phys_footprint ${mib(footprint)} MiB`);
 } finally {
   await live.tty.dispose();
   sandbox.dispose();

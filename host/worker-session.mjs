@@ -17,10 +17,16 @@ const { cwd, columns, rows } = workerData;
 // only needs to look like the TTY a PTY would give Pi.
 const { stdin, stdout, stderr } = process;
 Object.assign(stdin, { isTTY: true, isRaw: false, fd: 0 });
-stdin.setRawMode = mode => { stdin.isRaw = mode; return stdin; };
+stdin.setRawMode = mode => {
+  stdin.isRaw = mode;
+  return stdin;
+};
 stdin.ref ??= () => stdin;
 stdin.unref ??= () => stdin;
-for (const [fd, stream] of [[1, stdout], [2, stderr]]) {
+for (const [fd, stream] of [
+  [1, stdout],
+  [2, stderr],
+]) {
   Object.assign(stream, { isTTY: true, fd, columns, rows });
   stream.getWindowSize = () => [stream.columns, stream.rows];
   stream.getColorDepth = env => tty.WriteStream.prototype.getColorDepth.call(stream, env);
@@ -60,7 +66,11 @@ const reportRelaunch = () => {
   const file = mode?.sessionManager.getSessionFile();
   if (!file) return;
   const { model, thinkingLevel } = mode.session;
-  parentPort.postMessage({ type: 'relaunch', session: file, args: relaunchArgs(parseArgs, process.argv.slice(2), file, model, thinkingLevel) });
+  parentPort.postMessage({
+    type: 'relaunch',
+    session: file,
+    args: relaunchArgs(parseArgs, process.argv.slice(2), file, model, thinkingLevel),
+  });
 };
 const rebind = InteractiveMode.prototype.rebindCurrentSession;
 InteractiveMode.prototype.rebindCurrentSession = async function (...args) {
@@ -71,7 +81,10 @@ InteractiveMode.prototype.rebindCurrentSession = async function (...args) {
 for (const name of ['appendModelChange', 'appendThinkingLevelChange']) {
   const append = SessionManager.prototype[name];
   // The session sets the new value around the append; report once that call has finished.
-  SessionManager.prototype[name] = function (...args) { setImmediate(reportRelaunch); return append.apply(this, args); };
+  SessionManager.prototype[name] = function (...args) {
+    setImmediate(reportRelaunch);
+    return append.apply(this, args);
+  };
 }
 
 parentPort.on('message', async message => {

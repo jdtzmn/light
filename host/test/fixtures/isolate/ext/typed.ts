@@ -1,7 +1,9 @@
 // TypeScript importing an npm package through Pi's alias table.
 import { Type } from '@sinclair/typebox';
 
-interface Box { n: number }
+interface Box {
+  n: number;
+}
 const box: Box = { n: 0 };
 
 export default function (pi: any): void {
