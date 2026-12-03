@@ -86,17 +86,22 @@ itself.
 
 Each phase gets its own tests and a commit. A phase starts only when the previous one is green.
 
-1. **In progress: two parallel streams** (started 2026-12-02 evening, restarted after a rate limit):
-   - *Stream A, extension isolation* (`host/isolate/`): `extension-importer.mjs` (load hook, preimage check),
-     **done** (522e23f, fb6cec9, 5/5 tests). Still to do: move the vm loader, transpile cache, session globals and
-     ledger out of `experiments/`, add `index.mjs` exposing
-     `installExtensionIsolation({ sessionOf, shared }) → { closeSession(sid) }`, and port the differential test
-     with fixtures.
+1. **Done: two parallel streams.**
+   - *Stream A, extension isolation* (`host/isolate/`): the load hook and preimage check, the vm loader, transpile
+     cache, session globals and ledger, `index.mjs` exposing
+     `installExtensionIsolation({ sessionOf, shared }) → { closeSession(sid) }`, and the differential test
+     (522e23f, fb6cec9, 044fc9f).
    - *Stream B, shared host* (`host/shared-host.mjs`, Rust `Model::Shared`): ALS routing, stdio/env/exit/signals,
-     the same control protocol as the worker host, `tests/broker.rs` parameterized for `shared`, end-to-end tests
-     (two sessions isolated, per-session resize/exit/nap/wake, extension cwd + `pwd` child, SIGTERM quits all).
-2. **Integrate.** The shared host calls `installExtensionIsolation` before importing Pi. Run the parity harness with
-   `LIGHT_HOST_MODEL=shared`: the same 11 behaviour scenarios and 10 screen comparisons that A and B passed.
+     the same control protocol as the worker host, `tests/broker.rs` parameterized for `shared`, and end-to-end tests
+     (70ec1d9, 52cc7ae, ff279cb).
+2. **Done: Integrate.** The shared host imports `installExtensionIsolation` statically before importing Pi, with no
+   unisolated fallback (a405620). A test shows each session gets its own extension module state (58cc45a). Results
+   are in `docs/benchmarks/parity-shared-2026-12-02.md`: on the final code (377bf4e), three consecutive rounds passed
+   11/11 behaviour scenarios and 10/10 screens. Two earlier rounds on the same code each lost one behaviour cell to the
+   5 s `session-start` wait while the shard was still cold. Two Light bugs were fixed: the client now retries a
+   busy host control (fa6320e), and the broker serves clients while a shard starts instead of blocking (377bf4e).
+   Still open: a cold shared shard loads Pi's unbundled `dist/` in 1–2.4 s (outliers up to 8.6 s under load), compared
+   with 0.2–0.3 s for the bundle. Options are a prestarted shard or isolation against the bundle.
 3. **Real extensions through the real host.** Run the differential loader test and the cross-talk checks
    (context-mode, pi-lens, claude-bridge, titles, dialogs) through `lightd` with the user's 36 packages in a sandbox
    HOME, sessions in the same and in different cwds, plus `/reload` in one session while another is mid-turn.
