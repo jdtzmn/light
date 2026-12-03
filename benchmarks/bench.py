@@ -308,7 +308,9 @@ class Cohort:
             if all(m in frame for m in markers):
                 return ms(CLOCK() - since)
             if self.dead(slot):
-                raise RuntimeError(f"{slot['name']} exited before {markers}: {frame.strip()[-1500:]!r}")
+                status = self.tmux("display-message", "-p", "-t", slot["pane"], "#{pane_dead_status}").stdout.strip()
+                history = self.tmux("capture-pane", "-p", "-J", "-S", "-200", "-t", slot["pane"]).stdout.strip()
+                raise RuntimeError(f"{slot['name']} exited ({status}) before {markers}: {history[-1500:]!r}")
             time.sleep(POLL_S)
         raise RuntimeError(f"no {markers} in {slot['name']} after {timeout}s: {frame.strip()[-1500:]!r}")
 
