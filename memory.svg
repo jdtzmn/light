@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 430" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <style>
+    .bg{fill:#ffffff}.fg{fill:#1f2328}.muted{fill:#656d76}.grid{stroke:#d0d7de}
+    .stock{stroke:#8c959f}.ded{stroke:#57606a}.shared{stroke:#bf3989}
+    .stockf{fill:#8c959f}.dedf{fill:#57606a}.sharedf{fill:#bf3989}
+    @media (prefers-color-scheme: dark){
+      .bg{fill:#0d1117}.fg{fill:#e6edf3}.muted{fill:#8d96a0}.grid{stroke:#30363d}
+      .stock{stroke:#6e7681}.ded{stroke:#9198a1}.shared{stroke:#ff7bb8}
+      .stockf{fill:#6e7681}.dedf{fill:#9198a1}.sharedf{fill:#ff7bb8}
+    }
+  </style>
+  <rect class="bg" width="820" height="430" rx="8"/>
+  <text class="fg" x="80" y="32" font-size="20" font-weight="600">Memory with N Pi sessions open</text>
+  <text class="muted" x="80" y="52" font-size="13">Same 10 public extensions in every session · whole process tree · macOS phys_footprint</text>
+  <g class="grid" stroke-width="1">
+    <line x1="80" x2="640" y1="360.0" y2="360.0"/>
+    <line x1="80" x2="640" y1="285.0" y2="285.0"/>
+    <line x1="80" x2="640" y1="210.0" y2="210.0"/>
+    <line x1="80" x2="640" y1="135.0" y2="135.0"/>
+    <line x1="80" x2="640" y1="60.0" y2="60.0" stroke-dasharray="2 4"/>
+  </g>
+  <g class="muted" font-size="12" text-anchor="end">
+    <text x="70" y="364.0">0</text>
+    <text x="70" y="289.0">0.25 GB</text>
+    <text x="70" y="214.0">0.5 GB</text>
+    <text x="70" y="139.0">0.75 GB</text>
+    <text x="70" y="64.0">1 GB</text>
+  </g>
+  <g class="muted" font-size="12" text-anchor="middle">
+    <text x="360.0" y="380">1</text>
+    <text x="640.0" y="380">2</text>
+    <text x="360" y="402">sessions open</text>
+    <text x="804" y="418" text-anchor="end">2026-12-03 · Pi 1.7.0 · VirtualMac2,1</text>
+  </g>
+  <g fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+    <polyline class="stock" points="360.0,213.0 640.0,117.6"/>
+    <polyline class="ded" points="360.0,217.7 640.0,134.8" stroke-dasharray="7 5"/>
+    <polyline class="shared" points="360.0,209.4 640.0,206.9" stroke-width="4"/>
+  </g>
+  <g>
+    <circle class="stockf" cx="360.0" cy="213.0" r="4"/>
+    <circle class="stockf" cx="640.0" cy="117.6" r="4"/>
+    <circle class="dedf" cx="360.0" cy="217.7" r="4"/>
+    <circle class="dedf" cx="640.0" cy="134.8" r="4"/>
+    <circle class="sharedf" cx="360.0" cy="209.4" r="5"/>
+    <circle class="sharedf" cx="640.0" cy="206.9" r="5"/>
+  </g>
+  <g font-size="13">
+    <text class="muted" x="652.0" y="121.6">Stock Pi <tspan font-weight="600">0.8 GB</tspan></text>
+    <text class="muted" x="652.0" y="143.6">Light, dedicated <tspan font-weight="600">0.8 GB</tspan></text>
+    <text class="fg" x="652.0" y="210.9" font-weight="600">Light, shared <tspan class="sharedf">0.5 GB</tspan></text>
+  </g>
+  <g>
+    <line class="shared" x1="600.0" x2="600.0" y1="123.6" y2="200.9" stroke-width="1.5" stroke-dasharray="3 3"/>
+    <text class="sharedf" x="590.0" y="162.3" font-size="22" font-weight="700" text-anchor="end">1.6× less</text>
+    <text class="muted" x="590.0" y="181.3" font-size="12" text-anchor="end">at 2 sessions</text>
+  </g>
+</svg>

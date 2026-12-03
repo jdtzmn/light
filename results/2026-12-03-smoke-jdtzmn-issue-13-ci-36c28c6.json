@@ -1,0 +1,2384 @@
+{
+ "schema": 1,
+ "meta": {
+  "utc": "2026-12-03T14:41:04+00:00",
+  "host": {
+   "machine": "arm64",
+   "release": "24.6.0",
+   "logical_cpus": 5,
+   "hw.memsize": "15032385536",
+   "hw.model": "VirtualMac2,1",
+   "machdep.cpu.brand_string": "Apple M2 Pro (Virtual)",
+   "macos": "15.8.2"
+  },
+  "pi": "1.7.0",
+  "node": "v24.16.0",
+  "git_head": "36c28c6",
+  "sha256": {
+   "pi_cli": "8189b66abc4f9f431dbb70941dcba690d76d040de1fbfff212886be35a53639d",
+   "host_lock": "3bd5bfdb272cd74c2747b0f4340e10c83d5c9aa9b34af6289ecf3ef7bf40f7eb",
+   "runner": "920ac508e69ce9e54e657b214b0f986e555e3b13480805514fff50090f24bed9",
+   "provider": "d9e7b846888e314609489b75c483039e2562dc303a9a8b287648771f25d0aee4",
+   "light": "dcce6068bc52babba0e6ee6a06a195f8494d7380eea53369494f4e6579aa0049",
+   "lightd": "91a9977b73578752116348a2623b8a5c51e8d232b9c0ff9c51d0c0465694a44c"
+  },
+  "argv": [
+   "benchmarks/bench.py",
+   "run",
+   "benchmarks/matrix/smoke.json",
+   "--out",
+   "out/results/2026-12-03-smoke-jdtzmn-issue-13-ci-36c28c6.json"
+  ],
+  "python": "3.15.2",
+  "tmux": "tmux 3.8",
+  "terminal": {
+   "cols": 100,
+   "rows": 30,
+   "poll_s": 0.002
+  },
+  "loadavg_start": [
+   16.12,
+   8.64,
+   3.7
+  ],
+  "loadavg_end": [
+   8.41,
+   9.13,
+   4.78
+  ]
+ },
+ "matrix": {
+  "phases": [
+   "startup",
+   "memory",
+   "churn",
+   "latency"
+  ],
+  "startupRuns": 1,
+  "churnRounds": 1,
+  "wakes": 1,
+  "settleSeconds": 1,
+  "name": "smoke",
+  "description": "Plumbing check: every host and phase at 1-2 sessions. Minutes, not a measurement.",
+  "extensionSet": "../extensions/public.json",
+  "hosts": [
+   "stock",
+   "dedicated",
+   "shared"
+  ],
+  "extensions": [
+   0,
+   10
+  ],
+  "sessions": [
+   1,
+   2
+  ],
+  "extensionSetPath": "/Users/runner/work/light/light/benchmarks/extensions/public.json",
+  "packages": [
+   {
+    "path": "/Users/runner/work/light/light/benchmarks/extensions/node_modules/billion-context",
+    "name": "billion-context",
+    "version": "0.1.218"
+   },
+   {
+    "path": "/Users/runner/work/light/light/benchmarks/extensions/node_modules/pi-mcp-adapter",
+    "name": "pi-mcp-adapter",
+    "version": "7.0.1"
+   },
+   {
+    "path": "/Users/runner/work/light/light/benchmarks/extensions/node_modules/pi-web-access",
+    "name": "pi-web-access",
+    "version": "0.48.0"
+   },
+   {
+    "path": "/Users/runner/work/light/light/benchmarks/extensions/node_modules/pi-subagents",
+    "name": "pi-subagents",
+    "version": "0.90.0"
+   },
+   {
+    "path": "/Users/runner/work/light/light/benchmarks/extensions/node_modules/pi-sleep-agent",
+    "name": "pi-sleep-agent",
+    "version": "0.8.23"
+   },
+   {
+    "path": "/Users/runner/work/light/light/benchmarks/extensions/node_modules/openwiki",
+    "name": "openwiki",
+    "version": "0.9.0"
+   },
+   {
+    "path": "/Users/runner/work/light/light/benchmarks/extensions/node_modules/context-mode",
+    "name": "context-mode",
+    "version": "2.2.5"
+   },
+   {
+    "path": "/Users/runner/work/light/light/benchmarks/extensions/node_modules/pi-deltabox",
+    "name": "pi-deltabox",
+    "version": "0.1.7"
+   },
+   {
+    "path": "/Users/runner/work/light/light/benchmarks/extensions/node_modules/@dietrichgebert/ponytail",
+    "name": "@dietrichgebert/ponytail",
+    "version": "5.3.3"
+   },
+   {
+    "path": "/Users/runner/work/light/light/benchmarks/extensions/node_modules/cc-safety-net",
+    "name": "cc-safety-net",
+    "version": "2.9.1"
+   },
+   {
+    "path": "/Users/runner/work/light/light/benchmarks/extensions/node_modules/@juicesharp/rpiv-ask-user-question",
+    "name": "@juicesharp/rpiv-ask-user-question",
+    "version": "2.16.0"
+   },
+   {
+    "path": "/Users/runner/work/light/light/benchmarks/extensions/node_modules/@tintinweb/pi-subagents",
+    "name": "@tintinweb/pi-subagents",
+    "version": "0.26.3"
+   },
+   {
+    "path": "/Users/runner/work/light/light/benchmarks/extensions/node_modules/pi-rtk-optimizer",
+    "name": "pi-rtk-optimizer",
+    "version": "0.9.0"
+   },
+   {
+    "path": "/Users/runner/work/light/light/benchmarks/extensions/node_modules/pi-lens",
+    "name": "pi-lens",
+    "version": "4.5.3"
+   },
+   {
+    "path": "/Users/runner/work/light/light/benchmarks/extensions/node_modules/pi-advisor-flow",
+    "name": "pi-advisor-flow",
+    "version": "0.18.0"
+   },
+   {
+    "path": "/Users/runner/work/light/light/benchmarks/extensions/node_modules/@opengsd/gsd-core",
+    "name": "@opengsd/gsd-core",
+    "version": "1.24.0"
+   },
+   {
+    "path": "/Users/runner/work/light/light/benchmarks/extensions/node_modules/pi-simplify",
+    "name": "pi-simplify",
+    "version": "0.2.3"
+   },
+   {
+    "path": "/Users/runner/work/light/light/benchmarks/extensions/node_modules/@getpipher/vision",
+    "name": "@getpipher/vision",
+    "version": "0.5.3"
+   },
+   {
+    "path": "/Users/runner/work/light/light/benchmarks/extensions/node_modules/@plannotator/pi-extension",
+    "name": "@plannotator/pi-extension",
+    "version": "0.29.17"
+   },
+   {
+    "path": "/Users/runner/work/light/light/benchmarks/extensions/node_modules/@juicesharp/rpiv-todo",
+    "name": "@juicesharp/rpiv-todo",
+    "version": "2.16.0"
+   }
+  ]
+ },
+ "cells": [
+  {
+   "host": "stock",
+   "extensions": 0,
+   "errors": [],
+   "loadavg_before": [
+    16.12,
+    8.64,
+    3.7
+   ],
+   "startup": {
+    "cold_ms": 691.63,
+    "warm_ms": [
+     546.987
+    ]
+   },
+   "memory": [
+    {
+     "footprint_bytes": 163107840,
+     "rss_kib": 197504,
+     "by_role": {
+      "daemon": 918208,
+      "pi": 162189632
+     },
+     "processes": [
+      {
+       "pid": 3225,
+       "ppid": 3224,
+       "rss_kib": 1104,
+       "name": "sleep",
+       "outside": true,
+       "footprint_bytes": 918208,
+       "role": "daemon"
+      },
+      {
+       "pid": 3230,
+       "ppid": 3224,
+       "rss_kib": 196400,
+       "name": "pi",
+       "outside": false,
+       "footprint_bytes": 162189632,
+       "role": "pi"
+      }
+     ],
+     "vanished": [],
+     "phase": "awake",
+     "sessions": 1,
+     "samples_bytes": [
+      163107840,
+      163107840,
+      163107840
+     ],
+     "loadavg": [
+      17.47,
+      9.04,
+      3.88
+     ]
+    },
+    {
+     "footprint_bytes": 324332288,
+     "rss_kib": 394688,
+     "by_role": {
+      "daemon": 918208,
+      "pi": 323414080
+     },
+     "processes": [
+      {
+       "pid": 3225,
+       "ppid": 3224,
+       "rss_kib": 1104,
+       "name": "sleep",
+       "outside": true,
+       "footprint_bytes": 918208,
+       "role": "daemon"
+      },
+      {
+       "pid": 3230,
+       "ppid": 3224,
+       "rss_kib": 197792,
+       "name": "pi",
+       "outside": false,
+       "footprint_bytes": 162486720,
+       "role": "pi"
+      },
+      {
+       "pid": 3492,
+       "ppid": 3224,
+       "rss_kib": 195792,
+       "name": "pi",
+       "outside": false,
+       "footprint_bytes": 160927360,
+       "role": "pi"
+      }
+     ],
+     "vanished": [],
+     "phase": "awake",
+     "sessions": 2,
+     "samples_bytes": [
+      324332288,
+      324332288,
+      324332288
+     ],
+     "loadavg": [
+      16.15,
+      8.91,
+      3.86
+     ]
+    }
+   ],
+   "fill": [
+    {
+     "session": 1,
+     "start_ms": 542.196,
+     "turn_ms": 266.854
+    },
+    {
+     "session": 2,
+     "start_ms": 578.093,
+     "turn_ms": 258.813
+    }
+   ],
+   "latency": {
+    "start": [
+     14.063,
+     13.914,
+     12.061,
+     13.535,
+     13.054,
+     10.941,
+     10.711,
+     11.372,
+     12.67,
+     10.759,
+     10.735,
+     12.705,
+     12.886,
+     13.575,
+     9.841,
+     10.793,
+     9.981,
+     10.397,
+     12.987,
+     10.342,
+     10.046,
+     9.964,
+     9.548,
+     9.233,
+     9.239,
+     10.201,
+     9.6,
+     9.821,
+     9.48,
+     12.894,
+     10.71,
+     10.171,
+     11.453,
+     9.699,
+     10.501,
+     15.451,
+     23.64,
+     15.344,
+     14.502,
+     16.783,
+     12.109,
+     10.68,
+     17.685,
+     13.67
+    ],
+    "wake": [],
+    "wake_ms": []
+   },
+   "churn": {
+    "rounds": 1,
+    "totals_bytes": [
+     324332288,
+     324443584
+    ],
+    "retained_per_closed_bytes": 111296.0,
+    "retained_stderr_bytes": null,
+    "after": {
+     "footprint_bytes": 324443584,
+     "rss_kib": 392704,
+     "by_role": {
+      "daemon": 918208,
+      "pi": 323525376
+     },
+     "processes": [
+      {
+       "pid": 3225,
+       "ppid": 3224,
+       "rss_kib": 1104,
+       "name": "sleep",
+       "outside": true,
+       "footprint_bytes": 918208,
+       "role": "daemon"
+      },
+      {
+       "pid": 3492,
+       "ppid": 3224,
+       "rss_kib": 195760,
+       "name": "pi",
+       "outside": false,
+       "footprint_bytes": 160910976,
+       "role": "pi"
+      },
+      {
+       "pid": 3842,
+       "ppid": 3224,
+       "rss_kib": 195840,
+       "name": "pi",
+       "outside": false,
+       "footprint_bytes": 162614400,
+       "role": "pi"
+      }
+     ],
+     "vanished": [],
+     "phase": "churned",
+     "sessions": 2,
+     "samples_bytes": [
+      324443584,
+      324443584,
+      324443584
+     ],
+     "loadavg": [
+      16.14,
+      9.03,
+      3.93
+     ]
+    },
+    "closed_half": {
+     "footprint_bytes": 163516224,
+     "rss_kib": 196928,
+     "by_role": {
+      "daemon": 918208,
+      "pi": 162598016
+     },
+     "processes": [
+      {
+       "pid": 3225,
+       "ppid": 3224,
+       "rss_kib": 1104,
+       "name": "sleep",
+       "outside": true,
+       "footprint_bytes": 918208,
+       "role": "daemon"
+      },
+      {
+       "pid": 3842,
+       "ppid": 3224,
+       "rss_kib": 195824,
+       "name": "pi",
+       "outside": false,
+       "footprint_bytes": 162598016,
+       "role": "pi"
+      }
+     ],
+     "vanished": [],
+     "phase": "closed-half",
+     "sessions": 1,
+     "samples_bytes": [
+      163516224,
+      163516224,
+      163516224
+     ],
+     "loadavg": [
+      16.77,
+      9.28,
+      4.05
+     ]
+    }
+   },
+   "loadavg_after": [
+    16.77,
+    9.28,
+    4.05
+   ],
+   "seconds": 19.0
+  },
+  {
+   "host": "dedicated",
+   "extensions": 0,
+   "errors": [],
+   "loadavg_before": [
+    16.77,
+    9.28,
+    4.05
+   ],
+   "startup": {
+    "cold_ms": 345.705,
+    "warm_ms": [
+     377.977
+    ]
+   },
+   "memory": [
+    {
+     "footprint_bytes": 109068992,
+     "rss_kib": 164304,
+     "by_role": {
+      "daemon": 918208,
+      "broker": 1704704,
+      "client": 1508096,
+      "host": 104937984
+     },
+     "processes": [
+      {
+       "pid": 4254,
+       "ppid": 4253,
+       "rss_kib": 1104,
+       "name": "sleep",
+       "outside": true,
+       "footprint_bytes": 918208,
+       "role": "daemon"
+      },
+      {
+       "pid": 4258,
+       "ppid": 2990,
+       "rss_kib": 2416,
+       "name": "lightd",
+       "outside": false,
+       "footprint_bytes": 1704704,
+       "role": "broker"
+      },
+      {
+       "pid": 4262,
+       "ppid": 4253,
+       "rss_kib": 1904,
+       "name": "light",
+       "outside": false,
+       "footprint_bytes": 1508096,
+       "role": "client"
+      },
+      {
+       "pid": 4269,
+       "ppid": 4258,
+       "rss_kib": 158880,
+       "name": "pi",
+       "outside": false,
+       "footprint_bytes": 104937984,
+       "role": "host"
+      }
+     ],
+     "vanished": [],
+     "phase": "awake",
+     "sessions": 1,
+     "samples_bytes": [
+      109068992,
+      109068992,
+      109068992
+     ],
+     "loadavg": [
+      17.75,
+      9.6,
+      4.19
+     ]
+    },
+    {
+     "footprint_bytes": 228330368,
+     "rss_kib": 341072,
+     "by_role": {
+      "daemon": 918208,
+      "broker": 2081536,
+      "client": 3556864,
+      "host": 221773760
+     },
+     "processes": [
+      {
+       "pid": 4254,
+       "ppid": 4253,
+       "rss_kib": 1104,
+       "name": "sleep",
+       "outside": true,
+       "footprint_bytes": 918208,
+       "role": "daemon"
+      },
+      {
+       "pid": 4258,
+       "ppid": 2990,
+       "rss_kib": 2784,
+       "name": "lightd",
+       "outside": false,
+       "footprint_bytes": 2081536,
+       "role": "broker"
+      },
+      {
+       "pid": 4262,
+       "ppid": 4253,
+       "rss_kib": 2208,
+       "name": "light",
+       "outside": false,
+       "footprint_bytes": 1819392,
+       "role": "client"
+      },
+      {
+       "pid": 4269,
+       "ppid": 4258,
+       "rss_kib": 165696,
+       "name": "pi",
+       "outside": false,
+       "footprint_bytes": 110149696,
+       "role": "host"
+      },
+      {
+       "pid": 4425,
+       "ppid": 4253,
+       "rss_kib": 2128,
+       "name": "light",
+       "outside": false,
+       "footprint_bytes": 1737472,
+       "role": "client"
+      },
+      {
+       "pid": 4444,
+       "ppid": 4258,
+       "rss_kib": 167152,
+       "name": "pi",
+       "outside": false,
+       "footprint_bytes": 111624064,
+       "role": "host"
+      }
+     ],
+     "vanished": [],
+     "phase": "awake",
+     "sessions": 2,
+     "samples_bytes": [
+      228330368,
+      228330368,
+      228330368
+     ],
+     "loadavg": [
+      16.73,
+      9.53,
+      4.2
+     ]
+    }
+   ],
+   "fill": [
+    {
+     "session": 1,
+     "start_ms": 344.61,
+     "turn_ms": 282.08
+    },
+    {
+     "session": 2,
+     "start_ms": 378.967,
+     "turn_ms": 245.712
+    }
+   ],
+   "latency": {
+    "start": [
+     9.699,
+     10.073,
+     10.318,
+     11.095,
+     11.56,
+     9.276,
+     10.224,
+     9.672,
+     10.095,
+     10.057,
+     11.164,
+     10.74,
+     11.947,
+     10.057,
+     9.501,
+     9.715,
+     10.584,
+     17.532,
+     11.445,
+     9.503,
+     9.433,
+     8.772,
+     10.848,
+     10.423,
+     14.054,
+     11.554,
+     9.425,
+     10.802,
+     9.865,
+     10.091,
+     9.467,
+     9.887
+    ],
+    "wake": [
+     10.055,
+     12.404
+    ],
+    "wake_ms": [
+     18.09
+    ]
+   },
+   "churn": {
+    "rounds": 1,
+    "totals_bytes": [
+     228330368,
+     209945920
+    ],
+    "retained_per_closed_bytes": -18384448.0,
+    "retained_stderr_bytes": null,
+    "after": {
+     "footprint_bytes": 209945920,
+     "rss_kib": 323520,
+     "by_role": {
+      "daemon": 918208,
+      "broker": 2130688,
+      "client": 3573248,
+      "host": 203323776
+     },
+     "processes": [
+      {
+       "pid": 4254,
+       "ppid": 4253,
+       "rss_kib": 1104,
+       "name": "sleep",
+       "outside": true,
+       "footprint_bytes": 918208,
+       "role": "daemon"
+      },
+      {
+       "pid": 4258,
+       "ppid": 2990,
+       "rss_kib": 2832,
+       "name": "lightd",
+       "outside": false,
+       "footprint_bytes": 2130688,
+       "role": "broker"
+      },
+      {
+       "pid": 4425,
+       "ppid": 4253,
+       "rss_kib": 2224,
+       "name": "light",
+       "outside": false,
+       "footprint_bytes": 1835776,
+       "role": "client"
+      },
+      {
+       "pid": 4444,
+       "ppid": 4258,
+       "rss_kib": 145328,
+       "name": "pi",
+       "outside": false,
+       "footprint_bytes": 87667520,
+       "role": "host"
+      },
+      {
+       "pid": 4729,
+       "ppid": 4253,
+       "rss_kib": 2128,
+       "name": "light",
+       "outside": false,
+       "footprint_bytes": 1737472,
+       "role": "client"
+      },
+      {
+       "pid": 4742,
+       "ppid": 4258,
+       "rss_kib": 169904,
+       "name": "pi",
+       "outside": false,
+       "footprint_bytes": 115656256,
+       "role": "host"
+      }
+     ],
+     "vanished": [],
+     "phase": "churned",
+     "sessions": 2,
+     "samples_bytes": [
+      209945920,
+      209945920,
+      209945920
+     ],
+     "loadavg": [
+      15.71,
+      9.44,
+      4.2
+     ]
+    },
+    "closed_half": {
+     "footprint_bytes": 120442624,
+     "rss_kib": 175968,
+     "by_role": {
+      "daemon": 918208,
+      "broker": 2147072,
+      "client": 1737472,
+      "host": 115639872
+     },
+     "processes": [
+      {
+       "pid": 4254,
+       "ppid": 4253,
+       "rss_kib": 1104,
+       "name": "sleep",
+       "outside": true,
+       "footprint_bytes": 918208,
+       "role": "daemon"
+      },
+      {
+       "pid": 4258,
+       "ppid": 2990,
+       "rss_kib": 2848,
+       "name": "lightd",
+       "outside": false,
+       "footprint_bytes": 2147072,
+       "role": "broker"
+      },
+      {
+       "pid": 4729,
+       "ppid": 4253,
+       "rss_kib": 2128,
+       "name": "light",
+       "outside": false,
+       "footprint_bytes": 1737472,
+       "role": "client"
+      },
+      {
+       "pid": 4742,
+       "ppid": 4258,
+       "rss_kib": 169888,
+       "name": "pi",
+       "outside": false,
+       "footprint_bytes": 115639872,
+       "role": "host"
+      }
+     ],
+     "vanished": [],
+     "phase": "closed-half",
+     "sessions": 1,
+     "samples_bytes": [
+      120459008,
+      120442624,
+      120442624
+     ],
+     "loadavg": [
+      15.71,
+      9.44,
+      4.2
+     ]
+    }
+   },
+   "loadavg_after": [
+    14.61,
+    9.31,
+    4.18
+   ],
+   "seconds": 18.7
+  },
+  {
+   "host": "shared",
+   "extensions": 0,
+   "errors": [],
+   "loadavg_before": [
+    14.61,
+    9.31,
+    4.18
+   ],
+   "startup": {
+    "cold_ms": 885.173,
+    "warm_ms": [
+     551.855
+    ]
+   },
+   "memory": [
+    {
+     "footprint_bytes": 175778048,
+     "rss_kib": 215312,
+     "by_role": {
+      "daemon": 918208,
+      "broker": 1917696,
+      "host": 171302912,
+      "client": 1639232
+     },
+     "processes": [
+      {
+       "pid": 5274,
+       "ppid": 5273,
+       "rss_kib": 1104,
+       "name": "sleep",
+       "outside": true,
+       "footprint_bytes": 918208,
+       "role": "daemon"
+      },
+      {
+       "pid": 5280,
+       "ppid": 2990,
+       "rss_kib": 2624,
+       "name": "lightd",
+       "outside": false,
+       "footprint_bytes": 1917696,
+       "role": "broker"
+      },
+      {
+       "pid": 5281,
+       "ppid": 5280,
+       "rss_kib": 209568,
+       "name": "pi",
+       "outside": false,
+       "footprint_bytes": 171302912,
+       "role": "host"
+      },
+      {
+       "pid": 5284,
+       "ppid": 5273,
+       "rss_kib": 2016,
+       "name": "light",
+       "outside": false,
+       "footprint_bytes": 1639232,
+       "role": "client"
+      }
+     ],
+     "vanished": [],
+     "phase": "awake",
+     "sessions": 1,
+     "samples_bytes": [
+      175778048,
+      175778048,
+      175778048
+     ],
+     "loadavg": [
+      13.68,
+      9.21,
+      4.17
+     ]
+    },
+    {
+     "footprint_bytes": 209982272,
+     "rss_kib": 242560,
+     "by_role": {
+      "daemon": 918208,
+      "broker": 2212608,
+      "host": 203425600,
+      "client": 3425856
+     },
+     "processes": [
+      {
+       "pid": 5274,
+       "ppid": 5273,
+       "rss_kib": 1104,
+       "name": "sleep",
+       "outside": true,
+       "footprint_bytes": 918208,
+       "role": "daemon"
+      },
+      {
+       "pid": 5280,
+       "ppid": 2990,
+       "rss_kib": 2912,
+       "name": "lightd",
+       "outside": false,
+       "footprint_bytes": 2212608,
+       "role": "broker"
+      },
+      {
+       "pid": 5281,
+       "ppid": 5280,
+       "rss_kib": 234352,
+       "name": "pi",
+       "outside": false,
+       "footprint_bytes": 203425600,
+       "role": "host"
+      },
+      {
+       "pid": 5284,
+       "ppid": 5273,
+       "rss_kib": 2208,
+       "name": "light",
+       "outside": false,
+       "footprint_bytes": 1835840,
+       "role": "client"
+      },
+      {
+       "pid": 5475,
+       "ppid": 5273,
+       "rss_kib": 1984,
+       "name": "light",
+       "outside": false,
+       "footprint_bytes": 1590016,
+       "role": "client"
+      }
+     ],
+     "vanished": [],
+     "phase": "awake",
+     "sessions": 2,
+     "samples_bytes": [
+      209982272,
+      209982272,
+      209982272
+     ],
+     "loadavg": [
+      14.27,
+      9.4,
+      4.27
+     ]
+    }
+   ],
+   "fill": [
+    {
+     "session": 1,
+     "start_ms": 542.39,
+     "turn_ms": 251.114
+    },
+    {
+     "session": 2,
+     "start_ms": 156.242,
+     "turn_ms": 244.916
+    }
+   ],
+   "latency": {
+    "start": [
+     13.995,
+     16.546,
+     16.797,
+     64.894,
+     68.808
+    ],
+    "wake": [
+     54.42,
+     227.852
+    ],
+    "wake_ms": [
+     35.664
+    ]
+   },
+   "churn": {
+    "rounds": 1,
+    "totals_bytes": [
+     209982272,
+     149882624
+    ],
+    "retained_per_closed_bytes": -60099648.0,
+    "retained_stderr_bytes": null,
+    "after": {
+     "footprint_bytes": 149882624,
+     "rss_kib": 189856,
+     "by_role": {
+      "daemon": 918208,
+      "broker": 2376448,
+      "host": 143145856,
+      "client": 3442112
+     },
+     "processes": [
+      {
+       "pid": 5274,
+       "ppid": 5273,
+       "rss_kib": 1104,
+       "name": "sleep",
+       "outside": true,
+       "footprint_bytes": 918208,
+       "role": "daemon"
+      },
+      {
+       "pid": 5280,
+       "ppid": 2990,
+       "rss_kib": 3072,
+       "name": "lightd",
+       "outside": false,
+       "footprint_bytes": 2376448,
+       "role": "broker"
+      },
+      {
+       "pid": 5281,
+       "ppid": 5280,
+       "rss_kib": 181440,
+       "name": "pi",
+       "outside": false,
+       "footprint_bytes": 143145856,
+       "role": "host"
+      },
+      {
+       "pid": 5475,
+       "ppid": 5273,
+       "rss_kib": 2208,
+       "name": "light",
+       "outside": false,
+       "footprint_bytes": 1819392,
+       "role": "client"
+      },
+      {
+       "pid": 5723,
+       "ppid": 5273,
+       "rss_kib": 2032,
+       "name": "light",
+       "outside": false,
+       "footprint_bytes": 1622720,
+       "role": "client"
+      }
+     ],
+     "vanished": [],
+     "phase": "churned",
+     "sessions": 2,
+     "samples_bytes": [
+      149882624,
+      149882624,
+      149882624
+     ],
+     "loadavg": [
+      13.44,
+      9.31,
+      4.27
+     ]
+    },
+    "closed_half": {
+     "footprint_bytes": 146441216,
+     "rss_kib": 187904,
+     "by_role": {
+      "daemon": 918208,
+      "broker": 2343680,
+      "host": 141556608,
+      "client": 1622720
+     },
+     "processes": [
+      {
+       "pid": 5274,
+       "ppid": 5273,
+       "rss_kib": 1104,
+       "name": "sleep",
+       "outside": true,
+       "footprint_bytes": 918208,
+       "role": "daemon"
+      },
+      {
+       "pid": 5280,
+       "ppid": 2990,
+       "rss_kib": 3040,
+       "name": "lightd",
+       "outside": false,
+       "footprint_bytes": 2343680,
+       "role": "broker"
+      },
+      {
+       "pid": 5281,
+       "ppid": 5280,
+       "rss_kib": 181728,
+       "name": "pi",
+       "outside": false,
+       "footprint_bytes": 141556608,
+       "role": "host"
+      },
+      {
+       "pid": 5723,
+       "ppid": 5273,
+       "rss_kib": 2032,
+       "name": "light",
+       "outside": false,
+       "footprint_bytes": 1622720,
+       "role": "client"
+      }
+     ],
+     "vanished": [],
+     "phase": "closed-half",
+     "sessions": 1,
+     "samples_bytes": [
+      146441216,
+      146441216,
+      146441216
+     ],
+     "loadavg": [
+      13.44,
+      9.31,
+      4.27
+     ]
+    }
+   },
+   "loadavg_after": [
+    13.81,
+    9.46,
+    4.35
+   ],
+   "seconds": 20.1
+  },
+  {
+   "host": "stock",
+   "extensions": 10,
+   "errors": [],
+   "loadavg_before": [
+    13.81,
+    9.46,
+    4.35
+   ],
+   "startup": {
+    "cold_ms": 4704.199,
+    "warm_ms": [
+     1320.322
+    ]
+   },
+   "memory": [
+    {
+     "footprint_bytes": 526041152,
+     "rss_kib": 614784,
+     "by_role": {
+      "daemon": 918208,
+      "pi": 522566208,
+      "child": 2556736
+     },
+     "processes": [
+      {
+       "pid": 6635,
+       "ppid": 6634,
+       "rss_kib": 1104,
+       "name": "sleep",
+       "outside": true,
+       "footprint_bytes": 918208,
+       "role": "daemon"
+      },
+      {
+       "pid": 6640,
+       "ppid": 6634,
+       "rss_kib": 609456,
+       "name": "pi",
+       "outside": false,
+       "footprint_bytes": 522566208,
+       "role": "pi"
+      },
+      {
+       "pid": 6867,
+       "ppid": 6640,
+       "rss_kib": 4224,
+       "name": "deltabox",
+       "outside": false,
+       "footprint_bytes": 2556736,
+       "role": "child"
+      }
+     ],
+     "vanished": [],
+     "phase": "awake",
+     "sessions": 1,
+     "samples_bytes": [
+      526041152,
+      526024768,
+      526041152
+     ],
+     "loadavg": [
+      13.73,
+      9.58,
+      4.45
+     ]
+    },
+    {
+     "footprint_bytes": 867437248,
+     "rss_kib": 1023216,
+     "by_role": {
+      "daemon": 918208,
+      "pi": 861487488,
+      "child": 5031552
+     },
+     "processes": [
+      {
+       "pid": 6635,
+       "ppid": 6634,
+       "rss_kib": 1104,
+       "name": "sleep",
+       "outside": true,
+       "footprint_bytes": 918208,
+       "role": "daemon"
+      },
+      {
+       "pid": 6640,
+       "ppid": 6634,
+       "rss_kib": 612944,
+       "name": "pi",
+       "outside": false,
+       "footprint_bytes": 526105152,
+       "role": "pi"
+      },
+      {
+       "pid": 6867,
+       "ppid": 6640,
+       "rss_kib": 4224,
+       "name": "deltabox",
+       "outside": false,
+       "footprint_bytes": 2556736,
+       "role": "child"
+      },
+      {
+       "pid": 7045,
+       "ppid": 6634,
+       "rss_kib": 400800,
+       "name": "pi",
+       "outside": false,
+       "footprint_bytes": 335382336,
+       "role": "pi"
+      },
+      {
+       "pid": 7433,
+       "ppid": 7045,
+       "rss_kib": 4144,
+       "name": "deltabox",
+       "outside": false,
+       "footprint_bytes": 2474816,
+       "role": "child"
+      }
+     ],
+     "vanished": [],
+     "phase": "awake",
+     "sessions": 2,
+     "samples_bytes": [
+      867437248,
+      867453632,
+      578981312
+     ],
+     "loadavg": [
+      13.2,
+      9.53,
+      4.47
+     ]
+    }
+   ],
+   "fill": [
+    {
+     "session": 1,
+     "start_ms": 1232.292,
+     "turn_ms": 2133.494
+    },
+    {
+     "session": 2,
+     "start_ms": 1295.681,
+     "turn_ms": 401.34
+    }
+   ],
+   "latency": {
+    "start": [
+     13.531,
+     13.287,
+     10.956,
+     11.377,
+     11.377,
+     12.607,
+     10.343,
+     10.512,
+     10.762,
+     10.791,
+     10.194,
+     12.031,
+     10.396,
+     10.712,
+     10.0,
+     11.27,
+     9.792,
+     12.298,
+     10.649,
+     13.371,
+     12.395,
+     11.806,
+     10.283,
+     10.472,
+     10.537,
+     10.309,
+     10.962,
+     10.695,
+     10.29,
+     9.828,
+     11.217,
+     11.14,
+     14.025,
+     14.21,
+     10.826,
+     10.717,
+     15.274,
+     14.488,
+     13.007,
+     15.238,
+     11.521,
+     11.224,
+     12.636,
+     10.978,
+     12.143,
+     12.167,
+     13.209,
+     12.769,
+     10.154,
+     12.846,
+     15.163,
+     10.975,
+     9.438,
+     14.834,
+     12.264,
+     12.487,
+     11.115,
+     10.883,
+     11.64,
+     10.082,
+     11.177,
+     12.598,
+     11.147,
+     13.809,
+     21.091,
+     10.978,
+     11.952,
+     11.095,
+     10.973,
+     10.233,
+     9.791,
+     10.746,
+     11.026,
+     10.84,
+     10.399,
+     9.994,
+     10.745,
+     10.684,
+     11.674,
+     10.367,
+     10.123,
+     9.165,
+     9.609,
+     9.483,
+     10.144,
+     11.584,
+     10.222,
+     9.731,
+     9.341,
+     11.589,
+     10.422,
+     12.413,
+     12.244,
+     10.067,
+     10.187,
+     10.561,
+     10.05,
+     11.011,
+     11.322,
+     13.293
+    ],
+    "wake": [],
+    "wake_ms": []
+   },
+   "churn": {
+    "rounds": 1,
+    "totals_bytes": [
+     867437248,
+     534619008
+    ],
+    "retained_per_closed_bytes": -332818240.0,
+    "retained_stderr_bytes": null,
+    "after": {
+     "footprint_bytes": 534619008,
+     "rss_kib": 688832,
+     "by_role": {
+      "daemon": 918208,
+      "pi": 529046144,
+      "child": 4654656
+     },
+     "processes": [
+      {
+       "pid": 6635,
+       "ppid": 6634,
+       "rss_kib": 1104,
+       "name": "sleep",
+       "outside": true,
+       "footprint_bytes": 918208,
+       "role": "daemon"
+      },
+      {
+       "pid": 7045,
+       "ppid": 6634,
+       "rss_kib": 273904,
+       "name": "pi",
+       "outside": false,
+       "footprint_bytes": 195431808,
+       "role": "pi"
+      },
+      {
+       "pid": 7433,
+       "ppid": 7045,
+       "rss_kib": 4144,
+       "name": "deltabox",
+       "outside": false,
+       "footprint_bytes": 2474816,
+       "role": "child"
+      },
+      {
+       "pid": 7675,
+       "ppid": 6634,
+       "rss_kib": 405808,
+       "name": "pi",
+       "outside": false,
+       "footprint_bytes": 333614336,
+       "role": "pi"
+      },
+      {
+       "pid": 7848,
+       "ppid": 7675,
+       "rss_kib": 3872,
+       "name": "deltabox",
+       "outside": false,
+       "footprint_bytes": 2179840,
+       "role": "child"
+      }
+     ],
+     "vanished": [],
+     "phase": "churned",
+     "sessions": 2,
+     "samples_bytes": [
+      674667840,
+      534619008,
+      534619008
+     ],
+     "loadavg": [
+      12.78,
+      9.51,
+      4.49
+     ]
+    },
+    "closed_half": {
+     "footprint_bytes": 336794304,
+     "rss_kib": 410864,
+     "by_role": {
+      "daemon": 918208,
+      "pi": 333696256,
+      "child": 2179840
+     },
+     "processes": [
+      {
+       "pid": 6635,
+       "ppid": 6634,
+       "rss_kib": 1104,
+       "name": "sleep",
+       "outside": true,
+       "footprint_bytes": 918208,
+       "role": "daemon"
+      },
+      {
+       "pid": 7675,
+       "ppid": 6634,
+       "rss_kib": 405888,
+       "name": "pi",
+       "outside": false,
+       "footprint_bytes": 333696256,
+       "role": "pi"
+      },
+      {
+       "pid": 7848,
+       "ppid": 7675,
+       "rss_kib": 3872,
+       "name": "deltabox",
+       "outside": false,
+       "footprint_bytes": 2179840,
+       "role": "child"
+      }
+     ],
+     "vanished": [],
+     "phase": "closed-half",
+     "sessions": 1,
+     "samples_bytes": [
+      336794304,
+      336794304,
+      336794304
+     ],
+     "loadavg": [
+      11.92,
+      9.38,
+      4.47
+     ]
+    }
+   },
+   "loadavg_after": [
+    11.92,
+    9.38,
+    4.47
+   ],
+   "seconds": 28.2
+  },
+  {
+   "host": "dedicated",
+   "extensions": 10,
+   "errors": [],
+   "loadavg_before": [
+    11.92,
+    9.38,
+    4.47
+   ],
+   "startup": {
+    "cold_ms": 3707.645,
+    "warm_ms": [
+     820.739
+    ]
+   },
+   "memory": [
+    {
+     "footprint_bytes": 509195968,
+     "rss_kib": 621120,
+     "by_role": {
+      "daemon": 918208,
+      "broker": 1786624,
+      "client": 1770240,
+      "host": 502246080,
+      "child": 2474816
+     },
+     "processes": [
+      {
+       "pid": 8850,
+       "ppid": 8849,
+       "rss_kib": 1104,
+       "name": "sleep",
+       "outside": true,
+       "footprint_bytes": 918208,
+       "role": "daemon"
+      },
+      {
+       "pid": 8855,
+       "ppid": 2990,
+       "rss_kib": 2496,
+       "name": "lightd",
+       "outside": false,
+       "footprint_bytes": 1786624,
+       "role": "broker"
+      },
+      {
+       "pid": 8858,
+       "ppid": 8849,
+       "rss_kib": 2160,
+       "name": "light",
+       "outside": false,
+       "footprint_bytes": 1770240,
+       "role": "client"
+      },
+      {
+       "pid": 8867,
+       "ppid": 8855,
+       "rss_kib": 611216,
+       "name": "pi",
+       "outside": false,
+       "footprint_bytes": 502246080,
+       "role": "host"
+      },
+      {
+       "pid": 8992,
+       "ppid": 8867,
+       "rss_kib": 4144,
+       "name": "deltabox",
+       "outside": false,
+       "footprint_bytes": 2474816,
+       "role": "child"
+      }
+     ],
+     "vanished": [],
+     "phase": "awake",
+     "sessions": 1,
+     "samples_bytes": [
+      499309504,
+      509195968,
+      509195968
+     ],
+     "loadavg": [
+      14.37,
+      9.98,
+      4.74
+     ]
+    },
+    {
+     "footprint_bytes": 805876544,
+     "rss_kib": 995872,
+     "by_role": {
+      "daemon": 918208,
+      "broker": 2065152,
+      "client": 3671552,
+      "host": 794321152,
+      "child": 4900480
+     },
+     "processes": [
+      {
+       "pid": 8850,
+       "ppid": 8849,
+       "rss_kib": 1104,
+       "name": "sleep",
+       "outside": true,
+       "footprint_bytes": 918208,
+       "role": "daemon"
+      },
+      {
+       "pid": 8855,
+       "ppid": 2990,
+       "rss_kib": 2768,
+       "name": "lightd",
+       "outside": false,
+       "footprint_bytes": 2065152,
+       "role": "broker"
+      },
+      {
+       "pid": 8858,
+       "ppid": 8849,
+       "rss_kib": 2368,
+       "name": "light",
+       "outside": false,
+       "footprint_bytes": 1983232,
+       "role": "client"
+      },
+      {
+       "pid": 8867,
+       "ppid": 8855,
+       "rss_kib": 613024,
+       "name": "pi",
+       "outside": false,
+       "footprint_bytes": 503999168,
+       "role": "host"
+      },
+      {
+       "pid": 8992,
+       "ppid": 8867,
+       "rss_kib": 4144,
+       "name": "deltabox",
+       "outside": false,
+       "footprint_bytes": 2474816,
+       "role": "child"
+      },
+      {
+       "pid": 9143,
+       "ppid": 8849,
+       "rss_kib": 2080,
+       "name": "light",
+       "outside": false,
+       "footprint_bytes": 1688320,
+       "role": "client"
+      },
+      {
+       "pid": 9168,
+       "ppid": 8855,
+       "rss_kib": 366256,
+       "name": "pi",
+       "outside": false,
+       "footprint_bytes": 290321984,
+       "role": "host"
+      },
+      {
+       "pid": 9413,
+       "ppid": 9168,
+       "rss_kib": 4128,
+       "name": "deltabox",
+       "outside": false,
+       "footprint_bytes": 2425664,
+       "role": "child"
+      }
+     ],
+     "vanished": [],
+     "phase": "awake",
+     "sessions": 2,
+     "samples_bytes": [
+      805843776,
+      805876544,
+      806073280
+     ],
+     "loadavg": [
+      14.1,
+      10.0,
+      4.78
+     ]
+    }
+   ],
+   "fill": [
+    {
+     "session": 1,
+     "start_ms": 789.114,
+     "turn_ms": 487.788
+    },
+    {
+     "session": 2,
+     "start_ms": 810.426,
+     "turn_ms": 480.626
+    }
+   ],
+   "latency": {
+    "start": [
+     10.099,
+     9.464,
+     15.34,
+     32.172,
+     20.416,
+     14.267,
+     14.385,
+     14.149,
+     10.209,
+     9.649,
+     9.087,
+     9.24,
+     9.448,
+     11.389,
+     14.437,
+     13.916,
+     14.611,
+     13.935,
+     15.472,
+     15.085,
+     13.868,
+     15.712,
+     14.07,
+     16.502,
+     13.803,
+     15.165,
+     13.543,
+     11.575,
+     9.487,
+     8.843,
+     8.616,
+     8.809,
+     9.836,
+     8.695,
+     11.906,
+     10.9,
+     11.203,
+     14.355,
+     13.974,
+     13.784,
+     11.208,
+     13.389,
+     14.267,
+     13.599,
+     12.155,
+     9.779,
+     9.65,
+     9.066,
+     12.448,
+     12.194,
+     11.179,
+     15.063,
+     13.34,
+     9.822,
+     9.622,
+     8.96,
+     9.19,
+     9.448,
+     11.686
+    ],
+    "wake": [
+     16.929,
+     16.714,
+     16.861,
+     13.758,
+     13.466
+    ],
+    "wake_ms": [
+     74.506
+    ]
+   },
+   "churn": {
+    "rounds": 1,
+    "totals_bytes": [
+     805876544,
+     492997568
+    ],
+    "retained_per_closed_bytes": -312878976.0,
+    "retained_stderr_bytes": null,
+    "after": {
+     "footprint_bytes": 492997568,
+     "rss_kib": 674144,
+     "by_role": {
+      "daemon": 918208,
+      "broker": 2228992,
+      "client": 3425792,
+      "host": 481802624,
+      "child": 4621952
+     },
+     "processes": [
+      {
+       "pid": 8850,
+       "ppid": 8849,
+       "rss_kib": 1104,
+       "name": "sleep",
+       "outside": true,
+       "footprint_bytes": 918208,
+       "role": "daemon"
+      },
+      {
+       "pid": 8855,
+       "ppid": 2990,
+       "rss_kib": 2928,
+       "name": "lightd",
+       "outside": false,
+       "footprint_bytes": 2228992,
+       "role": "broker"
+      },
+      {
+       "pid": 9143,
+       "ppid": 8849,
+       "rss_kib": 2112,
+       "name": "light",
+       "outside": false,
+       "footprint_bytes": 1721088,
+       "role": "client"
+      },
+      {
+       "pid": 9168,
+       "ppid": 8855,
+       "rss_kib": 282080,
+       "name": "pi",
+       "outside": false,
+       "footprint_bytes": 190891136,
+       "role": "host"
+      },
+      {
+       "pid": 9413,
+       "ppid": 9168,
+       "rss_kib": 4128,
+       "name": "deltabox",
+       "outside": false,
+       "footprint_bytes": 2425664,
+       "role": "child"
+      },
+      {
+       "pid": 9640,
+       "ppid": 8849,
+       "rss_kib": 2096,
+       "name": "light",
+       "outside": false,
+       "footprint_bytes": 1704704,
+       "role": "client"
+      },
+      {
+       "pid": 9647,
+       "ppid": 8855,
+       "rss_kib": 375824,
+       "name": "pi",
+       "outside": false,
+       "footprint_bytes": 290911488,
+       "role": "host"
+      },
+      {
+       "pid": 9762,
+       "ppid": 9647,
+       "rss_kib": 3872,
+       "name": "deltabox",
+       "outside": false,
+       "footprint_bytes": 2196288,
+       "role": "child"
+      }
+     ],
+     "vanished": [],
+     "phase": "churned",
+     "sessions": 2,
+     "samples_bytes": [
+      492948416,
+      492997568,
+      493161536
+     ],
+     "loadavg": [
+      13.13,
+      9.86,
+      4.76
+     ]
+    },
+    "closed_half": {
+     "footprint_bytes": 298140032,
+     "rss_kib": 385968,
+     "by_role": {
+      "daemon": 918208,
+      "broker": 2212608,
+      "client": 1704704,
+      "host": 291108224,
+      "child": 2196288
+     },
+     "processes": [
+      {
+       "pid": 8850,
+       "ppid": 8849,
+       "rss_kib": 1104,
+       "name": "sleep",
+       "outside": true,
+       "footprint_bytes": 918208,
+       "role": "daemon"
+      },
+      {
+       "pid": 8855,
+       "ppid": 2990,
+       "rss_kib": 2912,
+       "name": "lightd",
+       "outside": false,
+       "footprint_bytes": 2212608,
+       "role": "broker"
+      },
+      {
+       "pid": 9640,
+       "ppid": 8849,
+       "rss_kib": 2096,
+       "name": "light",
+       "outside": false,
+       "footprint_bytes": 1704704,
+       "role": "client"
+      },
+      {
+       "pid": 9647,
+       "ppid": 8855,
+       "rss_kib": 375984,
+       "name": "pi",
+       "outside": false,
+       "footprint_bytes": 291108224,
+       "role": "host"
+      },
+      {
+       "pid": 9762,
+       "ppid": 9647,
+       "rss_kib": 3872,
+       "name": "deltabox",
+       "outside": false,
+       "footprint_bytes": 2196288,
+       "role": "child"
+      }
+     ],
+     "vanished": [],
+     "phase": "closed-half",
+     "sessions": 1,
+     "samples_bytes": [
+      298140032,
+      298189184,
+      196232256
+     ],
+     "loadavg": [
+      13.28,
+      9.95,
+      4.82
+     ]
+    }
+   },
+   "loadavg_after": [
+    13.28,
+    9.95,
+    4.82
+   ],
+   "seconds": 26.0
+  },
+  {
+   "host": "shared",
+   "extensions": 10,
+   "errors": [],
+   "loadavg_before": [
+    13.28,
+    9.95,
+    4.82
+   ],
+   "startup": {
+    "cold_ms": 19464.071,
+    "warm_ms": [
+     1203.658
+    ]
+   },
+   "memory": [
+    {
+     "footprint_bytes": 539185024,
+     "rss_kib": 631584,
+     "by_role": {
+      "daemon": 934656,
+      "broker": 1983232,
+      "host": 532300672,
+      "client": 1655552,
+      "child": 2310912
+     },
+     "processes": [
+      {
+       "pid": 12293,
+       "ppid": 12292,
+       "rss_kib": 1104,
+       "name": "sleep",
+       "outside": true,
+       "footprint_bytes": 934656,
+       "role": "daemon"
+      },
+      {
+       "pid": 12297,
+       "ppid": 2990,
+       "rss_kib": 2688,
+       "name": "lightd",
+       "outside": false,
+       "footprint_bytes": 1983232,
+       "role": "broker"
+      },
+      {
+       "pid": 12298,
+       "ppid": 12297,
+       "rss_kib": 621712,
+       "name": "pi",
+       "outside": false,
+       "footprint_bytes": 532300672,
+       "role": "host"
+      },
+      {
+       "pid": 12301,
+       "ppid": 12292,
+       "rss_kib": 2048,
+       "name": "light",
+       "outside": false,
+       "footprint_bytes": 1655552,
+       "role": "client"
+      },
+      {
+       "pid": 12465,
+       "ppid": 12298,
+       "rss_kib": 4032,
+       "name": "deltabox",
+       "outside": false,
+       "footprint_bytes": 2310912,
+       "role": "child"
+      }
+     ],
+     "vanished": [],
+     "phase": "awake",
+     "sessions": 1,
+     "samples_bytes": [
+      523566656,
+      539185024,
+      539201408
+     ],
+     "loadavg": [
+      9.36,
+      9.34,
+      4.78
+     ]
+    },
+    {
+     "footprint_bytes": 547874624,
+     "rss_kib": 649616,
+     "by_role": {
+      "daemon": 934656,
+      "broker": 2261760,
+      "host": 536630528,
+      "client": 3474944,
+      "child": 4572736
+     },
+     "processes": [
+      {
+       "pid": 12293,
+       "ppid": 12292,
+       "rss_kib": 1104,
+       "name": "sleep",
+       "outside": true,
+       "footprint_bytes": 934656,
+       "role": "daemon"
+      },
+      {
+       "pid": 12297,
+       "ppid": 2990,
+       "rss_kib": 2960,
+       "name": "lightd",
+       "outside": false,
+       "footprint_bytes": 2261760,
+       "role": "broker"
+      },
+      {
+       "pid": 12298,
+       "ppid": 12297,
+       "rss_kib": 633328,
+       "name": "pi",
+       "outside": false,
+       "footprint_bytes": 536630528,
+       "role": "host"
+      },
+      {
+       "pid": 12301,
+       "ppid": 12292,
+       "rss_kib": 2208,
+       "name": "light",
+       "outside": false,
+       "footprint_bytes": 1819392,
+       "role": "client"
+      },
+      {
+       "pid": 12465,
+       "ppid": 12298,
+       "rss_kib": 4032,
+       "name": "deltabox",
+       "outside": false,
+       "footprint_bytes": 2310912,
+       "role": "child"
+      },
+      {
+       "pid": 12638,
+       "ppid": 12292,
+       "rss_kib": 2048,
+       "name": "light",
+       "outside": false,
+       "footprint_bytes": 1655552,
+       "role": "client"
+      },
+      {
+       "pid": 12779,
+       "ppid": 12298,
+       "rss_kib": 3936,
+       "name": "deltabox",
+       "outside": false,
+       "footprint_bytes": 2261824,
+       "role": "child"
+      }
+     ],
+     "vanished": [],
+     "phase": "awake",
+     "sessions": 2,
+     "samples_bytes": [
+      547874624,
+      547874624,
+      547874624
+     ],
+     "loadavg": [
+      8.69,
+      9.2,
+      4.76
+     ]
+    }
+   ],
+   "fill": [
+    {
+     "session": 1,
+     "start_ms": 1284.978,
+     "turn_ms": 601.455
+    },
+    {
+     "session": 2,
+     "start_ms": 531.135,
+     "turn_ms": 265.561
+    }
+   ],
+   "latency": {
+    "start": [
+     11.062,
+     10.677,
+     10.828,
+     10.201,
+     9.848,
+     128.513,
+     316.757,
+     59.449
+    ],
+    "wake": [],
+    "wake_ms": [
+     54.613
+    ]
+   },
+   "churn": {
+    "rounds": 1,
+    "totals_bytes": [
+     547874624,
+     353229440
+    ],
+    "retained_per_closed_bytes": -194645184.0,
+    "retained_stderr_bytes": null,
+    "after": {
+     "footprint_bytes": 353229440,
+     "rss_kib": 479280,
+     "by_role": {
+      "daemon": 934656,
+      "broker": 2425600,
+      "host": 342165568,
+      "client": 3229184,
+      "child": 4474432
+     },
+     "processes": [
+      {
+       "pid": 12293,
+       "ppid": 12292,
+       "rss_kib": 1104,
+       "name": "sleep",
+       "outside": true,
+       "footprint_bytes": 934656,
+       "role": "daemon"
+      },
+      {
+       "pid": 12297,
+       "ppid": 2990,
+       "rss_kib": 3120,
+       "name": "lightd",
+       "outside": false,
+       "footprint_bytes": 2425600,
+       "role": "broker"
+      },
+      {
+       "pid": 12298,
+       "ppid": 12297,
+       "rss_kib": 463200,
+       "name": "pi",
+       "outside": false,
+       "footprint_bytes": 342165568,
+       "role": "host"
+      },
+      {
+       "pid": 12638,
+       "ppid": 12292,
+       "rss_kib": 2144,
+       "name": "light",
+       "outside": false,
+       "footprint_bytes": 1753856,
+       "role": "client"
+      },
+      {
+       "pid": 12779,
+       "ppid": 12298,
+       "rss_kib": 3936,
+       "name": "deltabox",
+       "outside": false,
+       "footprint_bytes": 2261824,
+       "role": "child"
+      },
+      {
+       "pid": 12957,
+       "ppid": 12292,
+       "rss_kib": 1872,
+       "name": "light",
+       "outside": false,
+       "footprint_bytes": 1475328,
+       "role": "client"
+      },
+      {
+       "pid": 13007,
+       "ppid": 12298,
+       "rss_kib": 3904,
+       "name": "deltabox",
+       "outside": false,
+       "footprint_bytes": 2212608,
+       "role": "child"
+      }
+     ],
+     "vanished": [
+      "<defunct> (child of pi)"
+     ],
+     "phase": "churned",
+     "sessions": 2,
+     "samples_bytes": [
+      353229440,
+      353229440,
+      353229440
+     ],
+     "loadavg": [
+      8.79,
+      9.22,
+      4.79
+     ]
+    },
+    "closed_half": {
+     "footprint_bytes": 349246528,
+     "rss_kib": 473232,
+     "by_role": {
+      "daemon": 934656,
+      "broker": 2392832,
+      "host": 342231104,
+      "client": 1475328,
+      "child": 2212608
+     },
+     "processes": [
+      {
+       "pid": 12293,
+       "ppid": 12292,
+       "rss_kib": 1104,
+       "name": "sleep",
+       "outside": true,
+       "footprint_bytes": 934656,
+       "role": "daemon"
+      },
+      {
+       "pid": 12297,
+       "ppid": 2990,
+       "rss_kib": 3088,
+       "name": "lightd",
+       "outside": false,
+       "footprint_bytes": 2392832,
+       "role": "broker"
+      },
+      {
+       "pid": 12298,
+       "ppid": 12297,
+       "rss_kib": 463264,
+       "name": "pi",
+       "outside": false,
+       "footprint_bytes": 342231104,
+       "role": "host"
+      },
+      {
+       "pid": 12957,
+       "ppid": 12292,
+       "rss_kib": 1872,
+       "name": "light",
+       "outside": false,
+       "footprint_bytes": 1475328,
+       "role": "client"
+      },
+      {
+       "pid": 13007,
+       "ppid": 12298,
+       "rss_kib": 3904,
+       "name": "deltabox",
+       "outside": false,
+       "footprint_bytes": 2212608,
+       "role": "child"
+      }
+     ],
+     "vanished": [
+      "<defunct> (child of pi)",
+      "<defunct> (child of pi)"
+     ],
+     "phase": "closed-half",
+     "sessions": 1,
+     "samples_bytes": [
+      349246528,
+      349246528,
+      349262912
+     ],
+     "loadavg": [
+      8.41,
+      9.13,
+      4.78
+     ]
+    }
+   },
+   "loadavg_after": [
+    8.41,
+    9.13,
+    4.78
+   ],
+   "seconds": 41.8
+  }
+ ]
+}
