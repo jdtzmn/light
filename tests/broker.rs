@@ -575,7 +575,7 @@ fn sessions_are_numbered_and_resolved_by_reference(model: &str) {
     fs::create_dir(&alpha).unwrap();
     fs::create_dir(&beta).unwrap();
     let (_one, first, _) = daemon.create_in(&alpha, &["-n", "fixer"], json!({}), 80, 24);
-    let (_two, second, _) = daemon.create_in(&beta, &["--name=2"], json!({}), 80, 24);
+    let (_two, second, _) = daemon.create_in(&beta, &["--name", "2"], json!({}), 80, 24);
 
     let sessions = daemon.list();
     let entry = find(&sessions, &first).unwrap();
@@ -623,9 +623,17 @@ fn sessions_are_numbered_and_resolved_by_reference(model: &str) {
 
     // Numbers are never reused while the daemon runs.
     assert_eq!(daemon.request(json!({"op":"kill", "id":"1"}))["id"], first.as_str());
-    let (_three, third, _) = daemon.create_in(&alpha, &[], json!({}), 80, 24);
+    let (_three, third, _) = daemon.create_in(&beta, &["-n", "alpha"], json!({}), 80, 24);
     let entry = find(&daemon.list(), &third).cloned().unwrap();
-    assert_eq!((&entry["number"], &entry["name"]), (&json!(3), &Value::Null));
+    assert_eq!((&entry["number"], &entry["name"]), (&json!(3), &json!("alpha")));
+
+    // A name beats a folder; a reference is ambiguous only within one kind of match.
+    assert_eq!(status("alpha")["id"], third.as_str());
+    let ambiguous = status("beta")["message"].as_str().unwrap().to_owned();
+    assert!(ambiguous.contains(&second) && ambiguous.contains(&third), "{ambiguous}");
+    // A number with no live session falls through to names and folders.
+    let (_four, fourth, _) = daemon.create_in(&alpha, &["-n", "1"], json!({}), 80, 24);
+    assert_eq!(status("1")["id"], fourth.as_str());
 }
 
 macro_rules! all_hosts {

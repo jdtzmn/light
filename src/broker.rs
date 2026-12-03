@@ -317,7 +317,7 @@ struct Broker {
     serial: u64,
     numbers: u64,
     stopping: bool,
-    // Set by the first client hello, so a hand-started lightd waits for its first use.
+    // Set by the first create, so a hand-started lightd waits for its first session.
     used: bool,
     idle_since: Option<Instant>,
 }
@@ -784,8 +784,8 @@ impl Broker {
         }
     }
 
-    /// The session a request names by ID, number, name, folder name or ID prefix, else the client's
-    /// attachment. An exact ID or number wins; otherwise the reference must match exactly one session.
+    /// The session a request names by ID, number, name, folder name or ID prefix, in that order, else the
+    /// client's attachment. A reference that matches several sessions of the first kind it matches is ambiguous.
     fn target(&self, client: ClientId, frame: &Value) -> Result<SessionId, String> {
         if let Some(reference) = frame.get("id") {
             let reference = reference.as_str().ok_or("invalid session id")?;
@@ -796,17 +796,19 @@ impl Broker {
                     .map(|(&slot, _)| slot)
                     .collect::<Vec<_>>()
             };
-            let mut found = find(&|s| s.id == reference);
-            if found.is_empty() {
-                found = find(&|s| reference.parse() == Ok(s.number));
-            }
-            if found.is_empty() && !reference.is_empty() {
-                found = find(&|s| {
-                    s.name.as_deref() == Some(reference)
-                        || s.launch.cwd.file_name().is_some_and(|folder| folder == reference)
-                        || s.id.starts_with(reference)
-                });
-            }
+            // The first kind of match with any sessions decides.
+            let kinds: [&dyn Fn(&Session) -> bool; 5] = [
+                &|s| s.id == reference,
+                &|s| reference.parse() == Ok(s.number),
+                &|s| s.name.as_deref() == Some(reference),
+                &|s| s.launch.cwd.file_name().is_some_and(|folder| folder == reference),
+                &|s| !reference.is_empty() && s.id.starts_with(reference),
+            ];
+            let found = kinds
+                .iter()
+                .map(|kind| find(kind))
+                .find(|found| !found.is_empty())
+                .unwrap_or_default();
             return match found[..] {
                 [slot] => Ok(slot),
                 [] => Err(format!("unknown session {reference:?}")),
@@ -1299,18 +1301,17 @@ impl Broker {
     }
 }
 
-/// Pi's session display name, from `--name NAME`, `--name=NAME` or `-n NAME` before any `--`.
+/// Pi's session display name, from the last `--name NAME` or `-n NAME` before any `--`.
 fn name(argv: &[String]) -> Option<String> {
+    // Pi keeps the last one.
+    let mut name = None;
     let mut args = argv.iter().take_while(|arg| *arg != "--");
     while let Some(arg) = args.next() {
         if arg == "--name" || arg == "-n" {
-            return args.next().cloned();
-        }
-        if let Some(name) = arg.strip_prefix("--name=") {
-            return Some(name.into());
+            name = args.next().cloned().or(name);
         }
     }
-    None
+    name
 }
 
 fn size(frame: &Value) -> Result<Size, String> {
