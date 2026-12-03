@@ -185,6 +185,15 @@ impl Drop for Daemon {
             }
             let _ = child.kill();
             let _ = child.wait();
+            if std::thread::panicking()
+                && let Some(mut stderr) = child.stderr.take()
+            {
+                // Shards inherit the pipe and may outlive lightd, so take what is there without waiting for EOF.
+                unsafe { libc::fcntl(stderr.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
+                let mut captured = Vec::new();
+                let _ = stderr.read_to_end(&mut captured);
+                eprintln!("lightd stderr:\n{}", String::from_utf8_lossy(&captured));
+            }
         }
         let _ = fs::remove_dir_all(&self.dir);
     }
