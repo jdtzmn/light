@@ -2,20 +2,20 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createSandbox, eventually } from '../../tests/harness/sandbox.mjs';
 import { has, terminal, typeAndSubmit } from './helpers.mjs';
-import { startWorkerHost } from './worker-helpers.mjs';
+import { cleanup, startWorkerHost } from './worker-helpers.mjs';
 
 const stockCli = new URL('../node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js', import.meta.url)
   .pathname;
 
-async function workerHost(t) {
+async function workerHost(after) {
   const host = await startWorkerHost();
-  t.after(() => host.dispose());
+  after(() => host.dispose());
   return host;
 }
 
-async function started(t, host, id, slot) {
+async function started(after, host, id, slot) {
   const tty = await host.spawn(id, slot);
-  t.after(() => tty.dispose());
+  after(() => tty.dispose());
   await tty.waitForScreen('fixture ready', screen => has(screen, 'FIXTURE-READY'), { ms: 15000 });
   await eventually('awake', async () => (await tty.request('status')).renderer === 'awake' || undefined, { ms: 10000 });
   return tty;
@@ -33,18 +33,19 @@ for (const profile of ['fullscreen', 'regular']) {
   test(`${profile}: two workers in one host each render the same startup screen as stock Pi`, {
     timeout: 30000,
   }, async t => {
+    const after = cleanup(t);
     const sandbox = createSandbox({ profile });
-    t.after(() => sandbox.dispose());
+    after(() => sandbox.dispose());
     const stock = createSandbox({ profile });
-    t.after(() => stock.dispose());
-    const host = await workerHost(t);
+    after(() => stock.dispose());
+    const host = await workerHost(after);
     const normalize = (screen, root) =>
       JSON.stringify({ ...screen, rows: screen.rows.map(row => row.replaceAll(root, '<root>')) });
     for (const label of ['parity-a', 'parity-b']) {
-      const worker = await started(t, host, label, sandbox.session(label));
+      const worker = await started(after, host, label, sandbox.session(label));
       const plain = stock.session(label);
       const tty = terminal(process.execPath, [stockCli, ...plain.args], { cwd: plain.cwd, env: plain.env });
-      t.after(() => tty.dispose());
+      after(() => tty.dispose());
       await tty.waitForScreen('stock fixture ready', screen => has(screen, 'FIXTURE-READY'), { ms: 15000 });
       await eventually(
         `${label} parity`,
@@ -56,11 +57,12 @@ for (const profile of ['fullscreen', 'regular']) {
 }
 
 test('worker: nap while streaming, then wake shows the completed answer', { timeout: 30000 }, async t => {
+  const after = cleanup(t);
   const sandbox = createSandbox();
-  t.after(() => sandbox.dispose());
-  const host = await workerHost(t);
+  after(() => sandbox.dispose());
+  const host = await workerHost(after);
   const slot = sandbox.session('stream');
-  const tty = await started(t, host, 'stream', slot);
+  const tty = await started(after, host, 'stream', slot);
   await typeAndSubmit(tty, 'fixture park A');
   await tty.waitForScreen('first chunk', screen => has(screen, 'A-chunk1'));
 
@@ -81,11 +83,12 @@ test('worker: nap while streaming, then wake shows the completed answer', { time
 });
 
 test('worker: a dialog raised while napped is held and shown on wake', { timeout: 30000 }, async t => {
+  const after = cleanup(t);
   const sandbox = createSandbox();
-  t.after(() => sandbox.dispose());
-  const host = await workerHost(t);
+  after(() => sandbox.dispose());
+  const host = await workerHost(after);
   const slot = sandbox.session('dialog', { dialog: 'answer' });
-  const tty = await started(t, host, 'dialog', slot);
+  const tty = await started(after, host, 'dialog', slot);
   await typeAndSubmit(tty, 'fixture dialog D');
   await slot.waitForProviderEvent(event => event.type === 'request', 'request');
   assert.equal((await tty.request('nap')).renderer, 'napped');
@@ -112,11 +115,12 @@ test('worker: a dialog raised while napped is held and shown on wake', { timeout
 });
 
 test('worker: quitting one session leaves its neighbour running', { timeout: 30000 }, async t => {
+  const after = cleanup(t);
   const sandbox = createSandbox();
-  t.after(() => sandbox.dispose());
-  const host = await workerHost(t);
-  const leaving = await started(t, host, 'leaving', sandbox.session('leaving'));
-  const staying = await started(t, host, 'staying', sandbox.session('staying'));
+  after(() => sandbox.dispose());
+  const host = await workerHost(after);
+  const leaving = await started(after, host, 'leaving', sandbox.session('leaving'));
+  const staying = await started(after, host, 'staying', sandbox.session('staying'));
   assert.equal((await leaving.request('quit')).ok, true);
   assert.equal((await leaving.waitForExit({ ms: 10000 })).exitCode, 0);
   await typeAndSubmit(staying, 'fixture fast S1');

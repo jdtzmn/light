@@ -132,5 +132,13 @@ export function createSandbox({ seed = 'parity-1', profile = 'fullscreen', paren
         }),
     };
   }
-  return { root, socket, env, profile, seed, session, dispose: () => rmSync(root, { recursive: true, force: true }) };
+  return {
+    root,
+    socket,
+    env,
+    profile,
+    seed,
+    session,
+    dispose: () => rmSync(root, { recursive: true, force: true, maxRetries: 5 }),
+  };
 }
