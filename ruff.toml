@@ -1,0 +1,4 @@
+line-length = 120
+# macOS /usr/bin/python3 is 3.9; keep benchmarks/compare.py runnable there.
+target-version = "py39"
+extend-exclude = ["experiments"]

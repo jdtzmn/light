@@ -1,0 +1,11 @@
+{
+  "name": "light-tooling",
+  "private": true,
+  "scripts": {
+    "check": "biome check",
+    "fix": "biome check --write"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.9"
+  }
+}
