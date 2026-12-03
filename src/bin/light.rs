@@ -1,7 +1,10 @@
+#[path = "../client_cli.rs"]
+mod client_cli;
 #[path = "../client_terminal.rs"]
 mod client_terminal;
 
-use light::{socket_path, wire};
+use client_cli::{Route, Verb};
+use light::{broker::pi_command, socket_path, wire};
 use serde_json::{Map, Value, json};
 use std::env;
 use std::ffi::OsString;
@@ -10,11 +13,9 @@ use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
-
-const USAGE: &str = "usage: light new -- [pi args...] | light attach ID | light list | light {status,detach,kill,nap,wake} ID\n\
-    while attached, press Ctrl-\\ then d to detach (Ctrl-\\ twice sends one Ctrl-\\)";
 
 fn main() -> ExitCode {
     match run() {
@@ -27,72 +28,102 @@ fn main() -> ExitCode {
 }
 
 fn run() -> io::Result<u8> {
-    let mut args = env::args_os().skip(1);
-    let op = args.next().and_then(|arg| arg.into_string().ok());
-    let mut request = match op.as_deref() {
-        Some("new") if args.next().as_deref() == Some("--".as_ref()) => launch(args)?,
-        Some("list") if args.next().is_none() => json!({"op":"list"}),
-        Some(op @ ("attach" | "status" | "detach" | "kill" | "nap" | "wake")) => {
-            let id = args.next().and_then(|arg| arg.into_string().ok());
-            match id {
-                Some(id) if !id.is_empty() && args.next().is_none() => json!({"op":op, "id":id}),
-                _ => return Err(usage()),
-            }
+    let route = client_cli::route(env::args_os().skip(1).collect()).unwrap_or_else(|error| error.exit());
+    let (op, session) = match route {
+        Route::Help => {
+            print!("{}", client_cli::help());
+            return Ok(0);
         }
-        _ => return Err(usage()),
+        Route::Version => return version(),
+        Route::Pi(args) => {
+            let error = pi_command()?.args(args).exec();
+            return Err(io::Error::new(error.kind(), format!("could not run Pi: {error}")));
+        }
+        Route::New(args) => return attach(launch(args)?),
+        Route::Verb(Verb::Attach { session }) => {
+            let id = match session {
+                Some(session) => session,
+                None => only_session()?,
+            };
+            return attach(json!({"op":"attach", "id":id}));
+        }
+        Route::Verb(Verb::Ls { json: _ }) => {
+            return print_json(&sessions()?);
+        }
+        Route::Verb(Verb::Kill { session }) => ("kill", session),
+        Route::Verb(Verb::Detach { session }) => ("detach", session),
+        Route::Verb(Verb::Nap { session }) => ("nap", session),
+        Route::Verb(Verb::Wake { session }) => ("wake", session),
+        Route::Verb(Verb::Status { session }) => ("status", session),
     };
+    let (_, response) = exchange(&json!({"op":op, "id":session}), "ok")?;
+    print_json(&response)
+}
 
-    let attachment = if matches!(op.as_deref(), Some("new" | "attach")) {
-        let id_fd = id_fd()?;
-        let tty = client_terminal::Terminal::open()?;
-        let (cols, rows) = tty.size()?;
-        request["cols"] = json!(cols);
-        request["rows"] = json!(rows);
-        Some((tty, (cols, rows), id_fd))
-    } else {
-        None
-    };
-
-    let expected = match op.as_deref() {
-        Some("new" | "attach") => "grant",
-        Some("list") => "list",
-        _ => "ok",
-    };
-    let (socket, response) = exchange(&request, expected)?;
-    if let Some((tty, size, id_fd)) = attachment {
-        let grant = response;
-        let id = grant["id"]
-            .as_str()
-            .filter(|id| !id.is_empty() && !id.chars().any(char::is_control))
-            .ok_or_else(|| protocol("invalid attachment ID in grant"))?;
-        if op.as_deref() == Some("attach") && Some(id) != request["id"].as_str() {
-            return Err(protocol("unexpected attachment ID in grant"));
-        }
-        let epoch = grant["epoch"].as_u64().ok_or_else(|| protocol("invalid grant epoch"))?;
-        if let Some(mut fd) = id_fd {
-            fd.write_all(format!("{id}\n").as_bytes())?;
-        }
-        return client_terminal::run(tty, size, socket, epoch);
+fn version() -> io::Result<u8> {
+    println!("light {}", env!("CARGO_PKG_VERSION"));
+    let output = pi_command()?.arg("--version").output()?;
+    if !output.status.success() {
+        return Err(io::Error::other(format!("Pi --version failed: {}", output.status)));
     }
+    println!("pi {}", String::from_utf8_lossy(&output.stdout).trim());
+    Ok(0)
+}
 
-    if op.as_deref() == Some("list") {
-        let valid = response["sessions"].as_array().is_some_and(|sessions| {
-            sessions
-                .iter()
-                .all(|session| session["id"].as_str().is_some_and(|id| !id.is_empty()))
-        });
-        if !valid {
-            return Err(protocol("invalid sessions in list response"));
-        }
+/// The broker's session list, checked to name every session.
+fn sessions() -> io::Result<Value> {
+    let (_, response) = exchange(&json!({"op":"list"}), "list")?;
+    let valid = response["sessions"].as_array().is_some_and(|sessions| {
+        sessions
+            .iter()
+            .all(|session| session["id"].as_str().is_some_and(|id| !id.is_empty()))
+    });
+    if !valid {
+        return Err(protocol("invalid sessions in list response"));
     }
+    Ok(response)
+}
+
+fn only_session() -> io::Result<String> {
+    let list = sessions()?;
+    match list["sessions"].as_array().map(Vec::as_slice) {
+        Some([session]) => Ok(session["id"].as_str().unwrap_or_default().to_owned()),
+        Some([]) => Err(io::Error::new(io::ErrorKind::NotFound, "no sessions to attach")),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "several sessions; name one: light attach SESSION",
+        )),
+    }
+}
+
+fn print_json(value: &Value) -> io::Result<u8> {
     let mut stdout = io::stdout().lock();
-    serde_json::to_writer(&mut stdout, &response)?;
+    serde_json::to_writer(&mut stdout, value)?;
     stdout.write_all(b"\n")?;
     stdout.flush()?;
     Ok(0)
 }
 
-fn launch(args: impl Iterator<Item = OsString>) -> io::Result<Value> {
+/// Sends a create or attach request and relays the granted session to this terminal.
+fn attach(mut request: Value) -> io::Result<u8> {
+    let id_fd = id_fd()?;
+    let tty = client_terminal::Terminal::open()?;
+    let size @ (cols, rows) = tty.size()?;
+    request["cols"] = json!(cols);
+    request["rows"] = json!(rows);
+    let (socket, grant) = exchange(&request, "grant")?;
+    let id = grant["id"]
+        .as_str()
+        .filter(|id| !id.is_empty() && !id.chars().any(char::is_control))
+        .ok_or_else(|| protocol("invalid attachment ID in grant"))?;
+    let epoch = grant["epoch"].as_u64().ok_or_else(|| protocol("invalid grant epoch"))?;
+    if let Some(mut fd) = id_fd {
+        fd.write_all(format!("{id}\n").as_bytes())?;
+    }
+    client_terminal::run(tty, size, socket, epoch)
+}
+
+fn launch(args: Vec<OsString>) -> io::Result<Value> {
     fn utf8(value: OsString) -> io::Result<String> {
         value.into_string().map_err(|_| {
             io::Error::new(
@@ -102,7 +133,7 @@ fn launch(args: impl Iterator<Item = OsString>) -> io::Result<Value> {
         })
     }
 
-    let argv = args.map(utf8).collect::<io::Result<Vec<_>>>()?;
+    let argv = args.into_iter().map(utf8).collect::<io::Result<Vec<_>>>()?;
     let cwd = utf8(env::current_dir()?.into_os_string())?;
     let mut environment = Map::new();
     for (key, value) in env::vars_os() {
@@ -267,8 +298,4 @@ fn broker_error(frame: &Value) -> io::Error {
 
 fn protocol(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
-}
-
-fn usage() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, USAGE)
 }

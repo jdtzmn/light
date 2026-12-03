@@ -5,6 +5,7 @@ mod shard;
 
 use crate::wire::{self, Decoder};
 use base64::{Engine, engine::general_purpose::STANDARD};
+pub use host::pi_command;
 use host::{Control, Host, Launch, Model, Prepared, Report};
 use pty::{Pty, Size};
 use serde_json::{Value, json};
@@ -316,7 +317,7 @@ struct Broker {
     serial: u64,
     numbers: u64,
     stopping: bool,
-    // Set once a client connects, so a hand-started lightd waits for its first use.
+    // Set by the first client hello, so a hand-started lightd waits for its first use.
     used: bool,
     idle_since: Option<Instant>,
 }
@@ -477,7 +478,6 @@ impl Broker {
                         stream.set_nonblocking(true)?;
                         let id = self.next_id();
                         self.clients.insert(id, Client::new(stream));
-                        self.used = true;
                     }
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
@@ -567,6 +567,7 @@ impl Broker {
             if op == "hello" && frame["version"].as_u64() == Some(wire::VERSION) {
                 peer.hello = true;
                 peer.send(json!({"op":"hello","version":wire::VERSION}), None);
+                self.used = true;
             } else {
                 peer.send(json!({"op":"error","message":"expected hello version 1"}), None);
                 let _ = peer.flush();

@@ -65,19 +65,7 @@ pub(super) struct Host {
 
 impl Host {
     pub fn resolve(parent: &Path) -> io::Result<Self> {
-        let node = match env::var_os("LIGHT_NODE") {
-            Some(path) => checked_path(&PathBuf::from(path), true)?,
-            None => env::var_os("PATH")
-                .iter()
-                .flat_map(env::split_paths)
-                .find_map(|dir| checked_path(&dir.join("node"), true).ok())
-                .ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::NotFound,
-                        "no daemon Node executable; set LIGHT_NODE to an absolute path",
-                    )
-                })?,
-        };
+        let node = node()?;
         let model = match env::var("LIGHT_HOST_MODEL").as_deref() {
             Ok("dedicated") | Err(env::VarError::NotPresent) => Model::Dedicated,
             Ok("worker") => Model::Worker,
@@ -115,12 +103,7 @@ impl Host {
             Model::Worker => ("LIGHT_WORKER_HOST", "host/worker-host.mjs"),
             Model::Shared => ("LIGHT_SHARED_HOST", "host/shared-host.mjs"),
         };
-        let script = checked_path(
-            &env::var_os(variable)
-                .map(PathBuf::from)
-                .unwrap_or_else(|| default_script(env::current_exe().and_then(fs::canonicalize).ok(), default)),
-            false,
-        )?;
+        let script = script(variable, default)?;
         let storage = private::directory(
             &env::var_os("LIGHT_STORAGE_ROOT")
                 .map(PathBuf::from)
@@ -188,6 +171,42 @@ impl Host {
 }
 
 /// The host installed beside the binary (<prefix>/bin/lightd → <prefix>/share/light/host), else this checkout's.
+/// Stock Pi as the dedicated host runs it, for the commands that bypass the broker.
+pub fn pi_command() -> io::Result<Command> {
+    let mut command = Command::new(node()?);
+    command.arg(script("LIGHT_PI_HOST", "host/light-host.mjs")?);
+    // Inside a Light session these would turn the host script back into a managed host.
+    for key in ["LIGHT_HOST_CONTROL", "LIGHT_STORAGE_ROOT", "LIGHT_SLOT_ID"] {
+        command.env_remove(key);
+    }
+    Ok(command)
+}
+
+fn node() -> io::Result<PathBuf> {
+    match env::var_os("LIGHT_NODE") {
+        Some(path) => checked_path(&PathBuf::from(path), true),
+        None => env::var_os("PATH")
+            .iter()
+            .flat_map(env::split_paths)
+            .find_map(|dir| checked_path(&dir.join("node"), true).ok())
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "no daemon Node executable; set LIGHT_NODE to an absolute path",
+                )
+            }),
+    }
+}
+
+fn script(variable: &str, default: &str) -> io::Result<PathBuf> {
+    checked_path(
+        &env::var_os(variable)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| default_script(env::current_exe().and_then(fs::canonicalize).ok(), default)),
+        false,
+    )
+}
+
 fn default_script(exe: Option<PathBuf>, default: &str) -> PathBuf {
     exe.and_then(|exe| Some(exe.parent()?.parent()?.join("share/light").join(default)))
         .filter(|path| path.is_file())

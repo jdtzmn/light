@@ -167,7 +167,7 @@ impl Daemon {
     }
 
     fn list(&self) -> Vec<Value> {
-        self.light(&["list"])["sessions"].as_array().unwrap().clone()
+        self.light(&["ls", "--json"])["sessions"].as_array().unwrap().clone()
     }
 
     /// Host processes lightd has started (its direct children).
@@ -591,6 +591,53 @@ fn refuses_shared_socket_directory() {
     );
 }
 
+#[test]
+fn pi_commands_and_non_interactive_modes_run_pi_directly() {
+    let dir = Daemon::dir(0o700);
+    let pi = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_light"))
+            .env_clear()
+            .env("LIGHT_SOCKET", dir.join("s"))
+            .env("LIGHT_NODE", node())
+            .env(
+                "LIGHT_PI_HOST",
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/stub-pi.mjs"),
+            )
+            .env("LIGHT_HOST_CONTROL", dir.join("control"))
+            .current_dir(&dir)
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    for (args, argv) in [
+        (&["-p", "hi"][..], &["-p", "hi"][..]),
+        (&["list"], &["list"]),
+        (&["--mode", "json", "go"], &["--mode", "json", "go"]),
+        (&["--", "attach", "1"], &["attach", "1"]),
+    ] {
+        let output = pi(args);
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+            json!({"argv":argv, "cwd":dir.canonicalize().unwrap(), "control":null}),
+            "{args:?}"
+        );
+    }
+    assert_eq!(pi(&["-p", "fail"]).status.code(), Some(3));
+    let output = pi(&["--version"]);
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        format!("light {}\npi 9.9.9\n", env!("CARGO_PKG_VERSION"))
+    );
+    assert!(!dir.join("s").exists(), "running Pi directly must not start lightd");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 fn lightd_exits_after_its_last_session(model: &str) {
     let mut daemon = Daemon::start(model);
     let (conn, _, _) = daemon.create(&[], json!({}), 80, 24);
@@ -714,11 +761,7 @@ fn cli_new_detach_key_and_attach(model: &str) {
     let mut pty = Pty::open();
     let (mut id_reader, id_writer) = UnixStream::pair().unwrap();
     id_reader.set_read_timeout(Some(WAIT)).unwrap();
-    let client = pty.spawn(
-        &daemon,
-        &["new", "--", "--flag", "two words"],
-        Some(id_writer.as_raw_fd()),
-    );
+    let client = pty.spawn(&daemon, &["--flag", "two words"], Some(id_writer.as_raw_fd()));
     drop(id_writer);
     let mut id = String::new();
     id_reader.read_to_string(&mut id).unwrap();
