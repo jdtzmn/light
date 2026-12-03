@@ -118,10 +118,11 @@ function makeProcess(s, pkg) {
     {},
     {
       get: (_, key) => (Object.hasOwn(overrides, key) ? overrides[key] : Reflect.get(realProcess, key, realProcess)),
-      set: (_, key, value) =>
-        Object.hasOwn(overrides, key)
-          ? ((overrides[key] = value), true)
-          : Reflect.set(realProcess, key, value, realProcess),
+      set: (_, key, value) => {
+        if (!Object.hasOwn(overrides, key)) return Reflect.set(realProcess, key, value, realProcess);
+        overrides[key] = value;
+        return true;
+      },
       has: (_, key) => key in realProcess,
       ownKeys: () => Reflect.ownKeys(realProcess),
       getOwnPropertyDescriptor: (_, key) => {

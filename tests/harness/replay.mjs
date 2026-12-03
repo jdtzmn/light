@@ -81,8 +81,11 @@ async function run(name, target, seed, profile, stock) {
     }
     if (errors.length) {
       const error = new AggregateError(errors, 'harness cleanup failed');
-      if (failure) console.error(error);
-      else throw error;
+      if (!failure) {
+        // biome-ignore lint/correctness/noUnsafeFinally: throws only when the body succeeded, so no failure is masked
+        throw error;
+      }
+      console.error(error);
     }
   }
 }

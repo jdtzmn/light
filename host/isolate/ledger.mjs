@@ -41,7 +41,10 @@ const PRUNE_AT = 1024;
 export function add(kind, handle, dispose, detail, sid = sidOf()) {
   if (!sid) return handle;
   let set = entries.get(sid);
-  if (!set) entries.set(sid, (set = Object.assign(new Set(), { pruneAt: PRUNE_AT })));
+  if (!set) {
+    set = Object.assign(new Set(), { pruneAt: PRUNE_AT });
+    entries.set(sid, set);
+  }
   set.add({ kind, handle, dispose, detail, pkg: forced?.pkg ?? 'host' });
   // A long session starts many short-lived timers and listeners; drop the finished ones as the set grows.
   if (set.size >= set.pruneAt) {
@@ -60,7 +63,8 @@ export function drain(sid) {
     if (!isAlive(entry)) continue;
     report.total++;
     report.byKind[entry.kind] = (report.byKind[entry.kind] ?? 0) + 1;
-    (report.byPkg[entry.pkg] ??= {})[entry.kind] = (report.byPkg[entry.pkg]?.[entry.kind] ?? 0) + 1;
+    report.byPkg[entry.pkg] ??= {};
+    report.byPkg[entry.pkg][entry.kind] = (report.byPkg[entry.pkg][entry.kind] ?? 0) + 1;
     try {
       entry.dispose();
     } catch (error) {
@@ -100,9 +104,16 @@ export function install() {
         // No options object: insert one where every signature accepts it, (cmd, [args], opts, cb) or exec(cmd, opts, cb).
         let index = args.findIndex(arg => arg && typeof arg === 'object' && !Array.isArray(arg));
         if (index === -1) {
-          if (Array.isArray(args[0])) args.splice((index = 1), 0, {});
-          else if (name === 'exec' || name === 'execSync') args.splice((index = 0), 0, {});
-          else args.splice(0, 0, [], {}), (index = 1);
+          if (Array.isArray(args[0])) {
+            index = 1;
+            args.splice(index, 0, {});
+          } else if (name === 'exec' || name === 'execSync') {
+            index = 0;
+            args.splice(index, 0, {});
+          } else {
+            args.splice(0, 0, [], {});
+            index = 1;
+          }
         }
         args[index] = { ...args[index], cwd: args[index].cwd ?? defaults.cwd, env: args[index].env ?? defaults.env };
       }

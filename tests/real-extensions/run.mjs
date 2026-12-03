@@ -41,8 +41,11 @@ for (const dir of Object.values(cwds)) fs.mkdirSync(dir, { recursive: true });
 // for the shapes to agree, then report what still differs.
 async function converged(reference, current, ms = 30_000) {
   const deadline = performance.now() + ms;
-  let diff;
-  while ((diff = compare(reference(), current())).length && performance.now() < deadline) await sleep(500);
+  let diff = compare(reference(), current());
+  while (diff.length && performance.now() < deadline) {
+    await sleep(500);
+    diff = compare(reference(), current());
+  }
   return diff;
 }
 
@@ -161,6 +164,7 @@ function open(s, command, args) {
   // Tall enough that the user's footer widgets and a turn's output leave the editor on screen.
   s.tty.resize(120, 60);
   s.titleTimer = setInterval(() => {
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: matches OSC 0/2 terminal title escapes
     const titles = [...s.tty.trace().raw.matchAll(/\x1b\][02];([^\x07\x1b]*)(?:\x07|\x1b\\)/g)];
     if (titles.length) s.title = titles.at(-1)[1];
   }, 100);

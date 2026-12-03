@@ -8,6 +8,13 @@
   "formatter": { "enabled": true, "indentStyle": "space", "indentWidth": 2, "lineWidth": 120 },
   "javascript": { "formatter": { "quoteStyle": "single", "arrowParentheses": "asNeeded" } },
   "linter": { "enabled": true, "rules": { "preset": "recommended" } },
+  "overrides": [
+    {
+      // Stand-ins for third-party extensions (e.g. `function (pi: any)`): keep them shaped like real extension code.
+      "includes": ["host/test/fixtures/isolate/ext/**", "host/test/fixtures/isolate/reload/**"],
+      "linter": { "enabled": false }
+    }
+  ],
   // Import sorting would reorder side-effect imports; keep authored order.
   "assist": { "enabled": false }
 }

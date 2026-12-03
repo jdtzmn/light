@@ -56,8 +56,12 @@ for (const file of files) {
   for (const sid of [undefined, 'A', 'B']) {
     const { extension, errors } = await load(sid, file);
     loaded[name][sid ?? 'pi'] = extension;
-    (out.shapes[name] ??= {})[sid ?? 'pi'] = shape(extension);
-    if (errors.length) (out.errors[name] ??= {})[sid ?? 'pi'] = errors;
+    out.shapes[name] ??= {};
+    out.shapes[name][sid ?? 'pi'] = shape(extension);
+    if (errors.length) {
+      out.errors[name] ??= {};
+      out.errors[name][sid ?? 'pi'] = errors;
+    }
   }
 }
 out.registryFiles = Object.fromEntries(

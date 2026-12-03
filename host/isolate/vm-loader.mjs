@@ -253,18 +253,17 @@ function builtinNamespace(S, pkg, name) {
 const sessions = new Map(); // sid -> registry
 export function registry(sid) {
   let S = sessions.get(sid);
-  if (!S)
-    sessions.set(
+  if (!S) {
+    S = {
       sid,
-      (S = {
-        sid,
-        records: new Map(),
-        evaluated: new Set(),
-        requireCache: { __proto__: null },
-        builtins: new Map(),
-        factories: new Map(),
-      }),
-    );
+      records: new Map(),
+      evaluated: new Set(),
+      requireCache: { __proto__: null },
+      builtins: new Map(),
+      factories: new Map(),
+    };
+    sessions.set(sid, S);
+  }
   return S;
 }
 // clearExtensionCache() in this session (its /reload): the next cached loads evaluate the extensions again.

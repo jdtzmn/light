@@ -20,9 +20,16 @@ async function finalScreen(sandbox, tty, description, predicate) {
     `${description}, then a stable screen`,
     () => {
       const value = tty.cells();
-      if (!predicate(value)) return void (last = undefined);
+      if (!predicate(value)) {
+        last = undefined;
+        return;
+      }
       const key = JSON.stringify(value);
-      if (key !== last) return void ([last, since] = [key, performance.now()]);
+      if (key !== last) {
+        last = key;
+        since = performance.now();
+        return;
+      }
       if (performance.now() - since >= 500) return value;
     },
     { ms: 20000, diagnostic: () => JSON.stringify(tty.screen()) },
