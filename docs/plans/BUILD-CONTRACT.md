@@ -33,9 +33,9 @@ The default host is **one dedicated Pi Node process per session, on its own PTY,
 
 ## Broker → host contract
 
-`LIGHT_HOST_MODEL` picks the host: `dedicated` (default) or `worker`. With real extensions the worker host saves no memory per session (docs/benchmarks/host-bakeoff-extensions-2026-12-01.md).
+`LIGHT_HOST_MODEL` picks the host: `dedicated` (default), `worker` or `shared`. With real extensions the worker host saves no memory per session (docs/benchmarks/host-bakeoff-extensions-2026-12-01.md).
 
-**Worker (default).** The broker runs a pool of shards, `$LIGHT_NODE $LIGHT_WORKER_HOST(=host/worker-host.mjs)`, each
+**Worker.** The broker runs a pool of shards, `$LIGHT_NODE $LIGHT_WORKER_HOST(=host/worker-host.mjs)`, each
 holding at most `LIGHT_SESSIONS_PER_HOST` (default 5) sessions as Node workers. A new shard starts when every shard is
 full; an empty shard stops. Protocol on the shard's `LIGHT_HOST_CONTROL` is documented at the top of
 `host/worker-host.mjs`: `spawn` creates, one long-lived `attach` connection per session carries terminal bytes, `resize`
@@ -44,6 +44,15 @@ code. `hostPid` in grants and `list` is the shard pid. If a shard process dies, 
 file exists is relaunched into one new shard with its reported `--session <file>` argv; its writer gets a new `grant`
 (higher epoch, `light` follows it) and a cleared screen, and input sent under the old epoch is dropped. Sessions
 without a session file exit with the shard's status (128+signal). There is no idle relaunch.
+
+**Shared.** Placement, crash relaunch and the shard protocol are the worker model's, but the shard is
+`$LIGHT_NODE --experimental-vm-modules --experimental-import-meta-resolve $LIGHT_SHARED_HOST(=host/shared-host.mjs)`
+and holds at most `LIGHT_SESSIONS_PER_HOST` (default 50) sessions on its one thread. Each session is stock Pi
+(`main()` from the unbundled dist, never `dist/bundle`) routed by an AsyncLocalStorage store: `process.stdin/stdout/stderr`,
+`process.env`, `process.cwd()`, `process.exit`, `fs.writeSync(1|2)` and `tty.isatty` answer for the calling session;
+extensions load per session through `host/isolate/`. `spawn` replies `{ok, session, pid}` (the shard pid). Only the
+shard receives signals; SIGTERM/SIGINT/SIGHUP quit every session like the worker host. `LIGHT_SHARED_SESSION` (tests
+only) swaps the per-session program.
 
 **Dedicated.** Broker spawns `$LIGHT_NODE $LIGHT_PI_HOST(=host/light-host.mjs) ...piArgs` on a fresh PTY (setsid + controlling tty)
 with env:
