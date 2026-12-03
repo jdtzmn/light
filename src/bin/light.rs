@@ -240,12 +240,13 @@ fn exchange(request: &Value, expected: &str, start: bool) -> io::Result<(UnixStr
             return Err(protocol("unsupported broker protocol version"));
         }
         // lightd takes its settings from whichever `light` started it.
+        let wanted = env::var("LIGHT_HOST_MODEL").unwrap_or_else(|_| "dedicated".into());
         if start
-            && let (Some(running), Ok(wanted)) = (hello["model"].as_str(), env::var("LIGHT_HOST_MODEL"))
+            && let Some(running) = hello["model"].as_str()
             && running != wanted
         {
             eprintln!(
-                "light: lightd is running {running} hosts; LIGHT_HOST_MODEL={wanted} and other lightd settings apply when it next starts"
+                "light: lightd is running {running} hosts, not {wanted}; LIGHT_HOST_MODEL and other lightd settings apply when it next starts"
             );
         }
         wire::write_frame(&mut socket, request)?;

@@ -108,14 +108,17 @@ impl Daemon {
         command
     }
 
-    /// A clean environment configuring lightd, whether a test or `light` starts it.
+    /// A clean environment configuring lightd, whether a test or `light` starts it. An empty `model`
+    /// leaves LIGHT_HOST_MODEL unset.
     fn environment<'a>(command: &'a mut Command, dir: &Path, model: &str) -> &'a mut Command {
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        command.env_clear();
+        if !model.is_empty() {
+            command.env("LIGHT_HOST_MODEL", model);
+        }
         command
-            .env_clear()
             .env("LIGHT_SOCKET", dir.join("s"))
             .env("LIGHT_NODE", node())
-            .env("LIGHT_HOST_MODEL", model)
             .env("LIGHT_PI_HOST", fixtures.join("stub-host.mjs"))
             .env("LIGHT_WORKER_HOST", fixtures.join("stub-shard.mjs"))
             .env("LIGHT_SHARED_HOST", fixtures.join("stub-shared.mjs"))
@@ -965,8 +968,9 @@ fn light_reports_why_lightd_did_not_start() {
 
 #[test]
 fn light_warns_when_lightd_runs_another_host_model() {
-    let mut daemon = Daemon::start("dedicated");
-    daemon.model = "shared".into();
+    let mut daemon = Daemon::start("shared");
+    // Unset means dedicated hosts.
+    daemon.model = String::new();
     let mut pty = Pty::open();
     let client = pty.spawn(&daemon, &[], None);
     pty.wait_for("ready size 77x22");
@@ -975,7 +979,7 @@ fn light_warns_when_lightd_runs_another_host_model() {
     assert!(output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("lightd is running dedicated hosts; LIGHT_HOST_MODEL=shared"),
+        stderr.contains("lightd is running shared hosts, not dedicated;"),
         "{stderr}"
     );
 }
