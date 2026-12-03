@@ -198,6 +198,15 @@ python3 benchmarks/chart.py benchmarks/results/<run>.json --extensions 20 --out 
 python3 -m unittest discover -s benchmarks  # chart tests
 ```
 
+## CI
+
+[`benchmark.yml`](../.github/workflows/benchmark.yml) runs `matrix/ci.json` on every `v*` tag and on demand
+(`gh workflow run benchmark.yml --ref <branch>`), on the free `macos-15` runner (about 7 GB, so at most 15
+sessions; startup times there are noisy and latency is not measured). A run where every cell passed commits its
+JSON and report to `results/` on the [`benchmarks`](https://github.com/jdtzmn/light/tree/benchmarks) branch and
+redraws `memory.svg` there, which the top-level README shows. A run with a failed cell keeps its output only as a
+workflow artifact. Nothing is committed to `main`.
+
 ## Why a custom runner
 
 No benchmark library measures what this needs: the memory of a whole process tree (including detached daemons)
