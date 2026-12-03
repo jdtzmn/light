@@ -909,6 +909,7 @@ fn a_light_whose_lightd_loses_the_race_keeps_the_winners_log() {
     let lock = fs::OpenOptions::new()
         .write(true)
         .create(true)
+        .truncate(false)
         .mode(0o600)
         .open(daemon.dir.join("s.lock"))
         .unwrap();
