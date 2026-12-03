@@ -574,7 +574,8 @@ all_hosts!(
     oversized_frame_is_rejected_and_broker_keeps_serving,
     sigterm_quits_hosts_and_removes_socket,
     cli_new_detach_key_and_attach,
-    sessions_are_numbered_and_resolved_by_reference
+    sessions_are_numbered_and_resolved_by_reference,
+    lightd_exits_after_its_last_session
 );
 
 #[test]
@@ -588,6 +589,24 @@ fn refuses_shared_socket_directory() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+fn lightd_exits_after_its_last_session(model: &str) {
+    let mut daemon = Daemon::start(model);
+    let (conn, _, _) = daemon.create(&[], json!({}), 80, 24);
+    let hosts = daemon.hosts();
+    assert!(!hosts.is_empty());
+    let killed = daemon.light(&["kill", "1"]);
+    assert_eq!(killed["op"], "ok", "{killed}");
+    drop(conn);
+    let mut child = daemon.child.take().unwrap();
+    until("lightd to exit", || child.try_wait().unwrap().is_some());
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(!daemon.socket().exists());
+    for pid in hosts {
+        assert!(!alive(pid), "host {pid} outlived lightd");
+    }
 }
 
 fn sigterm_quits_hosts_and_removes_socket(model: &str) {

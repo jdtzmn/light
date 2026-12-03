@@ -33,6 +33,8 @@ const REDRAW_LIMIT: usize = 512 * 1024;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
 const IO_CHUNK: usize = 16 * 1024;
+/// How long a used broker lingers with no sessions and no clients before it exits.
+const IDLE_EXIT: Duration = Duration::from_secs(3);
 static STOP_REQUESTS: AtomicUsize = AtomicUsize::new(0);
 
 type ClientId = u64;
@@ -314,6 +316,9 @@ struct Broker {
     serial: u64,
     numbers: u64,
     stopping: bool,
+    // Set once a client connects, so a hand-started lightd waits for its first use.
+    used: bool,
+    idle_since: Option<Instant>,
 }
 
 extern "C" fn stop(_: libc::c_int) {
@@ -339,6 +344,8 @@ pub fn run() -> io::Result<()> {
         serial: 0,
         numbers: 0,
         stopping: false,
+        used: false,
+        idle_since: None,
     };
     if broker.host.model == Model::Shared {
         broker.start_spare();
@@ -377,6 +384,9 @@ impl Broker {
                 for client in self.clients.values_mut() {
                     let _ = client.flush();
                 }
+                return Ok(());
+            }
+            if self.idle()? {
                 return Ok(());
             }
             let mut poll = Vec::new();
@@ -444,6 +454,21 @@ impl Broker {
         }
     }
 
+    /// Whether the broker has sat unused for `IDLE_EXIT`; exiting also stops the spare shard.
+    fn idle(&mut self) -> io::Result<bool> {
+        if !self.used || !self.sessions.is_empty() || !self.clients.is_empty() {
+            self.idle_since = None;
+            return Ok(false);
+        }
+        let since = *self.idle_since.get_or_insert_with(Instant::now);
+        if since.elapsed() < IDLE_EXIT {
+            return Ok(false);
+        }
+        // A client that connected just now keeps the broker alive.
+        self.accept()?;
+        Ok(self.clients.is_empty())
+    }
+
     fn accept(&mut self) -> io::Result<()> {
         for _ in 0..16 {
             match self.socket.listener.accept() {
@@ -452,6 +477,7 @@ impl Broker {
                         stream.set_nonblocking(true)?;
                         let id = self.next_id();
                         self.clients.insert(id, Client::new(stream));
+                        self.used = true;
                     }
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
