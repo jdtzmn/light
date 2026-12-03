@@ -12,7 +12,10 @@ pub fn socket_path() -> io::Result<PathBuf> {
         },
     };
     if !path.is_absolute() || path.file_name().is_none() || path.parent() == Some(std::path::Path::new("/")) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected an absolute light socket path in a private directory"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected an absolute light socket path in a private directory",
+        ));
     }
     Ok(path)
 }

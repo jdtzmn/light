@@ -16,7 +16,12 @@ pub(super) struct Size {
 
 impl Size {
     fn winsize(self) -> libc::winsize {
-        libc::winsize { ws_col: self.cols, ws_row: self.rows, ws_xpixel: 0, ws_ypixel: 0 }
+        libc::winsize {
+            ws_col: self.cols,
+            ws_row: self.rows,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        }
     }
 
     pub fn valid(self) -> bool {
@@ -34,14 +39,25 @@ impl Pty {
     pub fn spawn(mut command: Command, size: Size) -> io::Result<Self> {
         let (mut master, mut slave) = (-1, -1);
         let mut size = size.winsize();
-        check(unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), &mut size) })?;
+        check(unsafe {
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut size,
+            )
+        })?;
         let (master, slave) = unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) };
         for fd in [master.as_raw_fd(), slave.as_raw_fd()] {
             check(unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) })?;
         }
         let flags = check(unsafe { libc::fcntl(master.as_raw_fd(), libc::F_GETFL) })?;
         check(unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) })?;
-        command.stdin(Stdio::from(slave.try_clone()?)).stdout(Stdio::from(slave.try_clone()?)).stderr(Stdio::from(slave));
+        command
+            .stdin(Stdio::from(slave.try_clone()?))
+            .stdout(Stdio::from(slave.try_clone()?))
+            .stderr(Stdio::from(slave));
         // The stdio dup happens before pre_exec: fd 0 is the slave for this new session.
         unsafe {
             command.pre_exec(|| {
@@ -51,7 +67,11 @@ impl Pty {
             });
         }
         let child = command.spawn()?;
-        Ok(Self { master, child, exit: None })
+        Ok(Self {
+            master,
+            child,
+            exit: None,
+        })
     }
 
     pub fn resize(&self, size: Size) -> io::Result<()> {
@@ -63,7 +83,9 @@ impl Pty {
     }
 
     pub fn exit_code(&mut self) -> io::Result<Option<i32>> {
-        if self.exit.is_none() && let Some(status) = self.child.try_wait()? {
+        if self.exit.is_none()
+            && let Some(status) = self.child.try_wait()?
+        {
             self.exit = Some(status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0)));
         }
         Ok(self.exit)
@@ -94,5 +116,9 @@ impl Drop for Pty {
 }
 
 fn check(result: libc::c_int) -> io::Result<libc::c_int> {
-    if result < 0 { Err(io::Error::last_os_error()) } else { Ok(result) }
+    if result < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(result)
+    }
 }

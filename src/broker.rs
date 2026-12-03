@@ -7,15 +7,21 @@ use crate::wire::{self, Decoder};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use host::{Control, Host, Launch, Model, Prepared, Report};
 use pty::{Pty, Size};
-use shard::{Remote, Shard};
 use serde_json::{Value, json};
+use shard::{Remote, Shard};
 use std::{
     collections::{BTreeMap, VecDeque},
     fs,
     io::{self, Read, Write},
-    os::{fd::{AsRawFd, RawFd}, unix::net::UnixStream},
+    os::{
+        fd::{AsRawFd, RawFd},
+        unix::net::UnixStream,
+    },
     path::PathBuf,
-    sync::{atomic::{AtomicUsize, Ordering}, mpsc::{Receiver, TryRecvError}},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc::{Receiver, TryRecvError},
+    },
     time::{Duration, Instant},
 };
 
@@ -34,7 +40,10 @@ type SessionId = u64;
 type ShardId = u64;
 
 #[derive(Clone, Copy, PartialEq)]
-struct Writer { client: ClientId, epoch: u64 }
+struct Writer {
+    client: ClientId,
+    epoch: u64,
+}
 
 struct Packet {
     wire: Vec<u8>,
@@ -58,17 +67,32 @@ struct Client {
 
 impl Client {
     fn new(stream: UnixStream) -> Self {
-        Self { stream, decoder: Decoder::default(), hello: false, deadline: Some(Instant::now() + FRAME_TIMEOUT),
-            out: VecDeque::new(), queued: 0, attachment: None, pending_attach: false, closing: false, progress: Instant::now() }
+        Self {
+            stream,
+            decoder: Decoder::default(),
+            hello: false,
+            deadline: Some(Instant::now() + FRAME_TIMEOUT),
+            out: VecDeque::new(),
+            queued: 0,
+            attachment: None,
+            pending_attach: false,
+            closing: false,
+            progress: Instant::now(),
+        }
     }
 
     fn send(&mut self, value: Value, epoch: Option<u64>) -> bool {
-        let Ok(wire) = wire::encode(&value) else { self.closing = true; return false };
+        let Ok(wire) = wire::encode(&value) else {
+            self.closing = true;
+            return false;
+        };
         if self.closing || self.queued + wire.len() > OUTPUT_LIMIT {
             self.closing = true;
             return false;
         }
-        if self.out.is_empty() { self.progress = Instant::now(); }
+        if self.out.is_empty() {
+            self.progress = Instant::now();
+        }
         self.queued += wire.len();
         self.out.push_back(Packet { wire, sent: 0, epoch });
         true
@@ -84,7 +108,9 @@ impl Client {
         let mut budget = IO_CHUNK * 4;
         while let Some(packet) = self.out.front_mut() {
             let remaining = &packet.wire[packet.sent..];
-            if budget == 0 { break; }
+            if budget == 0 {
+                break;
+            }
             match self.stream.write(&remaining[..remaining.len().min(budget)]) {
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
                 Ok(written) => {
@@ -109,13 +135,20 @@ impl Client {
             if packet.epoch == Some(epoch) && packet.sent == 0 {
                 self.queued -= packet.wire.len();
                 false
-            } else { true }
+            } else {
+                true
+            }
         });
     }
 }
 
 enum Action {
-    Attach { size: Size, redraw: Vec<Vec<u8>>, bytes: usize, overflow: bool },
+    Attach {
+        size: Size,
+        redraw: Vec<Vec<u8>>,
+        bytes: usize,
+        overflow: bool,
+    },
     Control,
     Quit,
 }
@@ -136,9 +169,20 @@ struct Quit {
 /// Where a session's Pi runs: its own host process on a PTY, or a worker in a shard. A session waits
 /// in Starting, keeping its input, until its shard listens.
 enum Term {
-    Pty { pty: Pty, control: PathBuf },
-    Shard { shard: ShardId, pid: u32, remote: Remote },
-    Starting { shard: ShardId, pid: u32, argv: Vec<String> },
+    Pty {
+        pty: Pty,
+        control: PathBuf,
+    },
+    Shard {
+        shard: ShardId,
+        pid: u32,
+        remote: Remote,
+    },
+    Starting {
+        shard: ShardId,
+        pid: u32,
+        argv: Vec<String>,
+    },
 }
 
 impl Term {
@@ -168,13 +212,21 @@ impl Session {
     fn info(&self, op: &str) -> Value {
         let mut value = json!({"op":op,"id":self.id,"attached":self.writer.is_some(),
             "renderer":self.report.renderer,"activity":self.report.activity,"hostPid":self.pid()});
-        if let Some(reason) = &self.report.reason { value["reason"] = json!(reason); }
+        if let Some(reason) = &self.report.reason {
+            value["reason"] = json!(reason);
+        }
         value
     }
 
     fn start(&mut self, client: Option<ClientId>, action: Action, op: &'static str) -> io::Result<()> {
-        if self.work.is_some() || self.starting() { return Err(io::Error::other(wire::BUSY)); }
-        self.work = Some(Work { client, action, result: self.control.request(op)? });
+        if self.work.is_some() || self.starting() {
+            return Err(io::Error::other(wire::BUSY));
+        }
+        self.work = Some(Work {
+            client,
+            action,
+            result: self.control.request(op)?,
+        });
         Ok(())
     }
 
@@ -183,7 +235,10 @@ impl Session {
     }
 
     fn pid(&self) -> u32 {
-        match &self.term { Term::Pty { pty, .. } => pty.pid(), Term::Shard { pid, .. } | Term::Starting { pid, .. } => *pid }
+        match &self.term {
+            Term::Pty { pty, .. } => pty.pid(),
+            Term::Shard { pid, .. } | Term::Starting { pid, .. } => *pid,
+        }
     }
 
     fn fd(&self) -> RawFd {
@@ -207,7 +262,11 @@ impl Session {
         self.launch.size = size;
         match &self.term {
             Term::Pty { pty, .. } => pty.resize(size),
-            Term::Shard { .. } => { self.control.notify(json!({"op":"resize","columns":size.cols,"rows":size.rows})); Ok(()) }
+            Term::Shard { .. } => {
+                self.control
+                    .notify(json!({"op":"resize","columns":size.cols,"rows":size.rows}));
+                Ok(())
+            }
             // The spawn carries the size.
             Term::Starting { .. } => Ok(()),
         }
@@ -231,7 +290,10 @@ impl Session {
     }
 
     fn shard(&self) -> Option<ShardId> {
-        match self.term { Term::Shard { shard, .. } | Term::Starting { shard, .. } => Some(shard), Term::Pty { .. } => None }
+        match self.term {
+            Term::Shard { shard, .. } | Term::Starting { shard, .. } => Some(shard),
+            Term::Pty { .. } => None,
+        }
     }
 }
 
@@ -247,7 +309,9 @@ struct Broker {
     stopping: bool,
 }
 
-extern "C" fn stop(_: libc::c_int) { STOP_REQUESTS.fetch_add(1, Ordering::Relaxed); }
+extern "C" fn stop(_: libc::c_int) {
+    STOP_REQUESTS.fetch_add(1, Ordering::Relaxed);
+}
 
 pub fn run() -> io::Result<()> {
     for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
@@ -258,13 +322,28 @@ pub fn run() -> io::Result<()> {
     let socket = private::Socket::bind(&crate::socket_path()?)?;
     let host = Host::resolve(socket.parent())?;
     let runtime = private::Workspace::create(socket.parent())?;
-    let mut broker = Broker { sessions: BTreeMap::new(), shards: BTreeMap::new(), clients: BTreeMap::new(), host, runtime, socket, serial: 0, stopping: false };
-    if broker.host.model == Model::Shared { broker.start_spare(); }
+    let mut broker = Broker {
+        sessions: BTreeMap::new(),
+        shards: BTreeMap::new(),
+        clients: BTreeMap::new(),
+        host,
+        runtime,
+        socket,
+        serial: 0,
+        stopping: false,
+    };
+    if broker.host.model == Model::Shared {
+        broker.start_spare();
+    }
     broker.event_loop()
 }
 
 #[derive(Clone, Copy)]
-enum Source { Listener, Client(ClientId), Pty(SessionId) }
+enum Source {
+    Listener,
+    Client(ClientId),
+    Pty(SessionId),
+}
 
 impl Broker {
     fn next_id(&mut self) -> u64 {
@@ -278,12 +357,18 @@ impl Broker {
             if stops != 0 && !self.stopping {
                 self.stopping = true;
                 for session in self.sessions.values_mut() {
-                    session.quit.get_or_insert(Quit { client: None, deadline: Instant::now() + QUIT_TIMEOUT,
-                        requested: false, forced: false });
+                    session.quit.get_or_insert(Quit {
+                        client: None,
+                        deadline: Instant::now() + QUIT_TIMEOUT,
+                        requested: false,
+                        forced: false,
+                    });
                 }
             }
             if self.stopping && self.sessions.is_empty() {
-                for client in self.clients.values_mut() { let _ = client.flush(); }
+                for client in self.clients.values_mut() {
+                    let _ = client.flush();
+                }
                 return Ok(());
             }
             let mut poll = Vec::new();
@@ -292,34 +377,56 @@ impl Broker {
                 poll.push(libc::pollfd { fd, events, revents: 0 });
                 sources.push(source);
             };
-            if !self.stopping { watch(Source::Listener, self.socket.listener.as_raw_fd(), libc::POLLIN); }
+            if !self.stopping {
+                watch(Source::Listener, self.socket.listener.as_raw_fd(), libc::POLLIN);
+            }
             for (&id, client) in &self.clients {
                 let mut events = libc::POLLIN;
-                if !client.out.is_empty() { events |= libc::POLLOUT; }
+                if !client.out.is_empty() {
+                    events |= libc::POLLOUT;
+                }
                 watch(Source::Client(id), client.stream.as_raw_fd(), events);
             }
             for (&id, session) in &self.sessions {
-                if session.pty_closed { continue; }
-                let backlogged = session.writer.and_then(|writer| self.clients.get(&writer.client)).is_some_and(Client::backlogged);
+                if session.pty_closed {
+                    continue;
+                }
+                let backlogged = session
+                    .writer
+                    .and_then(|writer| self.clients.get(&writer.client))
+                    .is_some_and(Client::backlogged);
                 let mut events = if backlogged { 0 } else { libc::POLLIN };
                 // Input typed into a napped host waits for the wake it triggered.
-                if !session.input.is_empty() && session.report.renderer != "napped" { events |= libc::POLLOUT; }
+                if !session.input.is_empty() && session.report.renderer != "napped" {
+                    events |= libc::POLLOUT;
+                }
                 watch(Source::Pty(id), session.fd(), events);
             }
             let n = unsafe { libc::poll(poll.as_mut_ptr(), poll.len() as libc::nfds_t, 20) };
             if n < 0 {
                 let error = io::Error::last_os_error();
-                if error.kind() == io::ErrorKind::Interrupted { continue; }
+                if error.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
                 return Err(error);
             }
             for (source, fd) in sources.into_iter().zip(poll) {
-                if fd.revents == 0 { continue; }
+                if fd.revents == 0 {
+                    continue;
+                }
                 match source {
                     Source::Listener => self.accept()?,
                     Source::Client(id) => {
-                        if fd.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 { self.read_client(id); }
-                        if fd.revents & libc::POLLOUT != 0 && let Some(client) = self.clients.get_mut(&id)
-                            && !client.closing && client.flush().is_err() { client.closing = true; }
+                        if fd.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
+                            self.read_client(id);
+                        }
+                        if fd.revents & libc::POLLOUT != 0
+                            && let Some(client) = self.clients.get_mut(&id)
+                            && !client.closing
+                            && client.flush().is_err()
+                        {
+                            client.closing = true;
+                        }
                     }
                     Source::Pty(id) => self.pty_event(id, fd.revents),
                 }
@@ -340,7 +447,12 @@ impl Broker {
                     }
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted || error.kind() == io::ErrorKind::ConnectionAborted => continue,
+                Err(error)
+                    if error.kind() == io::ErrorKind::Interrupted
+                        || error.kind() == io::ErrorKind::ConnectionAborted =>
+                {
+                    continue;
+                }
                 Err(error) => return Err(error),
             }
         }
@@ -350,24 +462,36 @@ impl Broker {
     fn read_client(&mut self, id: ClientId) {
         let mut buffer = [0; IO_CHUNK];
         let client = self.clients.get_mut(&id).unwrap();
-        if client.closing { return; }
+        if client.closing {
+            return;
+        }
         let count = match client.stream.read(&mut buffer) {
-            Ok(0) => { client.closing = true; return; }
+            Ok(0) => {
+                client.closing = true;
+                return;
+            }
             Ok(count) => count,
             Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => return,
-            Err(_) => { client.closing = true; return; }
+            Err(_) => {
+                client.closing = true;
+                return;
+            }
         };
         let mut bytes = &buffer[..count];
         while !bytes.is_empty() {
             let client = self.clients.get_mut(&id).unwrap();
-            if client.closing { return; }
+            if client.closing {
+                return;
+            }
             match client.decoder.read(&mut bytes) {
                 Ok(Some(frame)) => {
                     client.deadline = None;
                     self.handle(id, frame);
                 }
                 Ok(None) => {
-                    if client.decoder.partial() { client.deadline.get_or_insert(Instant::now() + FRAME_TIMEOUT); }
+                    if client.decoder.partial() {
+                        client.deadline.get_or_insert(Instant::now() + FRAME_TIMEOUT);
+                    }
                 }
                 Err(_) => {
                     client.send(json!({"op":"error","message":"invalid light frame"}), None);
@@ -381,11 +505,16 @@ impl Broker {
 
     fn reap_clients(&mut self) {
         let now = Instant::now();
-        let dead: Vec<_> = self.clients.iter().filter_map(|(&id, c)|
-            (c.closing || c.deadline.is_some_and(|deadline| deadline <= now)).then_some(id)).collect();
+        let dead: Vec<_> = self
+            .clients
+            .iter()
+            .filter_map(|(&id, c)| (c.closing || c.deadline.is_some_and(|deadline| deadline <= now)).then_some(id))
+            .collect();
         for id in dead {
             let client = self.clients.remove(&id).unwrap();
-            if let Some((session, _)) = client.attachment { self.release(session, None); }
+            if let Some((session, _)) = client.attachment {
+                self.release(session, None);
+            }
         }
     }
 
@@ -418,11 +547,15 @@ impl Broker {
             "input" | "resize" => self.terminal(client, op, &frame),
             "detach" => self.detach(client, &frame),
             "list" => {
-                let sessions: Vec<_> = self.sessions.values().map(|s| {
-                    let mut entry = s.info("status");
-                    entry.as_object_mut().unwrap().remove("op");
-                    entry
-                }).collect();
+                let sessions: Vec<_> = self
+                    .sessions
+                    .values()
+                    .map(|s| {
+                        let mut entry = s.info("status");
+                        entry.as_object_mut().unwrap().remove("op");
+                        entry
+                    })
+                    .collect();
                 self.send(client, json!({"op":"list","sessions":sessions}));
                 Ok(())
             }
@@ -433,62 +566,128 @@ impl Broker {
             "kill" => self.kill(client, &frame),
             _ => Err("unknown light operation".into()),
         };
-        if let Err(reason) = result { self.error(client, reason); }
+        if let Err(reason) = result {
+            self.error(client, reason);
+        }
     }
 
     fn available(&self, client: ClientId) -> Result<(), String> {
         let client = &self.clients[&client];
-        if client.attachment.is_some() || client.pending_attach { Err("detach before requesting another attachment".into()) }
-        else if client.queued > OUTPUT_LIMIT / 4 { Err("read queued replies before requesting an attachment".into()) }
-        else { Ok(()) }
+        if client.attachment.is_some() || client.pending_attach {
+            Err("detach before requesting another attachment".into())
+        } else if client.queued > OUTPUT_LIMIT / 4 {
+            Err("read queued replies before requesting an attachment".into())
+        } else {
+            Ok(())
+        }
     }
 
     fn create(&mut self, client: ClientId, frame: Value) -> Result<(), String> {
         self.available(client)?;
-        if self.sessions.len() >= MAX_SESSIONS { return Err("session limit reached".into()); }
+        if self.sessions.len() >= MAX_SESSIONS {
+            return Err("session limit reached".into());
+        }
         let launch: Launch = serde_json::from_value(frame).map_err(|_| "invalid launch request")?;
         let slot = self.next_id();
         let id = format!("{}-{slot:x}", self.runtime.0.file_name().unwrap().to_string_lossy());
-        let launch = self.host.prepare(launch, &id).map_err(|_| "invalid or unavailable launch configuration")?;
+        let launch = self
+            .host
+            .prepare(launch, &id)
+            .map_err(|_| "invalid or unavailable launch configuration")?;
         let launched = match self.host.model {
             Model::Dedicated => {
                 let control = self.runtime.0.join(format!("{slot:x}"));
-                let command = self.host.command(&launch, &control).map_err(|_| "invalid or unavailable launch configuration")?;
-                Pty::spawn(command, launch.size).and_then(|pty| Ok((Control::new(control.clone(), None)?, Term::Pty { pty, control })))
+                let command = self
+                    .host
+                    .command(&launch, &control)
+                    .map_err(|_| "invalid or unavailable launch configuration")?;
+                Pty::spawn(command, launch.size)
+                    .and_then(|pty| Ok((Control::new(control.clone(), None)?, Term::Pty { pty, control })))
             }
             Model::Worker | Model::Shared => {
-                let shard = self.shards.keys().copied().find(|&shard| self.load(shard) < self.host.per_shard);
+                let shard = self
+                    .shards
+                    .keys()
+                    .copied()
+                    .find(|&shard| self.load(shard) < self.host.per_shard);
                 self.place(&id, &launch, &launch.argv, shard)
             }
         };
         let (control, term) = launched.map_err(|error| format!("could not launch Pi host: {error}"))?;
-        self.sessions.insert(slot, Session { id, launch, control, term, writer: None, input: VecDeque::new(),
-            report: Report { ok: true, renderer: "awake".into(), activity: "unknown".into(), reason: None },
-            work: None, quit: None, pty_closed: false });
+        self.sessions.insert(
+            slot,
+            Session {
+                id,
+                launch,
+                control,
+                term,
+                writer: None,
+                input: VecDeque::new(),
+                report: Report {
+                    ok: true,
+                    renderer: "awake".into(),
+                    activity: "unknown".into(),
+                    reason: None,
+                },
+                work: None,
+                quit: None,
+                pty_closed: false,
+            },
+        );
         self.grant(client, slot);
         Ok(())
     }
 
     fn load(&self, shard: ShardId) -> usize {
-        self.sessions.values().filter(|session| session.shard() == Some(shard)).count()
+        self.sessions
+            .values()
+            .filter(|session| session.shard() == Some(shard))
+            .count()
     }
 
     /// Starts a session in `shard`, or in a new shard when that is None.
-    fn place(&mut self, id: &str, launch: &Prepared, argv: &[String], shard: Option<ShardId>) -> io::Result<(Control, Term)> {
+    fn place(
+        &mut self,
+        id: &str,
+        launch: &Prepared,
+        argv: &[String],
+        shard: Option<ShardId>,
+    ) -> io::Result<(Control, Term)> {
         let shard = match shard {
             Some(shard) => shard,
             None => {
                 let shard = self.next_id();
-                self.shards.insert(shard, Shard::start(&self.host, self.runtime.0.join(format!("w{shard:x}")))?);
+                self.shards.insert(
+                    shard,
+                    Shard::start(&self.host, self.runtime.0.join(format!("w{shard:x}")))?,
+                );
                 shard
             }
         };
         let host = &self.shards[&shard];
         let placed = Control::new(host.control.clone(), Some(id.into())).and_then(|control| {
-            if !host.ready { return Ok((control, Term::Starting { shard, pid: host.pid(), argv: argv.to_vec() })); }
-            Ok((control, Term::Shard { shard, pid: host.pid(), remote: host.spawn(id, launch, argv)? }))
+            if !host.ready {
+                return Ok((
+                    control,
+                    Term::Starting {
+                        shard,
+                        pid: host.pid(),
+                        argv: argv.to_vec(),
+                    },
+                ));
+            }
+            Ok((
+                control,
+                Term::Shard {
+                    shard,
+                    pid: host.pid(),
+                    remote: host.spawn(id, launch, argv)?,
+                },
+            ))
         });
-        if placed.is_err() && self.load(shard) == 0 { self.shards.remove(&shard); }
+        if placed.is_err() && self.load(shard) == 0 {
+            self.shards.remove(&shard);
+        }
         placed
     }
 
@@ -497,7 +696,9 @@ impl Broker {
     fn start_spare(&mut self) {
         let shard = self.next_id();
         match Shard::start(&self.host, self.runtime.0.join(format!("w{shard:x}"))) {
-            Ok(spare) => { self.shards.insert(shard, spare); }
+            Ok(spare) => {
+                self.shards.insert(shard, spare);
+            }
             Err(error) => eprintln!("lightd: spare shard did not start: {error}"),
         }
     }
@@ -515,8 +716,12 @@ impl Broker {
         }
         let mut failed = Vec::new();
         for (&slot, session) in &mut self.sessions {
-            let Term::Starting { shard, pid, argv } = &session.term else { continue };
-            if !ready.contains(shard) { continue; }
+            let Term::Starting { shard, pid, argv } = &session.term else {
+                continue;
+            };
+            if !ready.contains(shard) {
+                continue;
+            }
             let (shard, pid) = (*shard, *pid);
             match self.shards[&shard].spawn(&session.id, &session.launch, argv) {
                 Ok(remote) => session.term = Term::Shard { shard, pid, remote },
@@ -525,7 +730,10 @@ impl Broker {
         }
         for (slot, error) in failed {
             if let Some(writer) = self.sessions[&slot].writer {
-                self.output(writer, format!("light: could not launch Pi host: {error}\r\n").as_bytes());
+                self.output(
+                    writer,
+                    format!("light: could not launch Pi host: {error}\r\n").as_bytes(),
+                );
             }
             self.finish(slot, 1);
         }
@@ -534,9 +742,16 @@ impl Broker {
     fn target(&self, client: ClientId, frame: &Value) -> Result<SessionId, String> {
         if let Some(id) = frame.get("id") {
             let id = id.as_str().ok_or("invalid session id")?;
-            return self.sessions.iter().find_map(|(&slot, s)| (s.id == id).then_some(slot)).ok_or_else(|| "unknown session".into());
+            return self
+                .sessions
+                .iter()
+                .find_map(|(&slot, s)| (s.id == id).then_some(slot))
+                .ok_or_else(|| "unknown session".into());
         }
-        self.clients[&client].attachment.map(|(id, _)| id).ok_or_else(|| "expected a session id".into())
+        self.clients[&client]
+            .attachment
+            .map(|(id, _)| id)
+            .ok_or_else(|| "expected a session id".into())
     }
 
     fn attach(&mut self, client: ClientId, frame: &Value) -> Result<(), String> {
@@ -544,7 +759,9 @@ impl Broker {
         let slot = self.target(client, frame)?;
         let size = size(frame)?;
         let session = self.sessions.get_mut(&slot).unwrap();
-        if session.quit.is_some() || session.pty_closed { return Err("session is closing".into()); }
+        if session.quit.is_some() || session.pty_closed {
+            return Err("session is closing".into());
+        }
         if session.starting() {
             // Nothing drawn yet to redraw: hand the session over, at the new size.
             let _ = session.resize(size);
@@ -554,9 +771,18 @@ impl Broker {
         }
         // Resize before asking for the redraw so the host repaints at the new geometry; completion
         // resizes again (and reports failure) in case the old writer resized meanwhile.
-        if session.work.is_none() { let _ = session.resize(size); }
-        let action = Action::Attach { size, redraw: Vec::new(), bytes: 0, overflow: false };
-        session.start(Some(client), action, "redraw").map_err(|error| error.to_string())?;
+        if session.work.is_none() {
+            let _ = session.resize(size);
+        }
+        let action = Action::Attach {
+            size,
+            redraw: Vec::new(),
+            bytes: 0,
+            overflow: false,
+        };
+        session
+            .start(Some(client), action, "redraw")
+            .map_err(|error| error.to_string())?;
         self.clients.get_mut(&client).unwrap().pending_attach = true;
         Ok(())
     }
@@ -575,7 +801,9 @@ impl Broker {
         if let Some(session) = self.sessions.get_mut(&slot) {
             let old = session.writer.take();
             session.input.clear();
-            if let Some(old) = old && let Some(client) = self.clients.get_mut(&old.client) {
+            if let Some(old) = old
+                && let Some(client) = self.clients.get_mut(&old.client)
+            {
                 client.attachment = None;
                 client.discard_epoch(old.epoch);
                 if let Some(reason) = reason {
@@ -594,12 +822,16 @@ impl Broker {
             _ => return Err("stale attachment epoch".into()),
         }
         let session = self.sessions.get_mut(&slot).unwrap();
-        if session.pty_closed || session.quit.is_some() { return Err("session is closing".into()); }
+        if session.pty_closed || session.quit.is_some() {
+            return Err("session is closing".into());
+        }
         if op == "resize" {
             session.resize(size(frame)?).map_err(|_| "could not resize PTY")?;
         } else {
             let data = frame["data"].as_str().ok_or("expected base64 input")?;
-            if data.len() > INPUT_LIMIT.div_ceil(3) * 4 { return Err("input frame too large".into()); }
+            if data.len() > INPUT_LIMIT.div_ceil(3) * 4 {
+                return Err("input frame too large".into());
+            }
             let decoded = STANDARD.decode(data).map_err(|_| "invalid base64 input")?;
             if decoded.len() + session.input.len() > INPUT_LIMIT {
                 self.release(slot, Some("input queue exceeded"));
@@ -607,7 +839,9 @@ impl Broker {
             }
             session.input.extend(decoded);
             if session.report.renderer == "napped" && session.work.is_none() {
-                session.start(None, Action::Control, "wake").map_err(|_| "could not wake the Pi host")?;
+                session
+                    .start(None, Action::Control, "wake")
+                    .map_err(|_| "could not wake the Pi host")?;
             }
         }
         Ok(())
@@ -617,7 +851,8 @@ impl Broker {
         let slot = self.target(client, frame)?;
         let session = &self.sessions[&slot];
         if let Some(epoch) = frame.get("epoch")
-            && session.writer.map(|w| (w.client, w.epoch)) != epoch.as_u64().map(|e| (client, e)) {
+            && session.writer.map(|w| (w.client, w.epoch)) != epoch.as_u64().map(|e| (client, e))
+        {
             return Err("stale attachment epoch".into());
         }
         let same = session.writer.is_some_and(|writer| writer.client == client);
@@ -630,9 +865,12 @@ impl Broker {
     fn control(&mut self, client: ClientId, frame: &Value, op: &'static str) -> Result<(), String> {
         let slot = self.target(client, frame)?;
         let session = self.sessions.get_mut(&slot).unwrap();
-        if session.quit.is_some() { return Err("session is closing".into()); }
+        if session.quit.is_some() {
+            return Err("session is closing".into());
+        }
         if let Some(epoch) = frame.get("epoch")
-            && session.writer.map(|w| (w.client, w.epoch)) != epoch.as_u64().map(|e| (client, e)) {
+            && session.writer.map(|w| (w.client, w.epoch)) != epoch.as_u64().map(|e| (client, e))
+        {
             return Err("stale attachment epoch".into());
         }
         if op == "status" && session.starting() {
@@ -640,21 +878,32 @@ impl Broker {
             self.send(client, info);
             return Ok(());
         }
-        session.start(Some(client), Action::Control, op).map_err(|error| error.to_string())
+        session
+            .start(Some(client), Action::Control, op)
+            .map_err(|error| error.to_string())
     }
 
     fn kill(&mut self, client: ClientId, frame: &Value) -> Result<(), String> {
         let slot = self.target(client, frame)?;
         let session = self.sessions.get_mut(&slot).unwrap();
-        if session.quit.is_some() { return Err("session is already closing".into()); }
-        session.quit = Some(Quit { client: Some(client), deadline: Instant::now() + QUIT_TIMEOUT,
-            requested: false, forced: false });
+        if session.quit.is_some() {
+            return Err("session is already closing".into());
+        }
+        session.quit = Some(Quit {
+            client: Some(client),
+            deadline: Instant::now() + QUIT_TIMEOUT,
+            requested: false,
+            forced: false,
+        });
         Ok(())
     }
 
     fn output(&mut self, writer: Writer, data: &[u8]) {
         if let Some(client) = self.clients.get_mut(&writer.client) {
-            client.send(json!({"op":"output","epoch":writer.epoch,"data":STANDARD.encode(data)}), Some(writer.epoch));
+            client.send(
+                json!({"op":"output","epoch":writer.epoch,"data":STANDARD.encode(data)}),
+                Some(writer.epoch),
+            );
         }
     }
 
@@ -662,44 +911,82 @@ impl Broker {
         let mut buffer = [0; IO_CHUNK];
         for _ in 0..4 {
             let session = self.sessions.get_mut(&slot).unwrap();
-            if session.pty_closed { return true; }
+            if session.pty_closed {
+                return true;
+            }
             let read = match session.read(&mut buffer) {
-                Ok(0) => { session.pty_closed = true; return true; }
+                Ok(0) => {
+                    session.pty_closed = true;
+                    return true;
+                }
                 Ok(read) => read,
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => return true,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(_) => { session.pty_closed = true; return true; }
+                Err(_) => {
+                    session.pty_closed = true;
+                    return true;
+                }
             };
-            if let Some(Work { action: Action::Attach { redraw, bytes, overflow, .. }, .. }) = session.work.as_mut() {
+            if let Some(Work {
+                action:
+                    Action::Attach {
+                        redraw,
+                        bytes,
+                        overflow,
+                        ..
+                    },
+                ..
+            }) = session.work.as_mut()
+            {
                 if !*overflow && *bytes + read <= REDRAW_LIMIT {
                     *bytes += read;
                     redraw.push(buffer[..read].to_vec());
-                } else { *overflow = true; }
+                } else {
+                    *overflow = true;
+                }
             }
-            if let Some(writer) = session.writer { self.output(writer, &buffer[..read]); }
+            if let Some(writer) = session.writer {
+                self.output(writer, &buffer[..read]);
+            }
         }
         false
     }
 
     fn pty_event(&mut self, slot: SessionId, events: libc::c_short) {
-        if events & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 { self.drain_pty(slot); }
+        if events & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
+            self.drain_pty(slot);
+        }
         let session = self.sessions.get_mut(&slot).unwrap();
         if events & libc::POLLOUT != 0 && !session.pty_closed && !session.input.is_empty() {
             let (first, _) = session.input.as_slices();
             match session.term.write(first) {
-                Ok(written) => { session.input.drain(..written); }
+                Ok(written) => {
+                    session.input.drain(..written);
+                }
                 Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {}
-                Err(_) => { session.pty_closed = true; }
+                Err(_) => {
+                    session.pty_closed = true;
+                }
             }
         }
     }
 
     fn supervise(&mut self, force: bool) {
         // A second stop signal gives up on graceful quits; a shard dying takes its sessions with it below.
-        if force { for shard in self.shards.values_mut() { shard.kill(); } }
-        let dead: Vec<_> = self.shards.iter_mut().filter_map(|(&id, shard)| shard.exited().map(|code| (id, code))).collect();
+        if force {
+            for shard in self.shards.values_mut() {
+                shard.kill();
+            }
+        }
+        let dead: Vec<_> = self
+            .shards
+            .iter_mut()
+            .filter_map(|(&id, shard)| shard.exited().map(|code| (id, code)))
+            .collect();
         for (shard, code) in dead {
-            if self.load(shard) == 0 { eprintln!("lightd: spare shard exited with status {code}; shards now start on demand"); }
+            if self.load(shard) == 0 {
+                eprintln!("lightd: spare shard exited with status {code}; shards now start on demand");
+            }
             self.recover(shard, code);
         }
         self.start_shards();
@@ -707,18 +994,32 @@ impl Broker {
         for slot in slots {
             let session = self.sessions.get_mut(&slot).unwrap();
             // No Pi yet to quit gracefully.
-            if session.quit.is_some() && session.starting() { self.finish(slot, 1); continue; }
+            if session.quit.is_some() && session.starting() {
+                self.finish(slot, 1);
+                continue;
+            }
             if let Some(quit) = session.quit.as_mut() {
                 if force || Instant::now() >= quit.deadline {
-                    if !quit.forced { quit.forced = true; session.force(); }
+                    if !quit.forced {
+                        quit.forced = true;
+                        session.force();
+                    }
                 } else if !quit.requested && session.work.is_none() {
                     quit.requested = true;
                     let _ = session.start(None, Action::Quit, "quit");
                 }
             }
             match session.exit_code() {
-                Ok(Some(code)) => { if self.drain_pty(slot) { self.finish(slot, code); } continue; }
-                Err(_) => { self.finish(slot, 1); continue; }
+                Ok(Some(code)) => {
+                    if self.drain_pty(slot) {
+                        self.finish(slot, code);
+                    }
+                    continue;
+                }
+                Err(_) => {
+                    self.finish(slot, 1);
+                    continue;
+                }
                 Ok(None) => {}
             }
             let Some(work) = session.work.as_ref() else { continue };
@@ -728,7 +1029,9 @@ impl Broker {
                 Err(TryRecvError::Disconnected) => Err(io::Error::other("host control stopped")),
             };
             // Drain bytes written synchronously by redraw before assigning its output to the new epoch.
-            if matches!(work.action, Action::Attach { .. }) { self.drain_pty(slot); }
+            if matches!(work.action, Action::Attach { .. }) {
+                self.drain_pty(slot);
+            }
             self.complete(slot, result);
         }
     }
@@ -738,26 +1041,50 @@ impl Broker {
         let work = session.work.take().unwrap();
         let report = match result {
             Ok(report) => {
-                if report.ok { session.report = report.clone(); }
+                if report.ok {
+                    session.report = report.clone();
+                }
                 Ok(report)
             }
             Err(_) => Err("Pi host control unavailable or timed out".to_string()),
         };
         // Input typed into a napped host while other work was in flight still needs its wake.
-        if work.client.is_some() && session.report.renderer == "napped" && !session.input.is_empty() && session.quit.is_none() {
+        if work.client.is_some()
+            && session.report.renderer == "napped"
+            && !session.input.is_empty()
+            && session.quit.is_none()
+        {
             let _ = session.start(None, Action::Control, "wake");
         }
         let Some(id) = work.client else { return };
-        let Some(client) = self.clients.get_mut(&id) else { return };
-        if matches!(work.action, Action::Attach { .. }) { client.pending_attach = false; }
+        let Some(client) = self.clients.get_mut(&id) else {
+            return;
+        };
+        if matches!(work.action, Action::Attach { .. }) {
+            client.pending_attach = false;
+        }
         let report = match report {
             Ok(report) if report.ok => report,
-            Ok(report) => { self.error(id, report.reason.as_deref().unwrap_or("Pi host refused operation")); return; }
-            Err(error) => { self.error(id, error); return; }
+            Ok(report) => {
+                self.error(id, report.reason.as_deref().unwrap_or("Pi host refused operation"));
+                return;
+            }
+            Err(error) => {
+                self.error(id, error);
+                return;
+            }
         };
         match work.action {
-            Action::Attach { size, redraw, bytes, overflow } => {
-                if client.closing || overflow || client.queued + bytes.div_ceil(3) * 4 + redraw.len() * 80 + 256 > OUTPUT_LIMIT {
+            Action::Attach {
+                size,
+                redraw,
+                bytes,
+                overflow,
+            } => {
+                if client.closing
+                    || overflow
+                    || client.queued + bytes.div_ceil(3) * 4 + redraw.len() * 80 + 256 > OUTPUT_LIMIT
+                {
                     self.error(id, "redraw output exceeded attachment limit");
                     return;
                 }
@@ -767,7 +1094,9 @@ impl Broker {
                 }
                 self.release(slot, Some("replaced"));
                 let epoch = self.grant(id, slot);
-                for bytes in redraw { self.output(Writer { client: id, epoch }, &bytes); }
+                for bytes in redraw {
+                    self.output(Writer { client: id, epoch }, &bytes);
+                }
             }
             Action::Control => {
                 drop(report);
@@ -780,16 +1109,27 @@ impl Broker {
 
     fn finish(&mut self, slot: SessionId, code: i32) {
         let mut session = self.sessions.remove(&slot).unwrap();
-        if let Some(work) = session.work.take() && let Some(id) = work.client {
-            if let Some(client) = self.clients.get_mut(&id) { client.pending_attach = false; }
+        if let Some(work) = session.work.take()
+            && let Some(id) = work.client
+        {
+            if let Some(client) = self.clients.get_mut(&id) {
+                client.pending_attach = false;
+            }
             self.error(id, "Pi host exited during request");
         }
-        if let Some(writer) = session.writer.take() && let Some(client) = self.clients.get_mut(&writer.client) {
+        if let Some(writer) = session.writer.take()
+            && let Some(client) = self.clients.get_mut(&writer.client)
+        {
             client.attachment = None;
             client.send(json!({"op":"exit","code":code}), None);
         }
-        if let Some(quit) = session.quit.take() && let Some(client) = quit.client {
-            self.send(client, json!({"op":"ok","id":session.id,"forced":quit.forced,"code":code}));
+        if let Some(quit) = session.quit.take()
+            && let Some(client) = quit.client
+        {
+            self.send(
+                client,
+                json!({"op":"ok","id":session.id,"forced":quit.forced,"code":code}),
+            );
         }
         match session.term {
             Term::Pty { pty, control } => {
@@ -799,7 +1139,9 @@ impl Broker {
             // The shared model keeps its last shard as a loaded spare.
             Term::Shard { shard, .. } | Term::Starting { shard, .. } => {
                 let spare = self.host.model == Model::Shared && self.shards.len() == 1;
-                if self.load(shard) == 0 && !spare { self.shards.remove(&shard); }
+                if self.load(shard) == 0 && !spare {
+                    self.shards.remove(&shard);
+                }
             }
         }
     }
@@ -808,7 +1150,11 @@ impl Broker {
     /// with a fresh grant for its writer; the rest exit with the shard's status.
     fn recover(&mut self, dead: ShardId, code: i32) {
         self.shards.remove(&dead);
-        let slots: Vec<_> = self.sessions.iter().filter_map(|(&slot, session)| (session.shard() == Some(dead)).then_some(slot)).collect();
+        let slots: Vec<_> = self
+            .sessions
+            .iter()
+            .filter_map(|(&slot, session)| (session.shard() == Some(dead)).then_some(slot))
+            .collect();
         let mut target = None;
         for slot in slots {
             // Relay what the shard sent before it died.
@@ -816,29 +1162,63 @@ impl Broker {
             let session = self.sessions.get_mut(&slot).unwrap();
             let Term::Shard { remote, .. } = &mut session.term else {
                 // Its shard never started.
-                if let Some(writer) = session.writer { self.output(writer, b"light: could not launch Pi host: worker host did not start\r\n"); }
+                if let Some(writer) = session.writer {
+                    self.output(
+                        writer,
+                        b"light: could not launch Pi host: worker host did not start\r\n",
+                    );
+                }
                 self.finish(slot, code);
                 continue;
             };
-            let args = remote.resumable().filter(|_| !self.stopping && session.quit.is_none()).map(<[String]>::to_vec);
-            let Some(args) = args else { self.finish(slot, code); continue };
+            let args = remote
+                .resumable()
+                .filter(|_| !self.stopping && session.quit.is_none())
+                .map(<[String]>::to_vec);
+            let Some(args) = args else {
+                self.finish(slot, code);
+                continue;
+            };
             let (id, launch) = (session.id.clone(), session.launch.clone());
-            let Ok((control, term)) = self.place(&id, &launch, &args, target) else { self.finish(slot, code); continue };
+            let Ok((control, term)) = self.place(&id, &launch, &args, target) else {
+                self.finish(slot, code);
+                continue;
+            };
             let session = self.sessions.get_mut(&slot).unwrap();
-            target = match term { Term::Shard { shard, .. } | Term::Starting { shard, .. } => Some(shard), Term::Pty { .. } => None };
+            target = match term {
+                Term::Shard { shard, .. } | Term::Starting { shard, .. } => Some(shard),
+                Term::Pty { .. } => None,
+            };
             session.control = control;
             session.term = term;
             session.pty_closed = false;
             session.input.clear();
-            session.report = Report { ok: true, renderer: "awake".into(), activity: "unknown".into(), reason: None };
-            if let Some(work) = session.work.take() && let Some(id) = work.client {
-                if let Some(client) = self.clients.get_mut(&id) { client.pending_attach = false; }
+            session.report = Report {
+                ok: true,
+                renderer: "awake".into(),
+                activity: "unknown".into(),
+                reason: None,
+            };
+            if let Some(work) = session.work.take()
+                && let Some(id) = work.client
+            {
+                if let Some(client) = self.clients.get_mut(&id) {
+                    client.pending_attach = false;
+                }
                 self.error(id, "Pi host restarted during request");
             }
-            if let Some(writer) = self.sessions[&slot].writer && self.clients.contains_key(&writer.client) {
+            if let Some(writer) = self.sessions[&slot].writer
+                && self.clients.contains_key(&writer.client)
+            {
                 // The new host draws the resumed session from a clean screen under a new epoch.
                 let epoch = self.grant(writer.client, slot);
-                self.output(Writer { client: writer.client, epoch }, b"\x1b[H\x1b[2J");
+                self.output(
+                    Writer {
+                        client: writer.client,
+                        epoch,
+                    },
+                    b"\x1b[H\x1b[2J",
+                );
             }
         }
     }
@@ -846,6 +1226,8 @@ impl Broker {
 
 fn size(frame: &Value) -> Result<Size, String> {
     let size: Size = serde_json::from_value(frame.clone()).map_err(|_| "invalid terminal size")?;
-    if !size.valid() { return Err("invalid terminal size".into()); }
+    if !size.valid() {
+        return Err("invalid terminal size".into());
+    }
     Ok(size)
 }
