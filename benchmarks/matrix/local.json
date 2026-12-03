@@ -1,0 +1,13 @@
+{
+  "name": "local",
+  "description": "The published local run (docs/benchmarks/): gates at 10 sessions, 30 for scale.",
+  "extensionSet": "../extensions/public.json",
+  "hosts": ["stock", "dedicated", "shared"],
+  "extensions": [0, 10, 20],
+  "sessions": [10, 30],
+  "phases": ["startup", "memory", "churn", "latency"],
+  "startupRuns": 3,
+  "churnRounds": 10,
+  "wakes": 5,
+  "settleSeconds": 5
+}

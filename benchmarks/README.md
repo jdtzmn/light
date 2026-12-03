@@ -1,0 +1,194 @@
+# Benchmarks
+
+`bench.py` measures what Light costs and saves next to stock Pi: whole-tree memory with many sessions open,
+startup time, memory left behind by closed sessions, and how fast keys paint in one session while another starts.
+It runs a **matrix** of cells (host model × extension count), each in a fresh sandbox, and writes one JSON file
+with the raw samples plus a Markdown report that marks each gate pass or fail.
+
+```sh
+python3 benchmarks/bench.py run benchmarks/matrix/smoke.json      # 1–2 sessions, every host and phase (~10 min)
+python3 benchmarks/bench.py run benchmarks/matrix/local.json      # the published run (hours; quiet machine)
+python3 benchmarks/bench.py report benchmarks/results/<run>.json  # re-render the Markdown report
+```
+
+## Setup
+
+macOS only: memory is macOS `phys_footprint` from `/usr/bin/footprint`. You need tmux, Python 3.9 or later
+(stdlib only; `/usr/bin/python3` works), Node 24.16.0 and Rust.
+
+```sh
+export PATH="$HOME/.asdf/installs/nodejs/24.16.0/bin:$PATH"  # or pass --node /path/to/node
+cargo build --release                                         # target/release/{light,lightd}
+(cd host && npm ci)                                           # Pi 1.7.0, pinned
+(cd tests/harness && npm ci)                                  # the fixture provider imports pi-ai from here
+(cd benchmarks/extensions && npm ci)                          # the public extension set (~1.3 GB)
+```
+
+The runner refuses to start unless Pi is 1.7.0 and Node is v24.16.0, so results stay comparable.
+
+## What a run does
+
+Nothing touches the network or your Pi setup. Each cell gets a new sandbox under `/tmp/lb-*`: its own `HOME`
+(with `~/.pi/agent/settings.json` listing the cell's extensions), `TMPDIR`, Light socket and storage, tmux
+server (`tmux -L lb<pid>`), and transform cache. Pi runs `--offline` against the fixture provider in
+`tests/real-extensions/provider.mjs`, which answers every prompt with canned output, so no model is called. Every
+session is a real interactive Pi TUI in a 100×30 tmux pane: stock Pi runs `node pi`, Light runs `light new --`.
+
+Hosts:
+
+| host | what runs |
+|---|---|
+| `stock` | one `pi` Node process per session, no Light |
+| `dedicated` | `lightd` with `LIGHT_HOST_MODEL=dedicated`: one host Node process per session, plus a `light` client per pane |
+| `shared` | `lightd` with `LIGHT_HOST_MODEL=shared`: many sessions in one host Node process, each with isolated extensions |
+
+Phases, in the order a cell runs them:
+
+1. **startup**: time from launching a session to its first painted frame (the fixture's ready marker is on
+   screen). *Cold* is the first session in a sandbox with an empty Pi module cache (`TMPDIR`) and an empty
+   shared-host transform cache (`LIGHT_VM_CACHE`), with the broker freshly started. *Warm* starts a fresh broker
+   again but keeps those caches; it runs `startupRuns` times and the report shows the median.
+2. **memory**: sessions open one at a time up to the largest count in `sessions`. Each runs one fixture turn
+   (`fixture long`), so it has a transcript and has rendered streaming output. At each count in `sessions` the
+   runner waits `settleSeconds`, then takes three whole-tree samples a second apart and keeps the median; V8 GC
+   timing moves a single sample by tens of MiB. The startup time of each further session is recorded too.
+3. **churn**: `churnRounds` times, close the oldest session (`/quit`), open a new one and run its turn, then
+   sample. *Retained per closed session* is the least-squares slope of footprint over sessions closed so far,
+   with its standard error, so one noisy sample cannot decide it. Then half the sessions close and memory is
+   sampled again.
+4. **latency** (local only): while sessions 2..N start, the runner types into session 1 and times each key from
+   `tmux send-keys` until the character is painted (polling `capture-pane` every 2 ms). For Light it also naps
+   and wakes `wakes` sessions while typing. Typing pauses for memory samples. This needs a quiet machine; CI
+   leaves it out.
+
+The `phases` key in a matrix picks which of these run (`memory` always runs when `churn` or `latency` do).
+
+### What counts as memory
+
+A sample sums `phys_footprint` over the whole process tree: the session processes (stock `pi`, or `lightd`, its
+hosts and the `light` clients), every descendant (MCP servers, language servers and other children extensions
+spawn), and any process outside that tree that carries the sandbox `HOME` (daemons that detach and reparent to
+launchd). tmux is excluded for every host. The report breaks the total down by role: broker, host, pi, client,
+child, daemon. RSS is recorded too but double-counts shared pages; `phys_footprint` is what Activity Monitor
+calls Memory.
+
+## Extensions
+
+`benchmarks/extensions/` pins 20 real public Pi extensions to exact versions (`package.json` and
+`package-lock.json`); `public.json` fixes their order. A run with N extensions loads the first N, so the 10-set is
+a prefix of the 20-set. Packages load by path from `node_modules`, not installed into the sandbox.
+
+**Selection rule** (applied 2026-12-03): npm packages with the `pi-package` keyword, ordered by monthly downloads
+from the npm registry search API, skipping packages that
+
+- ship only skills or prompts (no extension code),
+- need an account, API key or login before they load,
+- are prereleases,
+- conflict with a higher-ranked pick (registering the same command), or
+- block the TUI with an interactive first-run prompt.
+
+Skipped under this rule: `modern-web-guidance`, `glimpseui` (skills only), `pi-mcp-extension` (conflicts with
+`pi-mcp-adapter` over `/mcp`), `@postman/postman-plugin`, `@onkernel/browser-loop`,
+`@langchain/langsmith-pi-extension`, `@datadog/pi-plugin` (account or key), `@agimon-ai/*` (prereleases),
+`pi-claude-bridge` (a model provider that needs a Claude account), `gentle-pi` (first-run consent prompt). The
+list was not chosen by size or by how well a package loads in the shared host. `@juicesharp/rpiv-i18n` is
+installed as a peer of the `rpiv-*` packages and `pi-advisor-flow` but is not loaded as an extension.
+
+| # | package | | # | package |
+|---:|---|---|---:|---|
+| 1 | `billion-context@0.1.218` | | 11 | `@juicesharp/rpiv-ask-user-question@2.16.0` |
+| 2 | `pi-mcp-adapter@7.0.1` | | 12 | `@tintinweb/pi-subagents@0.26.3` |
+| 3 | `pi-web-access@0.48.0` | | 13 | `pi-rtk-optimizer@0.9.0` |
+| 4 | `pi-subagents@0.90.0` | | 14 | `pi-lens@4.5.3` |
+| 5 | `pi-sleep-agent@0.8.23` | | 15 | `pi-advisor-flow@0.18.0` |
+| 6 | `openwiki@0.9.0` | | 16 | `@opengsd/gsd-core@1.24.0` |
+| 7 | `context-mode@2.2.5` | | 17 | `pi-simplify@0.2.3` |
+| 8 | `pi-deltabox@0.1.7` | | 18 | `@getpipher/vision@0.5.3` |
+| 9 | `@dietrichgebert/ponytail@5.3.3` | | 19 | `@plannotator/pi-extension@0.29.17` |
+| 10 | `cc-safety-net@2.9.1` | | 20 | `@juicesharp/rpiv-todo@2.16.0` |
+
+**One extension spawns a child process per session: `pi-deltabox`** (#8, so it is in the 10- and 20-sets). Each
+session starts its own native `deltabox` process. That child costs the same memory whether Pi runs stock, in a
+dedicated host or in the shared host: Light shares the Node side of Pi, not processes that extensions start. It is
+in the set because real setups have such children (MCP servers are the common case) and they dilute the savings
+at the whole-tree level; the report shows them under *child*. `pi-mcp-adapter` is loaded with no MCP servers
+configured, so it spawns nothing; its servers would add a per-session cost of the same kind.
+
+`npm ci` uses `.npmrc` with `legacy-peer-deps` (the peers are Pi itself, which comes from `host/`) and
+`ignore-scripts` (no package in the set needs its install script to load).
+
+### Your own extensions
+
+Write an extension set and a matrix that points at it, anywhere outside the repo, and run that matrix:
+
+```json
+{ "root": "/Users/me/.pi/agent/git", "packages": ["github.com/me/my-ext", "github.com/me/other-ext"] }
+```
+
+```json
+{
+  "name": "mine",
+  "extensionSet": "my-set.json",
+  "hosts": ["dedicated", "shared"],
+  "extensions": [0, 2],
+  "sessions": [5, 10]
+}
+```
+
+`packages` are package directories (each with a `package.json` that Pi can load), relative to `root`, which is
+relative to the set file. Keep these results local: they describe your setup, not the published benchmark.
+
+## Matrix files
+
+| key | meaning | default |
+|---|---|---|
+| `name` | names the output file | required |
+| `extensionSet` | set file, relative to the matrix | required |
+| `hosts` | any of `stock`, `dedicated`, `shared` | required |
+| `extensions` | extension counts; each loads the first N of the set | required |
+| `sessions` | session counts to sample memory at; the largest is how many open | required |
+| `phases` | any of `startup`, `memory`, `churn`, `latency` | all |
+| `startupRuns` | warm startups per cell | 3 |
+| `churnRounds` | close/open rounds | 10 |
+| `wakes` | nap/wake cycles timed during latency (Light only) | 3 |
+| `settleSeconds` | wait before each memory sample | 5 |
+
+Checked in: `smoke.json` (1–2 sessions, plumbing check), `local.json` (10 and 30 sessions with 0, 10 and 20
+extensions; the published local run) and `ci.json` (5, 10 and 15 sessions without latency, for a ~7 GB CI
+runner).
+
+Useful flags for `run`: `--hosts shared dedicated` runs a subset of the matrix's hosts, `--settle S` overrides
+`settleSeconds`, `--out PATH` picks the result file (default `benchmarks/results/<date>-<name>.json`, never
+overwritten), `--keep` keeps the sandboxes. Results are written after every cell, so an interrupted run keeps
+what it finished. The exit status is 1 if any cell failed; the report lists the failures.
+
+## Gates
+
+From the [server plan](../docs/plans/pi-server-plan-2026-12-02.md), judged on the shared host at every extension
+count:
+
+| gate | measured as |
+|---|---|
+| ≥2× lower footprint than dedicated at 10 sessions | dedicated ÷ shared whole-tree footprint, 10 sessions awake |
+| p99 key-to-paint under 100 ms while another session starts or wakes | p99 over every key timed in the latency phase |
+| under ~1 MiB retained per closed session | churn slope |
+
+The 20-extension set is the headline. A gate the run did not measure (for example latency in CI) shows as *not
+measured*.
+
+## Why a custom runner
+
+No benchmark library measures what this needs: the memory of a whole process tree (including detached daemons)
+behind long-lived interactive TUI sessions.
+
+- [hyperfine](https://github.com/sharkdp/hyperfine) times commands that exit; `--parameter-list` would cover a
+  startup matrix, but Pi's TUI never exits, so it would time a wrapper that drives tmux, which is this runner.
+- [pyperf](https://github.com/psf/pyperf), [asv](https://github.com/airspeed-velocity/asv) and criterion time
+  code in their own process.
+- [github-action-benchmark](https://github.com/benchmark-action/github-action-benchmark) stores a history of
+  results on a branch and alerts on regressions, but publishes its charts through GitHub Pages (unavailable for
+  this private repo) and its alerts would fire on the startup noise of shared CI runners. Storing a JSON history
+  on a branch is a few lines of workflow.
+
+So `bench.py` grows out of the earlier `compare.py` (removed; its results from 2026-12-01 are in `results/` and
+it is in git history at 8a49051): stdlib Python, tmux, and `/usr/bin/footprint`.

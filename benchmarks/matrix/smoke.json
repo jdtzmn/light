@@ -1,0 +1,12 @@
+{
+  "name": "smoke",
+  "description": "Plumbing check: every host and phase at 1-2 sessions. Minutes, not a measurement.",
+  "extensionSet": "../extensions/public.json",
+  "hosts": ["stock", "dedicated", "shared"],
+  "extensions": [0, 10],
+  "sessions": [1, 2],
+  "startupRuns": 1,
+  "churnRounds": 1,
+  "wakes": 1,
+  "settleSeconds": 1
+}
