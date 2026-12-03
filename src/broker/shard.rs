@@ -1,5 +1,6 @@
-//! A worker-host process running several sessions, one Node worker each (host/worker-host.mjs).
-use super::{host::{self, Host, Prepared}, private};
+//! A shard process running several sessions: one Node worker each (host/worker-host.mjs), or all on
+//! one thread (host/shared-host.mjs). Both speak the same control protocol.
+use super::{host::{self, Host, Model, Prepared}, private};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -24,6 +25,10 @@ impl Shard {
     pub fn start(host: &Host, control: PathBuf) -> io::Result<Self> {
         SocketAddr::from_pathname(&control)?;
         let mut command = Command::new(&host.node);
+        // The shared host's extension isolation (host/isolate/index.mjs) needs these Node flags.
+        if host.model == Model::Shared {
+            command.args(["--experimental-vm-modules", "--experimental-import-meta-resolve", "--no-warnings=ExperimentalWarning"]);
+        }
         // Its own process group: a terminal signal aimed at lightd does not reach the sessions.
         command.arg(&host.script).env_clear().env("LIGHT_HOST_CONTROL", &control).process_group(0)
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::inherit());

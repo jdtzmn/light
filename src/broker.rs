@@ -428,7 +428,7 @@ impl Broker {
                 let command = self.host.command(&launch, &control).map_err(|_| "invalid or unavailable launch configuration")?;
                 Pty::spawn(command, launch.size).and_then(|pty| Ok((Control::new(control.clone(), None)?, Term::Pty { pty, control })))
             }
-            Model::Worker => {
+            Model::Worker | Model::Shared => {
                 let shard = self.shards.keys().copied().find(|&shard| self.load(shard) < self.host.per_shard);
                 self.place(&id, &launch, &launch.argv, shard)
             }

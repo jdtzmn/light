@@ -51,12 +51,14 @@ impl Daemon {
         dir
     }
 
-    /// lightd hosting the stub as `model`: "dedicated" (stub-host.mjs on a PTY) or "worker" (stub-shard.mjs).
+    /// lightd hosting the stub as `model`: "dedicated" (stub-host.mjs on a PTY), "worker" (stub-shard.mjs)
+    /// or "shared" (stub-shared.mjs).
     fn command(dir: &Path, model: &str) -> Command {
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
         let mut command = Command::new(env!("CARGO_BIN_EXE_lightd"));
         command.env_clear().env("LIGHT_SOCKET", dir.join("s")).env("LIGHT_NODE", node()).env("LIGHT_HOST_MODEL", model)
             .env("LIGHT_PI_HOST", fixtures.join("stub-host.mjs")).env("LIGHT_WORKER_HOST", fixtures.join("stub-shard.mjs"))
+            .env("LIGHT_SHARED_HOST", fixtures.join("stub-shared.mjs"))
             .env("PATH", "/usr/bin:/bin").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
         command
     }
@@ -352,16 +354,17 @@ fn oversized_frame_is_rejected_and_broker_keeps_serving(model: &str) {
     assert_eq!(daemon.list(), Vec::<Value>::new());
 }
 
-macro_rules! both_hosts {
+macro_rules! all_hosts {
     ($($name:ident),* $(,)?) => {$(
         mod $name {
             #[test] fn dedicated() { super::$name("dedicated") }
             #[test] fn worker() { super::$name("worker") }
+            #[test] fn shared() { super::$name("shared") }
         }
     )*};
 }
 
-both_hosts!(slow_writer_holds_back_output_instead_of_losing_it, create_relays_io_and_scrubs_host_environment, reattach_redraws_before_revoking_previous_writer, detach_from_another_client_revokes_writer, resize_reaches_host_pty, kill_quits_host_and_notifies_writer, host_exit_propagates_and_cleans_up, list_status_and_nap_wake_relay_host_control, input_while_napped_is_delivered_in_order_after_wake, session_survives_client_crash, oversized_frame_is_rejected_and_broker_keeps_serving, sigterm_quits_hosts_and_removes_socket, cli_new_detach_key_and_attach);
+all_hosts!(slow_writer_holds_back_output_instead_of_losing_it, create_relays_io_and_scrubs_host_environment, reattach_redraws_before_revoking_previous_writer, detach_from_another_client_revokes_writer, resize_reaches_host_pty, kill_quits_host_and_notifies_writer, host_exit_propagates_and_cleans_up, list_status_and_nap_wake_relay_host_control, input_while_napped_is_delivered_in_order_after_wake, session_survives_client_crash, oversized_frame_is_rejected_and_broker_keeps_serving, sigterm_quits_hosts_and_removes_socket, cli_new_detach_key_and_attach);
 
 #[test]
 fn refuses_shared_socket_directory() {
@@ -552,11 +555,20 @@ fn killed_shard_relaunches_its_sessions_from_their_transcripts() {
     assert!(alive(other));
 }
 
-/// Real Pi in the real worker host, answering from tests/fixtures/provider.mjs.
 #[test]
 fn real_worker_host_resumes_pi_after_shard_crash() {
+    real_host_resumes_pi_after_shard_crash("worker", "LIGHT_WORKER_HOST", "host/worker-host.mjs");
+}
+
+#[test]
+fn real_shared_host_resumes_pi_after_shard_crash() {
+    real_host_resumes_pi_after_shard_crash("shared", "LIGHT_SHARED_HOST", "host/shared-host.mjs");
+}
+
+/// Real Pi in a real shard host, answering from tests/fixtures/provider.mjs.
+fn real_host_resumes_pi_after_shard_crash(model: &str, variable: &str, script: &str) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let daemon = Daemon::start_with("worker", &[("LIGHT_WORKER_HOST", root.join("host/worker-host.mjs").to_str().unwrap())]);
+    let daemon = Daemon::start_with(model, &[(variable, root.join(script).to_str().unwrap())]);
     let dir = daemon.dir.canonicalize().unwrap();
     for name in ["home", "agent", "control"] { fs::create_dir(dir.join(name)).unwrap(); }
     let env = json!({"PATH":"/usr/bin:/bin", "TERM":"xterm-256color", "HOME":dir.join("home"), "PI_CODING_AGENT_DIR":dir.join("agent"),

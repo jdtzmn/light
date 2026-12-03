@@ -32,9 +32,11 @@ pub(super) struct Prepared {
     pub size: Size,
 }
 
-/// How sessions are hosted: one Node process on its own PTY each, or Node workers in shared shards.
+/// How sessions are hosted: one Node process on its own PTY each, or shared shard processes holding
+/// several sessions each, as Node workers (host/worker-host.mjs) or all in one isolate routed by
+/// AsyncLocalStorage (host/shared-host.mjs). Both shard kinds speak the same control protocol.
 #[derive(Clone, Copy, PartialEq)]
-pub(super) enum Model { Dedicated, Worker }
+pub(super) enum Model { Dedicated, Worker, Shared }
 
 pub(super) struct Host {
     pub node: PathBuf,
@@ -55,10 +57,12 @@ impl Host {
         let model = match env::var("LIGHT_HOST_MODEL").as_deref() {
             Ok("dedicated") | Err(env::VarError::NotPresent) => Model::Dedicated,
             Ok("worker") => Model::Worker,
-            _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "LIGHT_HOST_MODEL must be worker or dedicated")),
+            Ok("shared") => Model::Shared,
+            _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "LIGHT_HOST_MODEL must be worker, shared or dedicated")),
         };
         let per_shard = match env::var("LIGHT_SESSIONS_PER_HOST") {
-            Err(env::VarError::NotPresent) => 5,
+            // A worker carries its own isolate (tens of MB); a shared-isolate session costs far less.
+            Err(env::VarError::NotPresent) => if model == Model::Shared { 50 } else { 5 },
             value => value.ok().and_then(|value| value.parse().ok()).filter(|&count| count > 0)
                 .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "LIGHT_SESSIONS_PER_HOST must be a positive count"))?,
         };
@@ -66,6 +70,7 @@ impl Host {
         let (variable, default) = match model {
             Model::Dedicated => ("LIGHT_PI_HOST", "host/light-host.mjs"),
             Model::Worker => ("LIGHT_WORKER_HOST", "host/worker-host.mjs"),
+            Model::Shared => ("LIGHT_SHARED_HOST", "host/shared-host.mjs"),
         };
         let script = checked_path(&env::var_os(variable).map(PathBuf::from)
             .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join(default)), false)?;
