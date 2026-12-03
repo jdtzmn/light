@@ -1,5 +1,7 @@
 #[path = "../client_cli.rs"]
 mod client_cli;
+#[path = "../client_table.rs"]
+mod client_table;
 #[path = "../client_terminal.rs"]
 mod client_terminal;
 
@@ -51,8 +53,14 @@ fn run() -> io::Result<u8> {
             };
             return attach(json!({"op":"attach", "id":id}));
         }
-        Route::Verb(Verb::Ls { json: _ }) => {
-            return print_json(&sessions()?);
+        Route::Verb(Verb::Ls { json: true }) => return print_json(&sessions()?),
+        Route::Verb(Verb::Ls { json: false }) => {
+            let list = sessions()?;
+            let home = env::var("HOME").ok();
+            for line in client_table::lines(list["sessions"].as_array().unwrap(), home.as_deref()) {
+                println!("{line}");
+            }
+            return Ok(0);
         }
         Route::Verb(Verb::Kill { session }) => ("kill", session),
         Route::Verb(Verb::Detach { session }) => ("detach", session),

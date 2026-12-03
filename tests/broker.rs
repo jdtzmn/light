@@ -200,6 +200,10 @@ impl Daemon {
     }
 
     fn light(&self, args: &[&str]) -> Value {
+        serde_json::from_str(&self.light_text(args)).unwrap()
+    }
+
+    fn light_text(&self, args: &[&str]) -> String {
         let output = Command::new(env!("CARGO_BIN_EXE_light"))
             .env_clear()
             .env("LIGHT_SOCKET", self.socket())
@@ -212,7 +216,7 @@ impl Daemon {
             "light {args:?}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        serde_json::from_slice(&output.stdout).unwrap()
+        String::from_utf8(output.stdout).unwrap()
     }
 
     /// Sends one request on a fresh connection and returns the reply.
@@ -586,6 +590,17 @@ fn sessions_are_numbered_and_resolved_by_reference(model: &str) {
     );
     assert!(entry["age"].is_u64(), "{entry}");
     assert_eq!(find(&sessions, &second).unwrap()["number"], 2);
+    let table = daemon.light_text(&["ls"]);
+    let lines: Vec<&str> = table.lines().collect();
+    assert_eq!(lines.len(), 3, "{table}");
+    assert!(lines[0].starts_with("SESSION  "), "{table}");
+    let line = |label: &str, folder: &str| {
+        lines.iter().any(|line| {
+            let columns: Vec<&str> = line.split("  ").filter(|cell| !cell.is_empty()).collect();
+            columns[0].trim() == label && columns[1].trim().ends_with(folder) && columns[2].trim() == model
+        })
+    };
+    assert!(line("1 fixer", "/alpha") && line("2 2", "/beta"), "{table}");
 
     let status = |reference: &str| daemon.request(json!({"op":"status", "id":reference}));
     assert_eq!(status(&first)["id"], first.as_str());
