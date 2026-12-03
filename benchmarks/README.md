@@ -70,7 +70,8 @@ hosts and the `light` clients), every descendant (MCP servers, language servers 
 spawn), and any process outside that tree that carries the sandbox `HOME` (daemons that detach and reparent to
 launchd). tmux is excluded for every host. The report breaks the total down by role: broker, host, pi, client,
 child, daemon. RSS is recorded too but double-counts shared pages; `phys_footprint` is what Activity Monitor
-calls Memory.
+calls Memory. Processes that exit between listing and reading, and zombies (`<defunct>`, exited but not yet
+reaped by their parent) hold no memory to read; they are left out and listed under `vanished` in the raw data.
 
 ## Extensions
 
