@@ -102,9 +102,13 @@ Each phase gets its own tests and a commit. A phase starts only when the previou
    busy host control (fa6320e), and the broker serves clients while a shard starts instead of blocking (377bf4e).
    Still open: a cold shared shard loads Pi's unbundled `dist/` in 1–2.4 s (outliers up to 8.6 s under load), compared
    with 0.2–0.3 s for the bundle. Options are a prestarted shard or isolation against the bundle.
-3. **Real extensions through the real host.** Run the differential loader test and the cross-talk checks
-   (context-mode, pi-lens, claude-bridge, titles, dialogs) through `lightd` with the user's 36 packages in a sandbox
-   HOME, sessions in the same and in different cwds, plus `/reload` in one session while another is mid-turn.
+3. **Done: Real extensions through the real host.** `tests/real-extensions/` runs one scenario on stock Pi and
+   through `lightd` (shared, one shard) with the user's extensions in a sandbox HOME: A and B in one cwd, C in another,
+   registrations against stock, cross-talk markers, titles, a dialog, `/reload` in A while B is mid-turn, `/quit` A
+   mid-turn, cwd/env, pi-lens, claude-bridge, leftover processes. Stock 34/34, light 46/46, no light-only failure.
+   One Light bug fixed: `os.homedir`/`os.tmpdir` now follow the session's env (7b104c0). Open: `ask_user_question` is
+   exempted, and the all-extensions variant fails the same 4 context-mode checks on stock and light. Report:
+   `docs/benchmarks/real-extensions-shared-2026-12-02.md`.
 4. **Benchmark against dedicated and stock**, whole-tree `phys_footprint` including children, N = 1/5/10 (the
    machine can't take 50+ yet), awake and after close/churn. Report startup times (cold and warm transform cache)
    and other sessions' key-to-paint while one session starts.
