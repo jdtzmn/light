@@ -86,7 +86,8 @@ SESSION       FOLDER                   MODEL      STATE  ACTIVITY  ATTACHED  AGE
 SESSION is the session's number from `light ls`, its Pi session name (`-n`), its folder name, or a prefix of its
 ID, tried in that order. The first of these that matches any session decides, so a number wins over a name that
 looks like one, and a reference that matches several sessions of that kind is an error that lists them. Numbers
-count up from 1 for each run of `lightd` and are not reused while it runs.
+count up from 1 for each run of `lightd` and are not reused while it runs, and an ended session's number is an
+error rather than a name or folder.
 
 Pi's commands (`install`, `remove`, `uninstall`, `update`, `list`, `config`, `auth`, `mcp`), its non-interactive
 modes (`-p`, `--mode json|rpc`, `--export`, `--list-models`) and any run whose stdin or stdout is not a terminal

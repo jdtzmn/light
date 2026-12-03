@@ -634,9 +634,15 @@ fn sessions_are_numbered_and_resolved_by_reference(model: &str) {
     assert_eq!(status("alpha")["id"], third.as_str());
     let ambiguous = status("beta")["message"].as_str().unwrap().to_owned();
     assert!(ambiguous.contains(&second) && ambiguous.contains(&third), "{ambiguous}");
-    // A number with no live session falls through to names and folders.
-    let (_four, fourth, _) = daemon.create_in(&alpha, &["-n", "1"], json!({}), 80, 24);
-    assert_eq!(status("1")["id"], fourth.as_str());
+    // An ended session's number names no other session, even one in a folder or with a name that matches.
+    let one = daemon.dir.join("1");
+    fs::create_dir(&one).unwrap();
+    let (_four, fourth, _) = daemon.create_in(&one, &["-n", "1"], json!({}), 80, 24);
+    assert_eq!(
+        daemon.request(json!({"op":"kill", "id":"1"})),
+        json!({"op":"error", "message":"session 1 has ended"})
+    );
+    assert!(find(&daemon.list(), &fourth).is_some());
 }
 
 macro_rules! all_hosts {

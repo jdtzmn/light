@@ -30,7 +30,8 @@ The default host is **one dedicated Pi Node process per session, on its own PTY,
 - Sessions: `number` counts from 1 per `lightd` run and is never reused while it runs; `name` is the Pi `-n`/`--name`
   from argv (or null); `age` is seconds since create. The `id` of `attach`, `status`, `detach`, `nap`, `wake` and `kill`
   is a reference, matched as an exact id, then a number, a name, a cwd basename and a non-empty id prefix: the first
-  kind with any match decides, and several matches of that kind are an error naming them.
+  kind with any match decides, and several matches of that kind are an error naming them. An ended session's number
+  is the error `session N has ended`.
 - CLI: `light [pi args]` creates a session; `light attach [SESSION]` (no SESSION: the only session, a picker on a
   terminal, else the table and exit 1); `light ls [--json]`; `light status|detach|kill|nap|wake SESSION`. `light --
   [args]` skips Light's verbs and flags. Pi's commands, its non-interactive modes and any run without a terminal on

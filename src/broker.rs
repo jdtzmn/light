@@ -799,7 +799,8 @@ impl Broker {
     }
 
     /// The session a request names by ID, number, name, folder name or ID prefix, in that order, else the
-    /// client's attachment. A reference that matches several sessions of the first kind it matches is ambiguous.
+    /// client's attachment. A reference that matches several sessions of the first kind it matches is ambiguous,
+    /// and an ended session's number is an error rather than a name or folder.
     fn target(&self, client: ClientId, frame: &Value) -> Result<SessionId, String> {
         if let Some(reference) = frame.get("id") {
             let reference = reference.as_str().ok_or("invalid session id")?;
@@ -810,6 +811,13 @@ impl Broker {
                     .map(|(&slot, _)| slot)
                     .collect::<Vec<_>>()
             };
+            // A number that named a session never names another.
+            if let Ok(number) = reference.parse::<u64>()
+                && (1..=self.numbers).contains(&number)
+                && !self.sessions.values().any(|s| s.number == number)
+            {
+                return Err(format!("session {number} has ended"));
+            }
             // The first kind of match with any sessions decides.
             let kinds: [&dyn Fn(&Session) -> bool; 5] = [
                 &|s| s.id == reference,
