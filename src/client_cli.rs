@@ -24,7 +24,7 @@ const PI_COMMANDS: [&str; 8] = [
     disable_help_subcommand = true,
     override_usage = "light [PI ARGS]...     start a Pi session and attach to it\n       \
                       light <COMMAND>        manage sessions\n       \
-                      light -- [PI ARGS]...  run Pi directly",
+                      light -- [PI ARGS]...  the same, without Light's commands and flags",
     after_help = AFTER_HELP
 )]
 struct Cli {
@@ -42,7 +42,8 @@ A number wins over a name or folder that looks like one.
 Every other argument goes to Pi: `light --continue` starts a session running `pi --continue`.
 Pi's commands (install, remove, uninstall, update, list, config, auth, mcp) and its
 non-interactive modes (-p, --mode json|rpc, --export, --list-models) run Pi directly,
-without a session, as does anything after `light --`. Pi's help: light -- --help
+without a session, as does Pi when stdin or stdout is not a terminal. After `light --`
+Light's own commands and flags do not apply. Pi's help: light -- --help
 
 While attached, press Ctrl-\\ then d to detach (Ctrl-\\ twice sends one Ctrl-\\).";
 
@@ -79,10 +80,12 @@ pub(super) enum Route {
     Verb(Verb),
 }
 
-pub(super) fn route(args: Vec<OsString>) -> Result<Route, clap::Error> {
+/// Where `light`'s arguments go. `terminal` says whether stdin and stdout are both terminals: without
+/// them Pi prints instead of opening its TUI, so it runs directly.
+pub(super) fn route(args: Vec<OsString>, terminal: bool) -> Result<Route, clap::Error> {
     let first = args.first().and_then(|arg| arg.to_str());
     if first == Some("--") {
-        return Ok(Route::Pi(args[1..].to_vec()));
+        return Ok(pi_route(args[1..].to_vec(), terminal));
     }
     if first.is_some_and(|arg| VERBS.contains(&arg)) {
         return Cli::try_parse_from(
@@ -92,29 +95,107 @@ pub(super) fn route(args: Vec<OsString>) -> Result<Route, clap::Error> {
         )
         .map(|cli| Route::Verb(cli.verb));
     }
-    if first.is_some_and(|arg| PI_COMMANDS.contains(&arg)) {
-        return Ok(Route::Pi(args));
-    }
-    // Pi takes no `--` of its own, so the flags that decide the route all come before one.
-    let flags: Vec<&str> = args
-        .iter()
-        .map(|arg| arg.to_str().unwrap_or(""))
-        .take_while(|&arg| arg != "--")
-        .collect();
-    if flags.iter().any(|&arg| arg == "-h" || arg == "--help") {
+    let flags = PiFlags::of(&args);
+    if flags.help {
         return Ok(Route::Help);
     }
-    if flags.iter().any(|&arg| arg == "-v" || arg == "--version") {
+    if flags.version {
         return Ok(Route::Version);
     }
-    let direct = flags.iter().enumerate().any(|(index, &arg)| {
-        matches!(
-            arg,
-            "-p" | "--print" | "--export" | "--list-models" | "--mode=json" | "--mode=rpc"
-        ) || arg.starts_with("--export=")
-            || (arg == "--mode" && matches!(flags.get(index + 1), Some(&("json" | "rpc"))))
-    });
-    Ok(if direct { Route::Pi(args) } else { Route::New(args) })
+    Ok(pi_route(args, terminal))
+}
+
+/// Pi's own routing: its commands and anything that does not open its TUI run Pi directly.
+fn pi_route(args: Vec<OsString>, terminal: bool) -> Route {
+    let command = args
+        .first()
+        .and_then(|arg| arg.to_str())
+        .is_some_and(|arg| PI_COMMANDS.contains(&arg));
+    let flags = PiFlags::of(&args);
+    if command || !terminal || flags.direct || flags.help || flags.version {
+        Route::Pi(args)
+    } else {
+        Route::New(args)
+    }
+}
+
+/// The flags that decide a route, read the way Pi 1.7.0's `parseArgs` (dist/cli/args.js) reads them, so
+/// another flag's value never counts.
+#[derive(Default)]
+struct PiFlags {
+    help: bool,
+    version: bool,
+    /// Print, JSON, RPC, export or model-list mode.
+    direct: bool,
+}
+
+/// Pi flags that take the next argument whatever it is.
+const VALUE_FLAGS: [&str; 22] = [
+    "--provider",
+    "--model",
+    "--api-key",
+    "--system-prompt",
+    "--append-system-prompt",
+    "--name",
+    "-n",
+    "--session",
+    "--session-id",
+    "--fork",
+    "--session-dir",
+    "--models",
+    "--tools",
+    "-t",
+    "--exclude-tools",
+    "-xt",
+    "--thinking",
+    "--extension",
+    "-e",
+    "--skill",
+    "--prompt-template",
+    "--theme",
+];
+
+impl PiFlags {
+    fn of(args: &[OsString]) -> Self {
+        let mut flags = Self::default();
+        let mut args = args.iter().map(|arg| arg.to_str().unwrap_or("")).peekable();
+        // Pi takes these values only when they look like one.
+        let plain = |next: &&str| !next.starts_with('-') && !next.starts_with('@');
+        let unflagged = |next: &&str| !next.starts_with('-');
+        while let Some(arg) = args.next() {
+            match arg {
+                // Everything after Pi's own `--` is a message.
+                "--" => break,
+                "-h" | "--help" => flags.help = true,
+                "-v" | "--version" => flags.version = true,
+                "-p" | "--print" => {
+                    flags.direct = true;
+                    args.next_if(|next| !next.starts_with('@') && (!next.starts_with('-') || next.starts_with("---")));
+                }
+                "--list-models" => {
+                    flags.direct = true;
+                    args.next_if(plain);
+                }
+                "--export" => flags.direct |= args.next().is_some(),
+                "--mode" => {
+                    let mode = args.next_if(unflagged);
+                    flags.direct |= matches!(mode, Some("json" | "rpc"));
+                }
+                "--use-theme" | "--tui-mode" => {
+                    args.next_if(unflagged);
+                }
+                _ if VALUE_FLAGS.contains(&arg) => {
+                    args.next();
+                }
+                // Pi gives an unknown long flag (an extension's) the next plain argument.
+                _ if arg.starts_with("--") && !arg.contains('=') => {
+                    args.next_if(plain);
+                }
+                _ => {}
+            }
+        }
+        flags
+    }
 }
 
 pub(super) fn help() -> String {
@@ -126,7 +207,7 @@ mod tests {
     use super::*;
 
     fn route_of(args: &[&str]) -> Route {
-        route(args.iter().map(OsString::from).collect()).unwrap()
+        route(os(args), true).unwrap()
     }
 
     fn os(args: &[&str]) -> Vec<OsString> {
@@ -142,29 +223,56 @@ mod tests {
             &["--model", "x", "--", "-p"],
             &["--mode", "text"],
             &["new"],
+            // Pi reads these as a message or an unknown flag, not as print or export.
+            &["--mode=json"],
+            &["--export=a.jsonl"],
+            // Another flag's value.
+            &["-n", "-h"],
+            &["--model", "-p"],
+            &["--system-prompt", "-v"],
+            &["--some-extension-flag", "--print-me"],
         ] {
             assert_eq!(route_of(args), Route::New(os(args)), "{args:?}");
         }
     }
 
     #[test]
+    fn after_a_separator_pi_decides() {
+        assert_eq!(route_of(&["--", "attach"]), Route::New(os(&["attach"])));
+        assert_eq!(route_of(&["--", "--help"]), Route::Pi(os(&["--help"])));
+        assert_eq!(route_of(&["--", "-v"]), Route::Pi(os(&["-v"])));
+        assert_eq!(route_of(&["--", "list"]), Route::Pi(os(&["list"])));
+        assert_eq!(route_of(&["--", "-p", "hi"]), Route::Pi(os(&["-p", "hi"])));
+    }
+
+    #[test]
+    fn without_a_terminal_pi_prints_so_it_runs_directly() {
+        for args in [&[][..], &["--continue"], &["--", "attach"]] {
+            let expected = if args.first() == Some(&"--") { &args[1..] } else { args };
+            assert_eq!(route(os(args), false).unwrap(), Route::Pi(os(expected)), "{args:?}");
+        }
+        assert_eq!(
+            route(os(&["ls"]), false).unwrap(),
+            Route::Verb(Verb::Ls { json: false })
+        );
+    }
+
+    #[test]
     fn pi_commands_and_non_interactive_modes_run_pi_directly() {
         for args in [
-            &["--", "attach"][..],
-            &["--", "--help"],
-            &["list"],
+            &["list"][..],
             &["install", "npm:x"],
             &["mcp"],
             &["-p", "hi"],
             &["--print", "hi"],
             &["--mode", "json", "hi"],
-            &["--mode=rpc"],
+            &["--mode", "rpc"],
             &["--export", "a.jsonl"],
             &["--list-models", "son"],
             &["-c", "-p", "hi"],
+            &["--some-extension-flag", "-p"],
         ] {
-            let expected = if args[0] == "--" { &args[1..] } else { args };
-            assert_eq!(route_of(args), Route::Pi(os(expected)), "{args:?}");
+            assert_eq!(route_of(args), Route::Pi(os(args)), "{args:?}");
         }
     }
 
@@ -213,7 +321,7 @@ mod tests {
             &["attach", "1", "2"],
             &["nap", "--bogus", "1"],
         ] {
-            assert!(route(os(args)).is_err(), "{args:?}");
+            assert!(route(os(args), true).is_err(), "{args:?}");
         }
     }
 }
