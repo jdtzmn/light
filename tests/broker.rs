@@ -119,6 +119,13 @@ impl Daemon {
         self.light(&["list"])["sessions"].as_array().unwrap().clone()
     }
 
+    /// Host processes lightd has started (its direct children).
+    fn hosts(&self) -> Vec<u64> {
+        let pid = self.child.as_ref().unwrap().id().to_string();
+        let output = Command::new("/usr/bin/pgrep").args(["-P", &pid]).output().unwrap();
+        String::from_utf8(output.stdout).unwrap().lines().map(|pid| pid.parse().unwrap()).collect()
+    }
+
     fn stop(&mut self) -> Output {
         let child = self.child.take().unwrap();
         unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
@@ -270,7 +277,12 @@ fn kill_quits_host_and_notifies_writer(model: &str) {
     assert_eq!(daemon.light(&["kill", &id]), json!({"op":"ok", "id":id, "forced":false, "code":0}));
     assert_eq!(conn.next_control(), json!({"op":"exit", "code":0}));
     assert!(find(&daemon.list(), &id).is_none());
-    until("host reaped", || !alive(pid));
+    host_reaped_unless_spare(&daemon, model, pid);
+}
+
+/// The shared model keeps its last shard running as a spare; the others stop an emptied host.
+fn host_reaped_unless_spare(daemon: &Daemon, model: &str, pid: u64) {
+    if model == "shared" { assert_eq!(daemon.hosts(), [pid]); } else { until("host reaped", || !alive(pid)); }
 }
 
 fn host_exit_propagates_and_cleans_up(model: &str) {
@@ -279,10 +291,11 @@ fn host_exit_propagates_and_cleans_up(model: &str) {
     conn.input("exit 7\r");
     assert_eq!(conn.next_control(), json!({"op":"exit", "code":7}));
     assert!(find(&daemon.list(), &id).is_none());
-    until("host reaped", || !alive(pid));
-    let control = fs::read_dir(daemon.dir.join(fs::read_dir(&daemon.dir).unwrap().map(|e| e.unwrap().file_name())
-        .find(|name| name.to_string_lossy().starts_with('h')).unwrap())).unwrap().count();
-    assert_eq!(control, 0, "control socket removed");
+    host_reaped_unless_spare(&daemon, model, pid);
+    let control: Vec<_> = fs::read_dir(daemon.dir.join(fs::read_dir(&daemon.dir).unwrap().map(|e| e.unwrap().file_name())
+        .find(|name| name.to_string_lossy().starts_with('h')).unwrap())).unwrap().map(|e| e.unwrap().file_name()).collect();
+    // Only the spare shard's control socket is left.
+    assert_eq!(control, if model == "shared" { vec!["w1"] } else { vec![] }, "control socket removed");
 }
 
 fn list_status_and_nap_wake_relay_host_control(model: &str) {
@@ -500,6 +513,50 @@ fn shard_pool_fills_grows_and_stops_empty_shards() {
     // The freed place is reused before a new shard starts.
     let (_, _, reused) = daemon.create(&[], json!({}), 80, 24);
     assert_eq!(reused, shard);
+}
+
+#[test]
+fn shared_model_starts_a_spare_shard_and_keeps_the_last_one() {
+    let slow = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/stub-shared-slow.mjs");
+    let daemon = Daemon::start_with("shared", &[("LIGHT_SHARED_HOST", slow.to_str().unwrap())]);
+    until("spare shard", || daemon.hosts().len() == 1);
+    let spare = daemon.hosts()[0];
+
+    // A session arriving while the spare still loads waits on it instead of starting another shard.
+    let (mut conn, _, pid) = daemon.create(&[], json!({}), 80, 24);
+    assert_eq!(pid, spare);
+    assert_eq!(daemon.hosts(), [spare]);
+
+    // The only shard stays up when its last session ends, and takes the next one.
+    conn.input("exit 3\r");
+    assert_eq!(conn.next_control(), json!({"op":"exit", "code":3}));
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(daemon.hosts(), [spare]);
+    let (_, _, again) = daemon.create(&[], json!({}), 80, 24);
+    assert_eq!(again, spare);
+}
+
+#[test]
+fn dead_spare_falls_back_to_on_demand_shards() {
+    let mut daemon = Daemon::start("shared");
+    until("spare shard", || daemon.hosts().len() == 1);
+    let spare = daemon.hosts()[0];
+    unsafe { libc::kill(spare as libc::pid_t, libc::SIGKILL) };
+    until("spare reaped", || daemon.hosts().is_empty());
+    let (_, _, shard) = daemon.create(&[], json!({}), 80, 24);
+    assert_ne!(shard, spare);
+    let output = daemon.stop();
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("lightd: spare shard"), "{}", String::from_utf8_lossy(&output.stderr));
+}
+
+#[test]
+fn only_the_shared_model_starts_a_spare() {
+    for model in ["dedicated", "worker"] {
+        let daemon = Daemon::start(model);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(daemon.hosts().is_empty(), "{model}");
+    }
 }
 
 #[test]

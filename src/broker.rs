@@ -258,7 +258,9 @@ pub fn run() -> io::Result<()> {
     let socket = private::Socket::bind(&crate::socket_path()?)?;
     let host = Host::resolve(socket.parent())?;
     let runtime = private::Workspace::create(socket.parent())?;
-    Broker { sessions: BTreeMap::new(), shards: BTreeMap::new(), clients: BTreeMap::new(), host, runtime, socket, serial: 0, stopping: false }.event_loop()
+    let mut broker = Broker { sessions: BTreeMap::new(), shards: BTreeMap::new(), clients: BTreeMap::new(), host, runtime, socket, serial: 0, stopping: false };
+    if broker.host.model == Model::Shared { broker.start_spare(); }
+    broker.event_loop()
 }
 
 #[derive(Clone, Copy)]
@@ -490,6 +492,16 @@ impl Broker {
         placed
     }
 
+    /// Starts a shard ahead of demand, so the first session skips the shared host's load time. Without
+    /// it, shards start on demand.
+    fn start_spare(&mut self) {
+        let shard = self.next_id();
+        match Shard::start(&self.host, self.runtime.0.join(format!("w{shard:x}"))) {
+            Ok(spare) => { self.shards.insert(shard, spare); }
+            Err(error) => eprintln!("lightd: spare shard did not start: {error}"),
+        }
+    }
+
     /// Spawns the sessions waiting on shards that have started listening; one that never does is
     /// killed, and recovery ends its sessions.
     fn start_shards(&mut self) {
@@ -686,7 +698,10 @@ impl Broker {
         // A second stop signal gives up on graceful quits; a shard dying takes its sessions with it below.
         if force { for shard in self.shards.values_mut() { shard.kill(); } }
         let dead: Vec<_> = self.shards.iter_mut().filter_map(|(&id, shard)| shard.exited().map(|code| (id, code))).collect();
-        for (shard, code) in dead { self.recover(shard, code); }
+        for (shard, code) in dead {
+            if self.load(shard) == 0 { eprintln!("lightd: spare shard exited with status {code}; shards now start on demand"); }
+            self.recover(shard, code);
+        }
         self.start_shards();
         let slots: Vec<_> = self.sessions.keys().copied().collect();
         for slot in slots {
@@ -781,7 +796,11 @@ impl Broker {
                 drop(pty);
                 let _ = fs::remove_file(control);
             }
-            Term::Shard { shard, .. } | Term::Starting { shard, .. } => if self.load(shard) == 0 { self.shards.remove(&shard); },
+            // The shared model keeps its last shard as a loaded spare.
+            Term::Shard { shard, .. } | Term::Starting { shard, .. } => {
+                let spare = self.host.model == Model::Shared && self.shards.len() == 1;
+                if self.load(shard) == 0 && !spare { self.shards.remove(&shard); }
+            }
         }
     }
 
