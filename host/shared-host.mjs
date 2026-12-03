@@ -367,6 +367,9 @@ for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
     als.exit(async () => {
       if (stopping) return;
       stopping = true;
+      // Pi's own SIGTERM/SIGHUP handler kills its commands before shutting down (it has none for SIGINT), so a
+      // session that outlasts the deadline below and is dropped without Pi's shutdown has none left running.
+      if (signal !== 'SIGINT') killTrackedDetachedChildren();
       server.close();
       const states = [...sessions.values()];
       for (const state of states) void forward(state, 'quit');

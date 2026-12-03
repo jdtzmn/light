@@ -32,6 +32,17 @@ async function quitOneOfTwo(a, b) {
 
 const expected = { a: ['started'], b: ['started', 'finished'] };
 
+// Pi's SIGTERM handler kills its commands before it starts shutting down, so even a shutdown that outlasts
+// the command (here, past the shared host's deadline too) leaves it killed.
+const slowShutdown = ['--extension', new URL('./fixtures/slow-shutdown.mjs', import.meta.url).pathname];
+async function terminated({ cwd, tty }, signal, exited) {
+  await typeAndSubmit(tty, '!echo started >> bash.log; sleep 3; echo finished >> bash.log');
+  await eventually('command running', () => log(cwd).length || undefined, { ms: 15000 });
+  signal();
+  await exited();
+  return log(cwd);
+}
+
 test('shared bash: stock Pi kills only its own commands on /quit', { timeout: 60000 }, async t => {
   const sandbox = createSandbox();
   t.after(() => sandbox.dispose());
@@ -59,4 +70,30 @@ test('shared bash: a shared-host session kills only its own commands on /quit', 
     return { tty, cwd: slot.cwd };
   };
   assert.deepEqual(await quitOneOfTwo(await start('a'), await start('b')), expected);
+});
+
+test('shared bash: SIGTERM to stock Pi kills its commands before a slow shutdown', { timeout: 60000 }, async t => {
+  const sandbox = createSandbox();
+  t.after(() => sandbox.dispose());
+  const slot = sandbox.session('stock');
+  const tty = terminal(process.execPath, [stockCli, ...slot.args, ...slowShutdown], { cwd: slot.cwd, env: slot.env });
+  t.after(() => tty.dispose());
+  await ready(tty, 'stock');
+  const signal = () => process.kill(tty.pid, 'SIGTERM');
+  assert.deepEqual(await terminated({ cwd: slot.cwd, tty }, signal, () => tty.waitForExit({ ms: 20000 })), ['started']);
+});
+
+test("shared bash: SIGTERM to the shared host kills every session's commands before a slow shutdown", {
+  timeout: 60000,
+}, async t => {
+  const sandbox = createSandbox();
+  t.after(() => sandbox.dispose());
+  const host = await startSharedHost();
+  t.after(() => host.dispose());
+  const slot = sandbox.session('a');
+  const tty = await host.spawn('a', { ...slot, args: [...slot.args, ...slowShutdown] });
+  t.after(() => tty.dispose());
+  await ready(tty, 'a');
+  const exited = async () => assert.deepEqual(await host.exited, { code: 0, signal: null });
+  assert.deepEqual(await terminated({ cwd: slot.cwd, tty }, () => host.signal('SIGTERM'), exited), ['started']);
 });
