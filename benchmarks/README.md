@@ -185,6 +185,19 @@ count:
 The 20-extension set is the headline. A gate the run did not measure (for example latency in CI) shows as *not
 measured*.
 
+## Chart
+
+`chart.py` draws the headline chart in the top-level README from one or more result files: awake whole-tree
+footprint against sessions open, one line per host, for one extension count (default: the largest in the results).
+Later files override earlier ones cell by cell, so a re-run of one cell can be layered over a full run. The
+multiplier callout is stock Pi ÷ shared at the largest session count. The SVG has no dependencies and follows the
+viewer's light or dark mode through `prefers-color-scheme`.
+
+```sh
+python3 benchmarks/chart.py benchmarks/results/<run>.json --extensions 20 --out memory.svg
+python3 -m unittest discover -s benchmarks  # chart tests
+```
+
 ## Why a custom runner
 
 No benchmark library measures what this needs: the memory of a whole process tree (including detached daemons)
