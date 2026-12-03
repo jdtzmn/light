@@ -718,6 +718,10 @@ fn pi_commands_and_non_interactive_modes_run_pi_directly() {
 
 fn lightd_exits_after_its_last_session(model: &str) {
     let mut daemon = Daemon::start(model);
+    // Clients that only look, such as `light ls` against a hand-started lightd, do not start the countdown.
+    assert_eq!(daemon.list(), Vec::<Value>::new());
+    std::thread::sleep(Duration::from_millis(3500));
+    assert!(daemon.child.as_mut().unwrap().try_wait().unwrap().is_none());
     let (conn, _, _) = daemon.create(&[], json!({}), 80, 24);
     let hosts = daemon.hosts();
     assert!(!hosts.is_empty());

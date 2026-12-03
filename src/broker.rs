@@ -34,7 +34,7 @@ const REDRAW_LIMIT: usize = 512 * 1024;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
 const IO_CHUNK: usize = 16 * 1024;
-/// How long a used broker lingers with no sessions and no clients before it exits.
+/// How long a broker that has had a session lingers with no sessions and no clients before it exits.
 const IDLE_EXIT: Duration = Duration::from_secs(3);
 static STOP_REQUESTS: AtomicUsize = AtomicUsize::new(0);
 
@@ -570,7 +570,6 @@ impl Broker {
             if op == "hello" && frame["version"].as_u64() == Some(wire::VERSION) {
                 peer.hello = true;
                 peer.send(json!({"op":"hello","version":wire::VERSION,"model":model}), None);
-                self.used = true;
             } else {
                 peer.send(json!({"op":"error","message":"expected hello version 1"}), None);
                 let _ = peer.flush();
@@ -579,7 +578,10 @@ impl Broker {
             return;
         }
         let result = match op {
-            "create" if !self.stopping => self.create(client, frame),
+            "create" if !self.stopping => {
+                self.used = true;
+                self.create(client, frame)
+            }
             "attach" if !self.stopping => self.attach(client, &frame),
             "create" | "attach" => Err("broker is shutting down".into()),
             "input" | "resize" => self.terminal(client, op, &frame),
