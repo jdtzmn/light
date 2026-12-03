@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { PREIMAGE, loaderFileUrl, patchLoaderSource } from '../isolate/extension-importer.mjs';
 
-const child = new URL('./fixtures/isolate/importer-child.mjs', import.meta.url);
+const child = fileURLToPath(new URL('./fixtures/isolate/importer-child.mjs', import.meta.url));
 // One child process: registerHooks must run before Pi's loader is imported.
 const out = JSON.parse(execFileSync(process.execPath, [child], { encoding: 'utf8' }));
 
