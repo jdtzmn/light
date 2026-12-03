@@ -136,8 +136,9 @@ Pi process per session, so they grow at about the same rate. The `shared` host r
 process and gives each session its own extension instances, so each extra session costs a fraction of a process.
 Child processes that extensions start cost the same with or without Light.
 
-The chart comes from the CI run for the latest release (5, 10 and 15 sessions on a GitHub `macos-15` runner) and
-lives on the [`benchmarks`](https://github.com/jdtzmn/light/tree/benchmarks) branch with the raw data.
+The chart comes from the latest run of the [Benchmark workflow](.github/workflows/benchmark.yml) (every release
+tag; 5, 10 and 15 sessions on a GitHub `macos-15` runner) and lives on the
+[`benchmarks`](https://github.com/jdtzmn/light/tree/benchmarks) branch with the raw data.
 [`benchmarks/`](benchmarks/README.md) explains the method and how to run it yourself, including with your own
 extensions. Startup time, memory kept after sessions close, and typing latency are in the latest local
 [report](docs/benchmarks/), with each gate from the [server plan](docs/plans/pi-server-plan-2026-12-02.md) marked.
