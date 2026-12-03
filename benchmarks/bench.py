@@ -132,8 +132,6 @@ def footprints(pids):
         match = re.search(r"^\s*phys_footprint:\s+(\d+) B$", block, re.MULTILINE)
         if match:
             values[int(pid)] = int(match[1])
-    if values.keys() != set(pids):
-        raise RuntimeError(f"incomplete footprint sample: expected {sorted(pids)}, got {sorted(values)}")
     return values
 
 
@@ -148,28 +146,34 @@ def role(row, broker, hosts):
 
 
 def memory(roots, home, broker=None, hosts=(), attempts=3):
-    """Sum RSS and phys_footprint over the whole tree; retry if the process set changes mid-sample."""
+    """Sum RSS and phys_footprint over the whole tree. Short-lived processes can exit between `ps` and `footprint`,
+    and zombies (`<defunct>`, not yet reaped) have no memory to read; both are left out and named in `vanished`."""
     for attempt in range(attempts):
-        try:
-            rows = tree(roots, home)
-            values = footprints([r["pid"] for r in rows])
-            if {r["pid"] for r in rows} != {r["pid"] for r in tree(roots, home)}:
-                raise RuntimeError("process set changed during memory sample")
-            by_role = {}
-            for row in rows:
-                row["footprint_bytes"] = values[row["pid"]]
-                row["role"] = role(row, broker, hosts)
-                by_role[row["role"]] = by_role.get(row["role"], 0) + row["footprint_bytes"]
-            return {
-                "footprint_bytes": sum(values.values()),
-                "rss_kib": sum(r["rss_kib"] for r in rows),
-                "by_role": by_role,
-                "processes": rows,
-            }
-        except RuntimeError:
+        rows = tree(roots, home)
+        values = footprints([r["pid"] for r in rows])
+        missing = {r["pid"] for r in rows} - values.keys()
+        live = {pid for pid, (_, _, name) in ps_rows().items() if name != "<defunct>"}
+        if missing & live:
             if attempt == attempts - 1:
-                raise
+                names = [f"{r['pid']} {r['name']}" for r in rows if r["pid"] in missing]
+                raise RuntimeError(f"footprint could not read live processes: {names}")
             time.sleep(0.5)
+            continue
+        names = {r["pid"]: r["name"] for r in rows}
+        vanished = [f"{r['name']} (child of {names.get(r['ppid'], r['ppid'])})" for r in rows if r["pid"] in missing]
+        rows = [r for r in rows if r["pid"] in values]
+        by_role = {}
+        for row in rows:
+            row["footprint_bytes"] = values[row["pid"]]
+            row["role"] = role(row, broker, hosts)
+            by_role[row["role"]] = by_role.get(row["role"], 0) + row["footprint_bytes"]
+        return {
+            "footprint_bytes": sum(values.values()),
+            "rss_kib": sum(r["rss_kib"] for r in rows),
+            "by_role": by_role,
+            "processes": rows,
+            "vanished": vanished,
+        }
 
 
 # ---------------------------------------------------------------- one sandbox per cell
