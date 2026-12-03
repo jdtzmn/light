@@ -1,5 +1,7 @@
 # Building light: Pi parity first, shared memory second
 
+> **Superseded for host choice by [pi-server-plan-2026-12-02.md](pi-server-plan-2026-12-02.md).** Measurements showed workers save nothing with real extensions; the build now targets the shared-isolate host with per-session extension loading. The parity harness and broker design below still apply.
+
 **Implementation plan for Pi 1.7.0.** Start here. The [original spike](pi-server.md) is the evidence and source map; the [audit](pi-server-audit.md) gives exact Pi call sites for each ID below. Where they disagree, this document controls. This is a design, not a claim that the host, terminal adapter or plugin nap already work.
 
 ## Decision and first milestone
