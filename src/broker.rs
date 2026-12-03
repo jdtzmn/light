@@ -197,6 +197,11 @@ impl Term {
 
 struct Session {
     id: String,
+    /// Per-daemon, starting at 1 and never reused while lightd runs.
+    number: u64,
+    /// Pi's `--name` from the launch arguments.
+    name: Option<String>,
+    started: Instant,
     launch: Prepared,
     control: Control,
     term: Term,
@@ -210,7 +215,8 @@ struct Session {
 
 impl Session {
     fn info(&self, op: &str) -> Value {
-        let mut value = json!({"op":op,"id":self.id,"attached":self.writer.is_some(),
+        let mut value = json!({"op":op,"id":self.id,"number":self.number,"name":self.name,
+            "cwd":self.launch.cwd,"age":self.started.elapsed().as_secs(),"attached":self.writer.is_some(),
             "renderer":self.report.renderer,"activity":self.report.activity,"hostPid":self.pid()});
         if let Some(reason) = &self.report.reason {
             value["reason"] = json!(reason);
@@ -306,6 +312,7 @@ struct Broker {
     runtime: private::Workspace,
     socket: private::Socket,
     serial: u64,
+    numbers: u64,
     stopping: bool,
 }
 
@@ -330,6 +337,7 @@ pub fn run() -> io::Result<()> {
         runtime,
         socket,
         serial: 0,
+        numbers: 0,
         stopping: false,
     };
     if broker.host.model == Model::Shared {
@@ -553,6 +561,7 @@ impl Broker {
                     .map(|s| {
                         let mut entry = s.info("status");
                         entry.as_object_mut().unwrap().remove("op");
+                        entry["model"] = json!(self.host.model.name());
                         entry
                     })
                     .collect();
@@ -614,10 +623,14 @@ impl Broker {
             }
         };
         let (control, term) = launched.map_err(|error| format!("could not launch Pi host: {error}"))?;
+        self.numbers += 1;
         self.sessions.insert(
             slot,
             Session {
                 id,
+                number: self.numbers,
+                name: name(&launch.argv),
+                started: Instant::now(),
                 launch,
                 control,
                 term,
@@ -739,14 +752,44 @@ impl Broker {
         }
     }
 
+    /// The session a request names by ID, number, name, folder name or ID prefix, else the client's
+    /// attachment. An exact ID or number wins; otherwise the reference must match exactly one session.
     fn target(&self, client: ClientId, frame: &Value) -> Result<SessionId, String> {
-        if let Some(id) = frame.get("id") {
-            let id = id.as_str().ok_or("invalid session id")?;
-            return self
-                .sessions
-                .iter()
-                .find_map(|(&slot, s)| (s.id == id).then_some(slot))
-                .ok_or_else(|| "unknown session".into());
+        if let Some(reference) = frame.get("id") {
+            let reference = reference.as_str().ok_or("invalid session id")?;
+            let find = |matches: &dyn Fn(&Session) -> bool| {
+                self.sessions
+                    .iter()
+                    .filter(|(_, session)| matches(session))
+                    .map(|(&slot, _)| slot)
+                    .collect::<Vec<_>>()
+            };
+            let mut found = find(&|s| s.id == reference);
+            if found.is_empty() {
+                found = find(&|s| reference.parse() == Ok(s.number));
+            }
+            if found.is_empty() && !reference.is_empty() {
+                found = find(&|s| {
+                    s.name.as_deref() == Some(reference)
+                        || s.launch.cwd.file_name().is_some_and(|folder| folder == reference)
+                        || s.id.starts_with(reference)
+                });
+            }
+            return match found[..] {
+                [slot] => Ok(slot),
+                [] => Err(format!("unknown session {reference:?}")),
+                _ => Err(format!(
+                    "ambiguous session {reference:?} matches: {}",
+                    found
+                        .iter()
+                        .map(|slot| {
+                            let s = &self.sessions[slot];
+                            format!("{} {} {}", s.number, s.id, s.launch.cwd.display())
+                        })
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                )),
+            };
         }
         self.clients[&client]
             .attachment
@@ -1222,6 +1265,20 @@ impl Broker {
             }
         }
     }
+}
+
+/// Pi's session display name, from `--name NAME`, `--name=NAME` or `-n NAME` before any `--`.
+fn name(argv: &[String]) -> Option<String> {
+    let mut args = argv.iter().take_while(|arg| *arg != "--");
+    while let Some(arg) = args.next() {
+        if arg == "--name" || arg == "-n" {
+            return args.next().cloned();
+        }
+        if let Some(name) = arg.strip_prefix("--name=") {
+            return Some(name.into());
+        }
+    }
+    None
 }
 
 fn size(frame: &Value) -> Result<Size, String> {

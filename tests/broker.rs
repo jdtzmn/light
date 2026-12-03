@@ -111,8 +111,14 @@ impl Daemon {
     }
 
     fn create(&self, argv: &[&str], env: Value, cols: u16, rows: u16) -> (Conn, String, u64) {
+        self.create_in(&self.dir, argv, env, cols, rows)
+    }
+
+    fn create_in(&self, cwd: &Path, argv: &[&str], env: Value, cols: u16, rows: u16) -> (Conn, String, u64) {
         let mut conn = self.connect();
-        conn.send(json!({"op":"create", "cwd":self.dir.canonicalize().unwrap(), "env":env, "argv":argv, "cols":cols, "rows":rows}));
+        conn.send(
+            json!({"op":"create", "cwd":cwd.canonicalize().unwrap(), "env":env, "argv":argv, "cols":cols, "rows":rows}),
+        );
         let grant = conn.next();
         assert_eq!(grant["op"], "grant", "{grant}");
         conn.epoch = grant["epoch"].as_u64().unwrap();
@@ -151,6 +157,13 @@ impl Daemon {
             String::from_utf8_lossy(&output.stderr)
         );
         serde_json::from_slice(&output.stdout).unwrap()
+    }
+
+    /// Sends one request on a fresh connection and returns the reply.
+    fn request(&self, frame: Value) -> Value {
+        let mut conn = self.connect();
+        conn.send(frame);
+        conn.next()
     }
 
     fn list(&self) -> Vec<Value> {
@@ -489,6 +502,54 @@ fn oversized_frame_is_rejected_and_broker_keeps_serving(model: &str) {
     assert_eq!(daemon.list(), Vec::<Value>::new());
 }
 
+fn sessions_are_numbered_and_resolved_by_reference(model: &str) {
+    let daemon = Daemon::start(model);
+    let (alpha, beta) = (daemon.dir.join("alpha"), daemon.dir.join("beta"));
+    fs::create_dir(&alpha).unwrap();
+    fs::create_dir(&beta).unwrap();
+    let (_one, first, _) = daemon.create_in(&alpha, &["-n", "fixer"], json!({}), 80, 24);
+    let (_two, second, _) = daemon.create_in(&beta, &["--name=2"], json!({}), 80, 24);
+
+    let sessions = daemon.list();
+    let entry = find(&sessions, &first).unwrap();
+    assert_eq!(
+        (&entry["number"], &entry["name"], &entry["cwd"], &entry["model"]),
+        (
+            &json!(1),
+            &json!("fixer"),
+            &json!(alpha.canonicalize().unwrap()),
+            &json!(model)
+        ),
+        "{entry}"
+    );
+    assert!(entry["age"].is_u64(), "{entry}");
+    assert_eq!(find(&sessions, &second).unwrap()["number"], 2);
+
+    let status = |reference: &str| daemon.request(json!({"op":"status", "id":reference}));
+    assert_eq!(status(&first)["id"], first.as_str());
+    assert_eq!(status("fixer")["id"], first.as_str());
+    assert_eq!(status("alpha")["id"], first.as_str());
+    assert_eq!(status("beta")["id"], second.as_str());
+    // A number beats a name or folder that looks like one.
+    assert_eq!(status("1")["id"], first.as_str());
+    assert_eq!(status("2")["id"], second.as_str());
+    assert_eq!(status("9")["message"], "unknown session \"9\"");
+    // Both IDs share the daemon's runtime prefix.
+    let prefix = &first[..first.find('-').unwrap() + 1];
+    let ambiguous = status(prefix)["message"].as_str().unwrap().to_owned();
+    assert!(
+        ambiguous.starts_with(&format!("ambiguous session \"{prefix}\"")),
+        "{ambiguous}"
+    );
+    assert!(ambiguous.contains(&first) && ambiguous.contains(&second), "{ambiguous}");
+
+    // Numbers are never reused while the daemon runs.
+    assert_eq!(daemon.request(json!({"op":"kill", "id":"1"}))["id"], first.as_str());
+    let (_three, third, _) = daemon.create_in(&alpha, &[], json!({}), 80, 24);
+    let entry = find(&daemon.list(), &third).cloned().unwrap();
+    assert_eq!((&entry["number"], &entry["name"]), (&json!(3), &Value::Null));
+}
+
 macro_rules! all_hosts {
     ($($name:ident),* $(,)?) => {$(
         mod $name {
@@ -512,7 +573,8 @@ all_hosts!(
     session_survives_client_crash,
     oversized_frame_is_rejected_and_broker_keeps_serving,
     sigterm_quits_hosts_and_removes_socket,
-    cli_new_detach_key_and_attach
+    cli_new_detach_key_and_attach,
+    sessions_are_numbered_and_resolved_by_reference
 );
 
 #[test]

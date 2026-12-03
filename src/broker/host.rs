@@ -45,6 +45,16 @@ pub(super) enum Model {
     Shared,
 }
 
+impl Model {
+    pub fn name(self) -> &'static str {
+        match self {
+            Model::Dedicated => "dedicated",
+            Model::Worker => "worker",
+            Model::Shared => "shared",
+        }
+    }
+}
+
 pub(super) struct Host {
     pub node: PathBuf,
     pub script: PathBuf,
