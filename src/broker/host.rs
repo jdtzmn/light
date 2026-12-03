@@ -1,0 +1,226 @@
+use super::{private, pty::Size};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    env, fs,
+    io::{self, Read, Write},
+    os::unix::{fs::PermissionsExt, net::{SocketAddr, UnixStream}},
+    path::{Path, PathBuf},
+    process::Command,
+    sync::mpsc::{self, Receiver, Sender, SyncSender},
+    thread,
+    time::{Duration, Instant},
+};
+
+#[derive(Deserialize)]
+pub(super) struct Launch {
+    cwd: PathBuf,
+    env: BTreeMap<String, String>,
+    argv: Vec<String>,
+    #[serde(flatten)]
+    pub size: Size,
+}
+
+/// A validated launch with its private storage created and the client environment scrubbed.
+#[derive(Clone)]
+pub(super) struct Prepared {
+    pub cwd: PathBuf,
+    pub env: BTreeMap<String, String>,
+    pub argv: Vec<String>,
+    pub storage: PathBuf,
+    pub size: Size,
+}
+
+/// How sessions are hosted: one Node process on its own PTY each, or shared shard processes holding
+/// several sessions each, as Node workers (host/worker-host.mjs) or all in one isolate routed by
+/// AsyncLocalStorage (host/shared-host.mjs). Both shard kinds speak the same control protocol.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Model { Dedicated, Worker, Shared }
+
+pub(super) struct Host {
+    pub node: PathBuf,
+    pub script: PathBuf,
+    storage: PathBuf,
+    pub model: Model,
+    pub per_shard: usize,
+}
+
+impl Host {
+    pub fn resolve(parent: &Path) -> io::Result<Self> {
+        let node = match env::var_os("LIGHT_NODE") {
+            Some(path) => checked_path(&PathBuf::from(path), true)?,
+            None => env::var_os("PATH").iter().flat_map(env::split_paths)
+                .find_map(|dir| checked_path(&dir.join("node"), true).ok())
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no daemon Node executable; set LIGHT_NODE to an absolute path"))?,
+        };
+        let model = match env::var("LIGHT_HOST_MODEL").as_deref() {
+            Ok("dedicated") | Err(env::VarError::NotPresent) => Model::Dedicated,
+            Ok("worker") => Model::Worker,
+            Ok("shared") => Model::Shared,
+            _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "LIGHT_HOST_MODEL must be worker, shared or dedicated")),
+        };
+        let per_shard = match env::var("LIGHT_SESSIONS_PER_HOST") {
+            // A worker carries its own isolate (tens of MB); a shared-isolate session costs far less.
+            Err(env::VarError::NotPresent) => if model == Model::Shared { 50 } else { 5 },
+            value => value.ok().and_then(|value| value.parse().ok()).filter(|&count| count > 0)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "LIGHT_SESSIONS_PER_HOST must be a positive count"))?,
+        };
+        // The project host owns the pinned dependency; cwd and the client PATH do not select it.
+        let (variable, default) = match model {
+            Model::Dedicated => ("LIGHT_PI_HOST", "host/light-host.mjs"),
+            Model::Worker => ("LIGHT_WORKER_HOST", "host/worker-host.mjs"),
+            Model::Shared => ("LIGHT_SHARED_HOST", "host/shared-host.mjs"),
+        };
+        let script = checked_path(&env::var_os(variable).map(PathBuf::from)
+            .unwrap_or_else(|| default_script(env::current_exe().and_then(fs::canonicalize).ok(), default)), false)?;
+        let storage = private::directory(&env::var_os("LIGHT_STORAGE_ROOT").map(PathBuf::from)
+            .unwrap_or_else(|| parent.join("storage")))?;
+        Ok(Self { node, script, storage, model, per_shard })
+    }
+
+    pub fn prepare(&self, launch: Launch, id: &str) -> io::Result<Prepared> {
+        if !launch.cwd.is_absolute() || !launch.size.valid()
+            || launch.argv.iter().any(|arg| arg.contains('\0'))
+            || launch.env.iter().any(|(key, value)| key.is_empty() || key.contains(['=', '\0']) || value.contains('\0')) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid launch cwd, argv, environment, or terminal size"));
+        }
+        use std::os::unix::fs::DirBuilderExt;
+        let storage = self.storage.join(id);
+        fs::DirBuilder::new().mode(0o700).create(&storage)?;
+        fs::set_permissions(&storage, fs::Permissions::from_mode(0o700))?;
+        let mut env: BTreeMap<_, _> = launch.env.into_iter().filter(|(key, _)| !matches!(key.as_str(), "OSC7577_TOKEN" | "NODE_OPTIONS" | "NODE_PATH")
+            && !["LIGHT_", "LD_", "DYLD_"].iter().any(|prefix| key.starts_with(prefix))).collect();
+        env.insert("LIGHT_STORAGE_ROOT".into(), storage.to_string_lossy().into_owned());
+        env.insert("LIGHT_SLOT_ID".into(), id.into());
+        Ok(Prepared { cwd: launch.cwd, env, argv: launch.argv, storage, size: launch.size })
+    }
+
+    /// The dedicated host for one session, to run on its own PTY.
+    pub fn command(&self, launch: &Prepared, control: &Path) -> io::Result<Command> {
+        SocketAddr::from_pathname(control)?;
+        let mut command = Command::new(&self.node);
+        command.arg(&self.script).args(&launch.argv).current_dir(&launch.cwd).env_clear().envs(&launch.env)
+            .env("LIGHT_HOST_CONTROL", control);
+        Ok(command)
+    }
+}
+
+/// The host installed beside the binary (<prefix>/bin/lightd → <prefix>/share/light/host), else this checkout's.
+fn default_script(exe: Option<PathBuf>, default: &str) -> PathBuf {
+    exe.and_then(|exe| Some(exe.parent()?.parent()?.join("share/light").join(default)))
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join(default))
+}
+
+fn checked_path(path: &Path, executable: bool) -> io::Result<PathBuf> {
+    if !path.is_absolute() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "daemon launcher requires absolute paths"));
+    }
+    let path = path.canonicalize()?;
+    let metadata = fs::metadata(&path)?;
+    if !metadata.is_file() || (executable && metadata.permissions().mode() & 0o111 == 0) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid daemon launcher file"));
+    }
+    Ok(path)
+}
+
+#[derive(Clone, Deserialize)]
+pub(super) struct Report {
+    pub ok: bool,
+    #[serde(default)]
+    pub renderer: String,
+    #[serde(default)]
+    pub activity: String,
+    pub reason: Option<String>,
+}
+
+type Request = (Value, Option<SyncSender<io::Result<Report>>>);
+
+/// A session's control requests, made in order on one thread so a resize lands before the redraw after it.
+pub(super) struct Control {
+    session: Option<String>,
+    requests: Sender<Request>,
+}
+
+impl Control {
+    /// Requests go to `path`, naming `session` when the host there runs several.
+    pub fn new(path: PathBuf, session: Option<String>) -> io::Result<Self> {
+        let (requests, receiver) = mpsc::channel::<Request>();
+        thread::Builder::new().name("light-host-control".into()).spawn(move || {
+            for (request, reply) in receiver {
+                let report = exchange(&path, &request).and_then(|value| serde_json::from_value(value).map_err(io::Error::other));
+                if let Some(reply) = reply { let _ = reply.send(report); }
+            }
+        })?;
+        Ok(Self { session, requests })
+    }
+
+    fn body(&self, mut request: Value) -> Value {
+        if let Some(session) = &self.session { request["session"] = json!(session); }
+        request
+    }
+
+    pub fn request(&self, op: &str) -> io::Result<Receiver<io::Result<Report>>> {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        self.requests.send((self.body(json!({"op": op})), Some(sender))).map_err(|_| io::Error::other("host control stopped"))?;
+        Ok(receiver)
+    }
+
+    /// Fire and forget, still in order with the other requests.
+    pub fn notify(&self, request: Value) {
+        let _ = self.requests.send((self.body(request), None));
+    }
+}
+
+pub(super) fn exchange(path: &Path, request: &Value) -> io::Result<Value> {
+    const TIMEOUT: Duration = Duration::from_secs(2);
+    const MAX_RESPONSE: usize = 4096;
+    let mut stream = UnixStream::connect(path)?;
+    if !private::own_peer(&stream) {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "invalid host socket peer"));
+    }
+    stream.set_write_timeout(Some(TIMEOUT))?;
+    writeln!(stream, "{request}")?;
+    let deadline = Instant::now() + TIMEOUT;
+    let mut response = Vec::new();
+    let mut bytes = [0; 1024];
+    loop {
+        let timeout = deadline.saturating_duration_since(Instant::now());
+        if timeout.is_zero() {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "host control timed out"));
+        }
+        stream.set_read_timeout(Some(timeout))?;
+        let count = stream.read(&mut bytes)?;
+        if count == 0 {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "incomplete host response"));
+        }
+        let line_end = bytes[..count].iter().position(|&byte| byte == b'\n');
+        let len = line_end.unwrap_or(count);
+        if response.len() + len > MAX_RESPONSE {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "host response is too large"));
+        }
+        response.extend_from_slice(&bytes[..len]);
+        if line_end.is_some() {
+            return serde_json::from_slice(&response).map_err(io::Error::other);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_script_prefers_the_host_installed_beside_the_binary() {
+        let prefix = env::temp_dir().join(format!("light-host-test-{}", std::process::id()));
+        fs::create_dir_all(prefix.join("share/light/host")).unwrap();
+        let exe = prefix.join("bin/lightd");
+        let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("host/light-host.mjs");
+        assert_eq!(default_script(Some(exe.clone()), "host/light-host.mjs"), checkout);
+        fs::write(prefix.join("share/light/host/light-host.mjs"), "").unwrap();
+        assert_eq!(default_script(Some(exe), "host/light-host.mjs"), prefix.join("share/light/host/light-host.mjs"));
+        assert_eq!(default_script(None, "host/light-host.mjs"), checkout);
+        fs::remove_dir_all(prefix).unwrap();
+    }
+}

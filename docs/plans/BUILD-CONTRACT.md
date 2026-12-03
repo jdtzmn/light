@@ -1,0 +1,85 @@
+# Light build contract (shared by all build agents)
+
+Worktree: `/Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build` (branch `pi-server-build`).
+Design docs: `docs/plans/pi-server.md`, `docs/plans/pi-server-audit.md`, `docs/plans/pi-server-implementation.md`.
+Everything under `src/ host/ storage/ tests/ benchmarks/ experiments/` is a **partial, untested draft** written by
+earlier agents that ran out of quota mid-task. Reuse it where it is right; rewrite where it is not.
+
+## Goal
+
+Run many stock Pi 1.7.0 TUI sessions behind one small Rust broker so a user can detach/reattach terminals and
+idle sessions "nap" (drop renderer memory) while staying behaviourally identical to running `pi` directly.
+The default host is **one dedicated Pi Node process per session, on its own PTY, owned by the broker**.
+
+## Fixed facts
+
+- Pi 1.7.0 pinned and installed in `host/node_modules` and `tests/harness/node_modules`. Never patch it.
+- Pinned Node: `/Users/jacob/.asdf/installs/nodejs/24.16.0/bin/node` (PATH may resolve Node 26 — always use the pinned one via `LIGHT_NODE`).
+- node-pty 1.1.0 darwin-arm64 ships `spawn-helper` mode 0644 → `posix_spawnp failed`; run `tests/harness/prepare-pty.mjs` (chmod +x) first.
+- Machine: M1 Max 32 GiB, macOS, ~11 GiB disk free. Keep artefacts small, no 50+ session runs.
+- Tests use a synthetic HOME/sandbox only (`tests/harness/sandbox.mjs`). Never read the user's real `~/.pi`, secrets, or any `.env`. No network model calls: use the fixture provider.
+
+## Wire / CLI contract
+
+- Socket: `$LIGHT_SOCKET`, else `$XDG_RUNTIME_DIR/light/light.sock`, else `/tmp/light-<uid>/light.sock` (dir 0700).
+- Frames: 4-byte big-endian length + JSON, max 1 MiB (`src/wire.rs`).
+- Messages: `hello{version:1}`; `create{cwd,env,argv,cols,rows}` → `grant{id,epoch,hostPid}`; `attach{id,cols,rows}`;
+  `input{epoch,data(base64)}` / `output{epoch,data(base64)}`; `resize{cols,rows}`;
+  `list` → `{sessions:[{id,attached,renderer,activity,reason?}]}`; `ok`, `error{message}`, `revoke{epoch,reason}`, `exit{code}`.
+- CLI: `light new -- [pi args]`, `light attach ID`, `light list`, `light status|detach|kill|nap|wake ID`; `lightd` runs the broker.
+  `LIGHT_ID_FD=<fd≥3>` makes `light new` write the granted id to that fd (for scripts/tests).
+- Attach semantics: a new attach redraws for the new client **before** revoking the old writer (old client gets `revoke`).
+  Detach leaves the host running. Exactly one writer at a time.
+
+## Broker → host contract
+
+`LIGHT_HOST_MODEL` picks the host: `dedicated` (default), `worker` or `shared`. With real extensions the worker host saves no memory per session (docs/benchmarks/host-bakeoff-extensions-2026-12-01.md).
+
+**Worker.** The broker runs a pool of shards, `$LIGHT_NODE $LIGHT_WORKER_HOST(=host/worker-host.mjs)`, each
+holding at most `LIGHT_SESSIONS_PER_HOST` (default 5) sessions as Node workers. A new shard starts when every shard is
+full; an empty shard stops. Protocol on the shard's `LIGHT_HOST_CONTROL` is documented at the top of
+`host/worker-host.mjs`: `spawn` creates, one long-lived `attach` connection per session carries terminal bytes, `resize`
+is a control op, other control ops name their `session`, and `wait` streams `{relaunch:{session,args}}` then the exit
+code. `hostPid` in grants and `list` is the shard pid. If a shard process dies, each of its sessions whose Pi session
+file exists is relaunched into one new shard with its reported `--session <file>` argv; its writer gets a new `grant`
+(higher epoch, `light` follows it) and a cleared screen, and input sent under the old epoch is dropped. Sessions
+without a session file exit with the shard's status (128+signal). There is no idle relaunch.
+
+**Shared.** Placement, crash relaunch and the shard protocol are the worker model's, but the shard is
+`$LIGHT_NODE --experimental-vm-modules --experimental-import-meta-resolve $LIGHT_SHARED_HOST(=host/shared-host.mjs)`
+and holds at most `LIGHT_SESSIONS_PER_HOST` (default 50) sessions on its one thread. Each session is stock Pi
+(`main()` from the unbundled dist, never `dist/bundle`) routed by an AsyncLocalStorage store: `process.stdin/stdout/stderr`,
+`process.env`, `process.cwd()`, `process.exit`, `fs.writeSync(1|2)` and `tty.isatty` answer for the calling session;
+extensions load per session through `host/isolate/`. `spawn` replies `{ok, session, pid}` (the shard pid). Only the
+shard receives signals; SIGTERM/SIGINT/SIGHUP quit every session like the worker host. `LIGHT_SHARED_SESSION` (tests
+only) swaps the per-session program. `lightd` starts one shard when it starts (the spare), so the first session lands on
+a loaded host; a session that arrives while the spare loads waits for it. The last shard stays running when its last
+session ends. If the spare fails to start or dies while empty, `lightd` logs it to stderr and starts shards on demand.
+
+**Dedicated.** Broker spawns `$LIGHT_NODE $LIGHT_PI_HOST(=host/light-host.mjs) ...piArgs` on a fresh PTY (setsid + controlling tty)
+with env:
+- `LIGHT_HOST_CONTROL=<unix socket path>` — host listens; one NDJSON request per connection:
+  `{op:"status"|"redraw"|"nap"|"wake"|"focus"|"quit"}` → `{ok, renderer:"starting"|"awake"|"napped", activity:"idle"|"working"|"blocked"|"error", reason?}`.
+- `LIGHT_STORAGE_ROOT` — per-slot 0700 dir; `LIGHT_SLOT_ID`.
+- Broker strips all client-supplied `LIGHT_*` and `OSC7577_TOKEN` from the create env.
+- Fixture env names: `PI_TEST_CONTROL`, `PI_TEST_DIALOG` (`answer|abort|timeout`), `PI_TEST_DIALOG_MS` (fixture also accepts `LIGHT_TEST_*` aliases for direct runs).
+
+## Napping semantics (host side)
+
+- Napped = Pi session, agent loop, extensions and in-flight work stay alive; the TUI renderer/component tree and
+  its screen buffers are torn down (or never painted) so memory drops. Agent turns keep running while napped.
+- A napped session that raises an extension UI prompt (`ctx.ui.*`) holds it **without auto-waking**; `hasUI` stays true;
+  status reports `activity:"blocked"`, reason names the prompt. Wake rebuilds the TUI and shows the pending prompt.
+- Wake on attach / `light wake`; host-side idle policy may nap after N idle minutes when detached.
+
+## Fixture provider
+
+`tests/fixtures/provider.mjs`, loaded via `pi --no-extensions --extension <path> --provider light-fixture --model synthetic-v1`.
+Prompts: `fixture fast M`, `fixture park M` (stream parks after `M-chunk1` until released via `PI_TEST_CONTROL`), `fixture long M` (~256 KiB ending `M-complete`).
+
+## Working rules
+
+- Commit after each validated slice on branch `pi-server-build` (signed; if signing fails retry with `git -c commit.gpgsign=false commit`). Imperative concise messages.
+- Only touch the files your task owns; another agent may be editing other areas concurrently. Do not `git add -A` — stage your own paths.
+- Run long commands bounded; never leave stray processes (kill brokers/hosts you started; use unique `LIGHT_SOCKET` paths under a temp dir).
+- Report: what works (with the command that proved it), what does not, and what you skipped.

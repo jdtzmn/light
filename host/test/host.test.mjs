@@ -1,0 +1,193 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import test from 'node:test';
+import { createSandbox, eventually } from '../../tests/harness/sandbox.mjs';
+import { connected, has, host, launch, terminal, typeAndSubmit } from './helpers.mjs';
+
+const stockCli = new URL('../node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js', import.meta.url).pathname;
+
+async function started(t, slot, options) {
+  const live = launch(slot, options);
+  t.after(() => live.tty.dispose());
+  await live.tty.waitForScreen('fixture ready', screen => has(screen, 'FIXTURE-READY'), { ms: 15000 });
+  if (live.socket) await connected(live);
+  return live;
+}
+
+// Napping must leave the PTY silent; anything written would land in a detached or reattached client's screen.
+async function silentWhile(live, action) {
+  await new Promise(resolve => setTimeout(resolve, 100));
+  const before = live.tty.output();
+  await action();
+  assert.equal(live.tty.output(), before, 'napped host wrote to its PTY');
+}
+
+for (const profile of ['fullscreen', 'regular']) {
+  test(`${profile}: host renders the same startup screen as stock Pi`, { timeout: 30000 }, async t => {
+    const sandbox = createSandbox({ profile });
+    t.after(() => sandbox.dispose());
+    // Same label in two sandboxes so cwd-derived text differs only by the sandbox root.
+    const stock = createSandbox({ profile });
+    t.after(() => stock.dispose());
+    const slot = sandbox.session('parity');
+    const plain = stock.session('parity');
+    const live = await started(t, slot);
+    const tty = terminal(process.execPath, [stockCli, ...plain.args], { cwd: plain.cwd, env: plain.env });
+    t.after(() => tty.dispose());
+    const ready = await tty.waitForScreen('stock fixture ready', screen => has(screen, 'FIXTURE-READY'), { ms: 15000 });
+    const normalize = (screen, root) => ({ ...screen, rows: screen.rows.map(row => row.replaceAll(root, '<root>')) });
+    await eventually('parity', () => {
+      const ours = normalize(live.tty.screen(), sandbox.root);
+      return JSON.stringify(ours) === JSON.stringify(normalize(tty.screen(), stock.root)) || undefined;
+    }, { diagnostic: () => JSON.stringify({ host: live.tty.screen(), stock: ready }) });
+  });
+}
+
+test('nap while streaming, then wake shows the completed answer', { timeout: 30000 }, async t => {
+  const sandbox = createSandbox();
+  t.after(() => sandbox.dispose());
+  const slot = sandbox.session('stream');
+  const live = await started(t, slot);
+  await typeAndSubmit(live.tty, 'fixture park A');
+  await live.tty.waitForScreen('first chunk', screen => has(screen, 'A-chunk1'));
+  assert.equal((await live.request('status')).activity, 'working');
+
+  const napped = await live.request('nap');
+  assert.deepEqual([napped.ok, napped.renderer, napped.activity], [true, 'napped', 'working']);
+  await silentWhile(live, async () => {
+    slot.release('A');
+    await slot.waitForProviderEvent(event => event.type === 'settled', 'turn settles while napped');
+    await eventually('idle while napped', async () => (await live.request('status')).activity === 'idle' || undefined);
+    // Keys typed at a napped host are dropped, not echoed or queued into the editor.
+    live.tty.write('zzz');
+    await new Promise(resolve => setTimeout(resolve, 200));
+  });
+
+  const awake = await live.request('wake');
+  assert.deepEqual([awake.ok, awake.renderer, awake.activity], [true, 'awake', 'idle']);
+  const screen = await live.tty.waitForScreen('completed answer', screen => has(screen, 'A-complete'));
+  assert.ok(!has(screen, 'zzz'), 'input typed while napped reached the editor');
+  assert.equal(slot.events().filter(event => event.type === 'request').length, 1);
+});
+
+test('wake mid-turn keeps streaming into one live message', { timeout: 30000 }, async t => {
+  const sandbox = createSandbox();
+  t.after(() => sandbox.dispose());
+  const slot = sandbox.session('midturn');
+  const live = await started(t, slot);
+  await typeAndSubmit(live.tty, 'fixture park B');
+  await live.tty.waitForScreen('first chunk', screen => has(screen, 'B-chunk1'));
+  assert.equal((await live.request('nap')).renderer, 'napped');
+  assert.equal((await live.request('wake')).activity, 'working');
+  await live.tty.waitForScreen('chunk after wake', screen => has(screen, 'B-chunk1'));
+  slot.release('B');
+  const screen = await live.tty.waitForScreen('completed', screen => has(screen, 'B-complete'));
+  const rows = screen.rows.filter(row => row.includes('B-chunk1'));
+  assert.equal(rows.length, 1, `assistant message drawn ${rows.length} times`);
+  assert.match(rows[0], /B-chunk1 B-complete/);
+  assert.ok(has(screen, 'Warning: ripgrep not found'), 'launch notices survive a nap');
+});
+
+test('a dialog raised while napped is held and shown on wake', { timeout: 30000 }, async t => {
+  const sandbox = createSandbox();
+  t.after(() => sandbox.dispose());
+  const slot = sandbox.session('dialog', { dialog: 'answer' });
+  const live = await started(t, slot);
+  await typeAndSubmit(live.tty, 'fixture dialog D');
+  await slot.waitForProviderEvent(event => event.type === 'request', 'request');
+  assert.equal((await live.request('nap')).renderer, 'napped');
+  // Napping disposes plugin widget views; wake rebuilds them from their factories.
+  const views = type => slot.events().filter(event => event.type === type).length;
+  await slot.waitForProviderEvent(event => event.type === 'view-dispose', 'widget disposed on nap');
+
+  await silentWhile(live, async () => {
+    slot.release('D');
+    const open = await slot.waitForProviderEvent(event => event.type === 'dialog-open', 'dialog opens while napped');
+    assert.equal(open.hasUI, true);
+    const blocked = await eventually('blocked status', async () => {
+      const status = await live.request('status');
+      return status.activity === 'blocked' && status;
+    });
+    assert.equal(blocked.renderer, 'napped', 'a held dialog must not wake the host');
+    assert.match(blocked.reason, /FIXTURE-QUESTION/);
+  });
+  assert.ok(!slot.events().some(event => event.type === 'dialog-result'), 'dialog resolved without an answer');
+  assert.equal(views('view-create'), 1, 'a held dialog must not construct a view');
+
+  assert.equal((await live.request('wake')).renderer, 'awake');
+  await live.tty.waitForScreen('held dialog', screen => has(screen, 'FIXTURE-QUESTION') && has(screen, 'FIXTURE-WIDGET'));
+  assert.deepEqual([views('view-create'), views('view-dispose')], [2, 1]);
+  live.tty.write('held-answer');
+  await live.tty.waitForScreen('typed answer', screen => has(screen, 'held-answer'));
+  live.tty.write('\r');
+  const result = await slot.waitForProviderEvent(event => event.type === 'dialog-result', 'dialog result');
+  assert.equal(result.value, 'held-answer');
+  await eventually('idle after dialog', async () => (await live.request('status')).activity === 'idle' || undefined);
+});
+
+test('redraw repaints a blank screen; nap and wake are idempotent', { timeout: 30000 }, async t => {
+  const sandbox = createSandbox();
+  t.after(() => sandbox.dispose());
+  const live = await started(t, sandbox.session('redraw'));
+  const before = live.tty.screen();
+  // Wipe only the headless terminal, as a fresh client would see it, then ask the host to repaint.
+  live.tty.clearLocal();
+  await live.tty.waitForScreen('cleared', screen => screen.active === 'normal' && screen.rows.every(row => row === ''));
+  assert.equal((await live.request('redraw')).ok, true);
+  await eventually('repainted', () => JSON.stringify(live.tty.screen()) === JSON.stringify(before) || undefined,
+    { diagnostic: () => JSON.stringify({ before, after: live.tty.screen() }) });
+
+  assert.equal((await live.request('nap')).renderer, 'napped');
+  assert.equal((await live.request('nap')).renderer, 'napped');
+  const redraw = await live.request('redraw');
+  assert.deepEqual([redraw.ok, redraw.renderer], [true, 'napped']);
+  assert.equal((await live.request('focus')).renderer, 'awake');
+  assert.equal((await live.request('wake')).renderer, 'awake');
+  const unknown = await live.request('bogus');
+  assert.equal(unknown.ok, false);
+});
+
+test('wake and redraw lay out at the size the PTY has now', { timeout: 30000 }, async t => {
+  const sandbox = createSandbox();
+  t.after(() => sandbox.dispose());
+  const live = await started(t, sandbox.session('resize'));
+  // Grow rather than shrink, so a full-width rule can only come from a repaint, not from reflow.
+  const ruled = columns => screen => screen.rows.some(row => row.includes('\u2500'.repeat(columns)));
+  assert.equal((await live.request('nap')).renderer, 'napped');
+  live.tty.resize(120, 30);
+  assert.equal((await live.request('wake')).renderer, 'awake');
+  await live.tty.waitForScreen('woke at 120 columns', ruled(120));
+
+  live.tty.resize(140, 30);
+  assert.equal((await live.request('redraw')).ok, true);
+  await live.tty.waitForScreen('redrawn at 140 columns', ruled(140));
+});
+
+for (const napped of [false, true]) {
+  test(`quit exits cleanly when ${napped ? 'napped' : 'awake'}`, { timeout: 30000 }, async t => {
+    const sandbox = createSandbox();
+    t.after(() => sandbox.dispose());
+    const slot = sandbox.session(napped ? 'quit-napped' : 'quit-awake');
+    const live = await started(t, slot);
+    if (napped) assert.equal((await live.request('nap')).renderer, 'napped');
+    assert.equal((await live.request('quit')).ok, true);
+    const exit = await live.tty.waitForExit({ ms: 10000 });
+    assert.equal(exit.exitCode, 0);
+    await slot.waitForProviderEvent(event => event.type === 'shutdown', 'session shutdown');
+  });
+}
+
+test('the storage lease admits one host per slot', { timeout: 30000 }, async t => {
+  const sandbox = createSandbox();
+  t.after(() => sandbox.dispose());
+  const slot = sandbox.session('storage');
+  const storage = join(sandbox.root, 'storage-slot');
+  mkdirSync(storage, { mode: 0o700 });
+  slot.env.LIGHT_STORAGE_ROOT = storage;
+  await started(t, slot);
+  const second = spawnSync(process.execPath, [host, ...slot.args], { cwd: slot.cwd, env: slot.env, encoding: 'utf8', timeout: 10000 });
+  assert.equal(second.status, 1);
+  assert.match(second.stderr, /slot already has a writer/);
+});

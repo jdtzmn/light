@@ -1,0 +1,17 @@
+{
+  "name": "light-pi-validation",
+  "private": true,
+  "type": "module",
+  "engines": { "node": "24.16.0" },
+  "scripts": {
+    "postinstall": "node prepare-pty.mjs",
+    "test": "node --test --test-concurrency=1 validation.test.mjs",
+    "replay": "node replay.mjs"
+  },
+  "dependencies": {
+    "@earendil-works/pi-ai": "1.7.0",
+    "@earendil-works/pi-coding-agent": "1.7.0",
+    "@xterm/headless": "5.5.0",
+    "node-pty": "1.1.0"
+  }
+}

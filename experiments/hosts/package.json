@@ -1,0 +1,11 @@
+{
+  "name": "light-host-bake-off",
+  "private": true,
+  "type": "module",
+  "engines": { "node": "24.16.0" },
+  "description": "Host bake-off scripts; they load Pi, node-pty and xterm from ../../host, so run npm ci there first.",
+  "scripts": {
+    "bench": "node benchmark.mjs",
+    "worker-release": "node worker-release.mjs"
+  }
+}

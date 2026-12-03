@@ -1,0 +1,95 @@
+// Child for isolate-differential.test.mjs: isolation must be installed before Pi's loader is imported, so the
+// whole scenario runs in a fresh process started with the flags it needs. Prints one JSON object.
+import { AsyncLocalStorage } from 'node:async_hooks';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { installExtensionIsolation } from '../../../isolate/index.mjs';
+
+if (process.argv[2] === 'install-only') {
+  try { await installExtensionIsolation({ sessionOf: () => undefined }); process.stdout.write('{}'); }
+  catch (error) { process.stdout.write(JSON.stringify({ error: error.message })); }
+  process.exit(0);
+}
+
+const als = new AsyncLocalStorage();
+const isolation = await installExtensionIsolation({ sessionOf: () => als.getStore() });
+const { loaderFileUrl } = await import('../../../isolate/extension-importer.mjs');
+const { clearExtensionCache, loadExtensions, loadExtensionsCached } = await import(loaderFileUrl());
+const vmLoader = await import('../../../isolate/vm-loader.mjs');
+
+const exitLog = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'light-isolate-')), 'exit.log');
+process.env.LIGHT_ISOLATE_EXIT_LOG = exitLog;
+const readExitLog = () => fs.existsSync(exitLog) ? fs.readFileSync(exitLog, 'utf8') : '';
+const dir = fileURLToPath(new URL('./ext/', import.meta.url));
+const files = ['counter.mjs', 'typed.ts', 'common.cjs', 'full.mjs'].map(name => fs.realpathSync(path.join(dir, name)));
+const shape = extension => extension && ({
+  tools: [...extension.tools.keys()],
+  commands: [...extension.commands.keys()],
+  handlers: [...extension.handlers].map(([event, list]) => `${event}x${list.length}`),
+  messageRenderers: [...extension.messageRenderers.keys()],
+  entryRenderers: [...extension.entryRenderers.keys()],
+  flags: [...extension.flags.keys()],
+  shortcuts: [...extension.shortcuts.keys()],
+});
+const load = async (sid, file) => {
+  const { extensions: [extension], errors } = await als.run(sid, () => loadExtensions([file], dir));
+  return { extension, errors: errors.map(e => e.error) };
+};
+const run = (sid, extension, name, params = {}) => als.run(sid, () => extension.tools.get(name).definition.execute('call', params)).then(r => r.details);
+
+const out = { shapes: {}, errors: {} };
+const loaded = {};
+for (const file of files) {
+  const name = path.basename(file);
+  loaded[name] = {};
+  for (const sid of [undefined, 'A', 'B']) {
+    const { extension, errors } = await load(sid, file);
+    loaded[name][sid ?? 'pi'] = extension;
+    (out.shapes[name] ??= {})[sid ?? 'pi'] = shape(extension);
+    if (errors.length) (out.errors[name] ??= {})[sid ?? 'pi'] = errors;
+  }
+}
+out.registryFiles = Object.fromEntries(['A', 'B'].map(sid => [sid, [...vmLoader.registry(sid).evaluated].map(f => path.relative(dir, f))]));
+
+const counter = loaded['counter.mjs'];
+out.counter = {
+  pi: await run(undefined, counter.pi, 'counter'),
+  a1: await run('A', counter.A, 'counter'),
+  a2: await run('A', counter.A, 'counter'),
+  b1: await run('B', counter.B, 'counter'),
+};
+out.realEnv = process.env.LIGHT_ISOLATE_FIXTURE;
+out.typed = { a: await run('A', loaded['typed.ts'].A, 'typed', { n: 5 }), b: await run('B', loaded['typed.ts'].B, 'typed', { n: 1 }) };
+
+// Pi's factory cache (what /reload clears), per session: a cached load reuses the transformed module until that
+// session clears the cache; another session's clear leaves it alone.
+const cachedTyped = async sid => {
+  const { extensions: [extension] } = await als.run(sid, () => loadExtensionsCached([files[1]], dir));
+  return (await run(sid, extension, 'typed', { n: 1 })).n;
+};
+const clear = sid => als.run(sid, () => clearExtensionCache());
+out.cache = { pi: [await cachedTyped(undefined), await cachedTyped(undefined)], A: [await cachedTyped('A'), await cachedTyped('A')] };
+await clear('B');
+out.cache.A.push(await cachedTyped('A'));
+await clear('A');
+out.cache.A.push(await cachedTyped('A'));
+await clear(undefined);
+out.cache.pi.push(await cachedTyped(undefined));
+
+out.closeA = isolation.closeSession('A');
+out.afterCloseA = {
+  liveSessions: vmLoader.liveSessions(),
+  tickerA: out.counter.a1.ticker._destroyed,
+  tickerB: out.counter.b1.ticker._destroyed,
+  tickerPi: out.counter.pi.ticker._destroyed,
+  exitLog: readExitLog(),
+};
+out.closeB = isolation.closeSession('B');
+out.afterCloseB = { liveSessions: vmLoader.liveSessions(), tickerB: out.counter.b1.ticker._destroyed, exitLog: readExitLog() };
+// After the listener Pi's own load registered on the real process.
+process.on('exit', () => fs.rmSync(path.dirname(exitLog), { recursive: true, force: true }));
+for (const key of ['pi', 'a1', 'a2', 'b1']) delete out.counter[key].ticker;
+process.stdout.write(JSON.stringify(out));
+process.exit(0);

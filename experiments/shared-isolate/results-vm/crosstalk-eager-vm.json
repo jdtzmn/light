@@ -1,0 +1,3463 @@
+{
+ "name": "crosstalk-eager-vm",
+ "scenario": "crosstalk",
+ "steps": [
+  {
+   "name": "open A,B (same cwd) and C (other cwd)",
+   "ok": true,
+   "ms": 5412
+  },
+  {
+   "name": "probe marks (status, widget, notify)",
+   "ok": true,
+   "ms": 1077
+  },
+  {
+   "name": "concurrent turns: park A, long B, fast C",
+   "ok": true,
+   "ms": 1650
+  },
+  {
+   "name": "dialog in A only",
+   "ok": true,
+   "ms": 292
+  },
+  {
+   "name": "interleaved turns",
+   "ok": true,
+   "ms": 373
+  },
+  {
+   "name": "views before switch",
+   "ok": true,
+   "ms": 34
+  },
+  {
+   "name": "/new in A",
+   "ok": true,
+   "ms": 1772
+  },
+  {
+   "name": "/quit A while B is mid-turn",
+   "ok": true,
+   "ms": 1029
+  },
+  {
+   "name": "screens hold only their own content",
+   "ok": true,
+   "ms": 50
+  },
+  {
+   "name": "isolation of active extensions",
+   "ok": true,
+   "ms": 2
+  },
+  {
+   "name": "retention of closed A",
+   "ok": true,
+   "ms": 6210
+  }
+ ],
+ "checks": [
+  {
+   "name": "dialog only on A",
+   "ok": true
+  },
+  {
+   "name": "before /new: A shows no foreign markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "before /new: A shows its latest marker",
+   "ok": true,
+   "detail": "FA2"
+  },
+  {
+   "name": "before /new: A transcript holds all own markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "before /new: A transcript has no foreign markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "before /new: B shows no foreign markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "before /new: B shows its latest marker",
+   "ok": true,
+   "detail": "FB2"
+  },
+  {
+   "name": "before /new: B transcript holds all own markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "before /new: B transcript has no foreign markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "before /new: C shows no foreign markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "before /new: C shows its latest marker",
+   "ok": true,
+   "detail": "PC2"
+  },
+  {
+   "name": "before /new: C transcript holds all own markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "before /new: C transcript has no foreign markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "A probe status is its own",
+   "ok": true,
+   "detail": "PROBE-S-MKA"
+  },
+  {
+   "name": "A title names its own cwd",
+   "ok": true,
+   "detail": "π - cwd-a"
+  },
+  {
+   "name": "B probe status is its own",
+   "ok": true,
+   "detail": "PROBE-S-MKB"
+  },
+  {
+   "name": "B title names its own cwd",
+   "ok": true,
+   "detail": "π - cwd-a"
+  },
+  {
+   "name": "C probe status is its own",
+   "ok": true,
+   "detail": "PROBE-S-MKC"
+  },
+  {
+   "name": "C title names its own cwd",
+   "ok": true,
+   "detail": "⠹ π - cwd-b"
+  },
+  {
+   "name": "after /new: A shows no foreign markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "after /new: A shows its latest marker",
+   "ok": true,
+   "detail": "FA3"
+  },
+  {
+   "name": "after /new: A transcript holds all own markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "after /new: A transcript has no foreign markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "after /new: B shows no foreign markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "after /new: B shows its latest marker",
+   "ok": true,
+   "detail": "FB3"
+  },
+  {
+   "name": "after /new: B transcript holds all own markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "after /new: B transcript has no foreign markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "after /new: C shows no foreign markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "after /new: C shows its latest marker",
+   "ok": true,
+   "detail": "FC3"
+  },
+  {
+   "name": "after /new: C transcript holds all own markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "after /new: C transcript has no foreign markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "after A quit: B shows no foreign markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "after A quit: B shows its latest marker",
+   "ok": true,
+   "detail": "FB5"
+  },
+  {
+   "name": "after A quit: B transcript holds all own markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "after A quit: B transcript has no foreign markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "after A quit: C shows no foreign markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "after A quit: C shows its latest marker",
+   "ok": true,
+   "detail": "FC4"
+  },
+  {
+   "name": "after A quit: C transcript holds all own markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "after A quit: C transcript has no foreign markers",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "B and C still running",
+   "ok": true
+  },
+  {
+   "name": "every turn got context injection",
+   "ok": false,
+   "detail": [
+    "DA1",
+    "FA2",
+    "FB5"
+   ]
+  },
+  {
+   "name": "B and C still injected after A quit",
+   "ok": false
+  },
+  {
+   "name": "pi-lens ran session_start in every session",
+   "ok": true,
+   "detail": 0
+  },
+  {
+   "name": "real console untouched",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "no process-wide claude-bridge registry",
+   "ok": true,
+   "detail": []
+  }
+ ],
+ "diagnostics": {
+  "A": [],
+  "B": [],
+  "C": []
+ },
+ "extensionCounts": {
+  "A": 43,
+  "B": 43,
+  "C": 43
+ },
+ "extensions": [
+  "/Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/experiments/shared-isolate/fixture-provider.mjs",
+  "/Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/experiments/shared-isolate/probe-extension.mjs",
+  "/Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/experiments/shared-isolate/probe-count.ts",
+  "builtin:llama.cpp",
+  "builtin:codemode",
+  "builtin:tool-search",
+  "builtin:mcp",
+  "<inline:/tmp/shared-isolate-runs/crosstalk-eager-vm/home/.pi/agent/extensions/agent-progress.ts>",
+  "<inline:/tmp/shared-isolate-runs/crosstalk-eager-vm/home/.pi/agent/extensions/bili-claude-route.ts>",
+  "<inline:/tmp/shared-isolate-runs/crosstalk-eager-vm/home/.pi/agent/extensions/herdr-agent-state.ts>",
+  "<inline:/tmp/shared-isolate-runs/crosstalk-eager-vm/home/.pi/agent/extensions/herdr-permission-state.ts>",
+  "<inline:/tmp/shared-isolate-runs/crosstalk-eager-vm/home/.pi/agent/extensions/open-pr.ts>",
+  "<inline:/tmp/shared-isolate-runs/crosstalk-eager-vm/home/.pi/agent/extensions/orca-agent-status.ts>",
+  "<inline:/tmp/shared-isolate-runs/crosstalk-eager-vm/home/.pi/agent/extensions/orca-prefill.ts>",
+  "<inline:/tmp/shared-isolate-runs/crosstalk-eager-vm/home/.pi/agent/extensions/orca-titlebar-spinner.ts>",
+  "<inline:/tmp/shared-isolate-runs/crosstalk-eager-vm/home/.pi/agent/npm/node_modules/pi-web-access/index.ts>",
+  "<inline:/tmp/shared-isolate-runs/crosstalk-eager-vm/home/.pi/agent/npm/node_modules/@tintinweb/pi-subagents/src/index.ts>",
+  "<inline:/tmp/shared-isolate-runs/crosstalk-eager-vm/home/.pi/agent/npm/node_modules/@juicesharp/rpiv-ask-user-question/index.ts>",
+  "<inline:/tmp/shared-isolate-runs/crosstalk-eager-vm/home/.pi/agent/npm/node_modules/pi-lens/dist/index.js>",
+  "<inline:/tmp/shared-isolate-runs/crosstalk-eager-vm/home/.pi/agent/npm/node_modules/billion-context/dist/agent/billion-context.js>",
+  "<inline:/tmp/shared-isolate-runs/crosstalk-eager-vm/home/.pi/agent/npm/node_modules/context-mode/build/adapters/pi/extension.js>",
+  "<inline:/tmp/shared-isolate-runs/crosstalk-eager-vm/home/.pi/agent/git/github.com/jdtzmn/pi-image-view/index.ts>",
+  "<inline:/tmp/shared-isolate-runs/crosstalk-eager-vm/home/.pi/agent/npm/node_modules/pi-zentui/extensions/zentui/index.ts>",
+  "<inline:/tmp/shared-isolate-runs/crosstalk-eager-vm/home/.pi/agent/npm/node_modules/pi-hermes-memory/src/index.ts>",
+  "<inline:/tmp/shared-isolate-runs/crosstalk-eager-vm/home/.pi/agent/npm/node_modules/pi-claude-bridge/src/index.ts>",
+  "<inline:/tmp/shared-isolate-runs/crosstalk-eager-vm/home/.pi/agent/npm/node_modules/@llblab/pi-telegram/dist/pi-telegram/index.js>",
+  "<inline:/tmp/shared-isolate-runs/crosstalk-eager-vm/home/.pi/agent/npm/node_modules/pi-ultra-compact/extensions/index.ts>",
+  "<inline:/tmp/shared-isolate-runs/crosstalk-eager-vm/home/.pi/agent/npm/node_modules/@gotgenes/pi-permission-system/src/index.ts>",
+  "<inline:/tmp/shared-isolate-runs/crosstalk-eager-vm/home/.pi/agent/npm/node_modules/pi-hashline-edit-pro/index.ts>",
+  "<inline:/tmp/shared-isolate-runs/crosstalk-eager-vm/home/.pi/agent/npm/node_modules/pi-btw/extensions/btw.ts>",
+  "<inline:/tmp/shared-isolate-runs/crosstalk-eager-vm/home/.pi/agent/npm/node_modules/pi-background-tasks/extensions/background-tasks.ts>",
+  "<inline:/tmp/shared-isolate-runs/crosstalk-eager-vm/home/.pi/agent/git/github.com/jdtzmn/premind/extensions/premind.ts>",
+  "<inline:/tmp/shared-isolate-runs/crosstalk-eager-vm/home/.pi/agent/npm/node_modules/pi-lmstudio/extensions/pi-lmstudio/index.ts>",
+  "<inline:/tmp/shared-isolate-runs/crosstalk-eager-vm/home/.pi/agent/npm/node_modules/@juicesharp/rpiv-todo/index.ts>",
+  "<inline:/tmp/shared-isolate-runs/crosstalk-eager-vm/home/.pi/agent/npm/node_modules/@narumitw/pi-plan-mode/dist/index.ts>",
+  "<inline:/tmp/shared-isolate-runs/crosstalk-eager-vm/home/.pi/agent/npm/node_modules/pi-intercom/index.ts>",
+  "<inline:/tmp/shared-isolate-runs/crosstalk-eager-vm/home/.pi/agent/npm/node_modules/pi-cmux/extensions/index.ts>",
+  "<inline:/tmp/shared-isolate-runs/crosstalk-eager-vm/home/.pi/agent/npm/node_modules/pi-sessions/extensions/pi-sessions.ts>",
+  "<inline:/tmp/shared-isolate-runs/crosstalk-eager-vm/home/.pi/agent/npm/node_modules/pi-suggest/extensions/next-step-suggestions.ts>",
+  "<inline:/tmp/shared-isolate-runs/crosstalk-eager-vm/home/.pi/agent/npm/node_modules/pi-hop/src/index.ts>",
+  "<inline:/tmp/shared-isolate-runs/crosstalk-eager-vm/home/.pi/agent/npm/node_modules/@petechu/pi-rewrite/index.ts>",
+  "<inline:/tmp/shared-isolate-runs/crosstalk-eager-vm/home/.pi/agent/git/github.com/jo-inc/pi-reflect/extensions/index.ts>",
+  "<inline:/tmp/shared-isolate-runs/crosstalk-eager-vm/home/.pi/agent/git/github.com/DietrichGebert/ponytail/pi-extension/index.js>"
+ ],
+ "bytesWritten": {
+  "before /new": {
+   "A": 24334,
+   "B": 14701,
+   "C": 11589
+  },
+  "after /new": {
+   "A": 42593,
+   "B": 20287,
+   "C": 18879
+  },
+  "before A quit": {
+   "A": 47536,
+   "B": 22381,
+   "C": 18879
+  },
+  "right after A quit": {
+   "A": 50282,
+   "B": 25045,
+   "C": 18879
+  },
+  "after A quit": {
+   "A": 50282,
+   "B": 31984,
+   "C": 21502
+  }
+ },
+ "views": {
+  "A": {
+   "statuses": {
+    "light-test": "FIXTURE-READY",
+    "pi-lens-lsp": "\u001b[38;2;115;122;162mLSP Inactive\u001b[39m",
+    "telegram": "\u001b[38;2;122;162;247mtelegram\u001b[39m \u001b[38;2;169;177;214mnot configured\u001b[39m",
+    "ponytail": "\u001b[38;2;122;162;247m●\u001b[39m 🐴 \u001b[38;2;169;177;214mponytail: \u001b[39m\u001b[39m⚡ FULL\u001b[39m",
+    "probe": "PROBE-S-MKA"
+   },
+   "widgets": [
+    "test-view",
+    "probe",
+    "pi-lens"
+   ],
+   "title": "π - cwd-a"
+  },
+  "B": {
+   "statuses": {
+    "light-test": "FIXTURE-READY",
+    "pi-lens-lsp": "\u001b[38;2;115;122;162mLSP Inactive\u001b[39m",
+    "telegram": "\u001b[38;2;122;162;247mtelegram\u001b[39m \u001b[38;2;169;177;214mnot configured\u001b[39m",
+    "ponytail": "\u001b[38;2;122;162;247m●\u001b[39m 🐴 \u001b[38;2;169;177;214mponytail: \u001b[39m\u001b[39m⚡ FULL\u001b[39m",
+    "probe": "PROBE-S-MKB"
+   },
+   "widgets": [
+    "test-view",
+    "probe",
+    "pi-lens"
+   ],
+   "title": "π - cwd-a"
+  },
+  "C": {
+   "statuses": {
+    "light-test": "FIXTURE-READY",
+    "pi-lens-lsp": "\u001b[38;2;115;122;162mLSP Inactive\u001b[39m",
+    "telegram": "\u001b[38;2;122;162;247mtelegram\u001b[39m \u001b[38;2;169;177;214mnot configured\u001b[39m",
+    "ponytail": "\u001b[38;2;122;162;247m●\u001b[39m 🐴 \u001b[38;2;169;177;214mponytail: \u001b[39m\u001b[39m⚡ FULL\u001b[39m",
+    "probe": "PROBE-S-MKC"
+   },
+   "widgets": [
+    "test-view",
+    "probe",
+    "pi-lens"
+   ],
+   "title": "⠹ π - cwd-b"
+  }
+ },
+ "systemMessages": {
+  "A": 1,
+  "B": 1,
+  "C": 1
+ },
+ "screens": {
+  "A": "\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n",
+  "B": "\n                                                                                                    \n fixture fast FB3                                                                                   \n                                                                                                    \n\n FB3-complete                                                                                       \n\n                                                                                                    \n fixture park PB4                                                                                   \n                                                                                                    \n\n PB4-chunk1 PB4-complete                                                                            \n\n                                                                                                    \n fixture fast FB5                                                                                   \n                                                                                                    \n\n FB5-complete                                                                                       \n\n ⠀⠶⠀ Conjuring… · 0s                                                                                \n\nFIXTURE-WIDGET\n PROBE-W-MKB                                                                                        \n────────────────────────────────────────────────────────────────────────────────────────────────────\n\n                                                                                                    \n\n Fixture synthetic  Light Fixture\n────────────────────────────────────────────────────────────────────────────────────────────────────\n cwd-a 11.3%/1.0M | ↑0 ↓0 ",
+  "C": " Warning: Auto-title failed: Error: Expected fixture fast|park|dialog|long MARKER. Open /title for  \n details.                                                                                           \n\n                                                                                                    \n fixture park PC2                                                                                   \n                                                                                                    \n\n PC2-chunk1 PC2-complete                                                                            \n\n                                                                                                    \n fixture fast FC3                                                                                   \n                                                                                                    \n\n FC3-complete                                                                                       \n\n                                                                                                    \n fixture fast FC4                                                                                   \n                                                                                                    \n\n FC4-complete                                                                                       \n\nFIXTURE-WIDGET\n PROBE-W-MKC                                                                                        \n────────────────────────────────────────────────────────────────────────────────────────────────────\n\n                                                                                                    \n\n Fixture synthetic  Light Fixture\n────────────────────────────────────────────────────────────────────────────────────────────────────\n cwd-b 5.1%/1.0M | ↑0 ↓0 "
+ },
+ "viewsAfter": {
+  "B": {
+   "statuses": {
+    "light-test": "FIXTURE-READY",
+    "pi-lens-lsp": "\u001b[38;2;115;122;162mLSP Inactive\u001b[39m",
+    "telegram": "\u001b[38;2;122;162;247mtelegram\u001b[39m \u001b[38;2;169;177;214mnot configured\u001b[39m",
+    "ponytail": "\u001b[38;2;122;162;247m●\u001b[39m 🐴 \u001b[38;2;169;177;214mponytail: \u001b[39m\u001b[39m⚡ FULL\u001b[39m",
+    "probe": "PROBE-S-MKB"
+   },
+   "widgets": [
+    "test-view",
+    "probe",
+    "pi-lens"
+   ],
+   "title": "π - cwd-a"
+  },
+  "C": {
+   "statuses": {
+    "light-test": "FIXTURE-READY",
+    "pi-lens-lsp": "\u001b[38;2;115;122;162mLSP Inactive\u001b[39m",
+    "telegram": "\u001b[38;2;122;162;247mtelegram\u001b[39m \u001b[38;2;169;177;214mnot configured\u001b[39m",
+    "ponytail": "\u001b[38;2;115;122;162m○\u001b[39m 🐴 \u001b[38;2;169;177;214mponytail: \u001b[39m\u001b[39m⚡ FULL\u001b[39m",
+    "probe": "PROBE-S-MKC"
+   },
+   "widgets": [
+    "test-view",
+    "probe",
+    "pi-lens"
+   ],
+   "title": "π - cwd-b"
+  }
+ },
+ "probe": {
+  "moduleEvals": 1,
+  "factoryCalls": 4
+ },
+ "probeTs": {
+  "moduleEvals": 3,
+  "factoryCalls": 4
+ },
+ "requests": [
+  {
+   "marker": "PA1",
+   "afterTool": false,
+   "injected": [
+    426
+   ]
+  },
+  {
+   "marker": "LB1",
+   "afterTool": false,
+   "injected": [
+    426
+   ]
+  },
+  {
+   "marker": "FC1",
+   "afterTool": false,
+   "injected": [
+    426
+   ]
+  },
+  {
+   "marker": "DA1",
+   "afterTool": false,
+   "injected": []
+  },
+  {
+   "marker": "DA1",
+   "afterTool": true,
+   "injected": []
+  },
+  {
+   "marker": "PC2",
+   "afterTool": false,
+   "injected": [
+    426
+   ]
+  },
+  {
+   "marker": "FB2",
+   "afterTool": false,
+   "injected": [
+    426
+   ]
+  },
+  {
+   "marker": "FA2",
+   "afterTool": false,
+   "injected": []
+  },
+  {
+   "marker": "FB3",
+   "afterTool": false,
+   "injected": [
+    426
+   ]
+  },
+  {
+   "marker": "FC3",
+   "afterTool": false,
+   "injected": [
+    426
+   ]
+  },
+  {
+   "marker": "FA3",
+   "afterTool": false,
+   "injected": [
+    426
+   ]
+  },
+  {
+   "marker": "PB4",
+   "afterTool": false,
+   "injected": [
+    426
+   ]
+  },
+  {
+   "marker": "FC4",
+   "afterTool": false,
+   "injected": [
+    426
+   ]
+  },
+  {
+   "marker": "FB5",
+   "afterTool": false,
+   "injected": []
+  }
+ ],
+ "lensSecondarySkips": 0,
+ "consoleOverrides": {
+  "A": [
+   "log",
+   "info",
+   "warn",
+   "error",
+   "debug",
+   "trace",
+   "dir"
+  ],
+  "B": [
+   "log",
+   "info",
+   "warn",
+   "error",
+   "debug",
+   "trace",
+   "dir"
+  ],
+  "C": [
+   "log",
+   "info",
+   "warn",
+   "error",
+   "debug",
+   "trace",
+   "dir"
+  ]
+ },
+ "processWideSymbols": [],
+ "symbolKeys": {
+  "A": {
+   "nodejs.util.inspect.custom": false,
+   "pi-lens.ndjson-logger.state": true,
+   "pi-lens:spawn-timeout-cooldown": true,
+   "pi-lens.safe-spawn.lifetime-state": true,
+   "pi-lens:read-bridge": true,
+   "pi-lens:opaque-snapshot-store": true,
+   "nodejs.stream.destroyed": false,
+   "undici.error.UND_ERR": true,
+   "undici.error.UND_ERR_CONNECT_TIMEOUT": true,
+   "undici.error.UND_ERR_HEADERS_TIMEOUT": true,
+   "undici.error.UND_ERR_HEADERS_OVERFLOW": true,
+   "undici.error.UND_ERR_BODY_TIMEOUT": true,
+   "undici.error.UND_ERR_INVALID_ARG": true,
+   "undici.error.UND_ERR_INVALID_RETURN_VALUE": true,
+   "undici.error.UND_ERR_ABORT": true,
+   "undici.error.UND_ERR_ABORTED": true,
+   "undici.error.UND_ERR_INFO": true,
+   "undici.error.UND_ERR_REQ_CONTENT_LENGTH_MISMATCH": true,
+   "undici.error.UND_ERR_RES_CONTENT_LENGTH_MISMATCH": true,
+   "undici.error.UND_ERR_DESTROYED": true,
+   "undici.error.UND_ERR_CLOSED": true,
+   "undici.error.UND_ERR_SOCKET": true,
+   "undici.error.UND_ERR_NOT_SUPPORTED": true,
+   "undici.error.UND_ERR_BPL_MISSING_UPSTREAM": true,
+   "undici.error.UND_ERR_HTTP_PARSER": true,
+   "undici.error.UND_ERR_RES_EXCEEDED_MAX_SIZE": true,
+   "undici.error.UND_ERR_REQ_RETRY": true,
+   "undici.error.UND_ERR_RESPONSE": true,
+   "undici.error.UND_ERR_PRX_TLS": true,
+   "undici.error.UND_ERR_MAX_ORIGINS_REACHED": true,
+   "undici.error.UND_ERR_WS_MESSAGE_SIZE_EXCEEDED": true,
+   "undici.error.UND_MOCK_ERR_MOCK_NOT_MATCHED": true,
+   "undici.globalDispatcher.2": true,
+   "undici.globalDispatcher.1": true,
+   "undici.globalOrigin.1": true,
+   "pi-subagents.required-child-extensions.v1": true,
+   "billion-context.native-fetch-chain": true,
+   "billion-context.native-fetch-intercept": true,
+   "billion-context.native-intercept-state": true,
+   "billion-context.native-intercept-state-seq": true,
+   "acp-delegate.embedded": true,
+   "bili.wsAnchored": true,
+   "billion-context.native-ws-intercept": true,
+   "billion-context.native-ws-intercept.own": true,
+   "__context_mode_live_dbs_v3__": true,
+   "pi-image-view.atomic-editor-installed": true,
+   "pi-zentui.accent-rail-layout-editor": true,
+   "pi-zentui.accent-rail-layout-registry": true,
+   "@earendil-works/pi-tui/layout-node": true,
+   "pi-zentui.prototype-patch-registry": true,
+   "pi-zentui.polished-frame": true,
+   "pi-zentui.editor-factory": true,
+   "pi-zentui.editor-base-factory": true,
+   "pi-zentui.editor-owner": true,
+   "pi-zentui.footer-owner": true,
+   "zod.compile.invalid": true,
+   "zod.compile.fallback": true,
+   "mcp.completable": true,
+   "opentelemetry.js.api.1": true,
+   "OpenTelemetry Baggage Key": true,
+   "claude-bridge:promptCaptures": true,
+   "claude-bridge:sessionCwds": true,
+   "claude-bridge:summarySessions": true,
+   "claude-bridge:activeStreamSimple": true,
+   "claude-bridge:markRebuildHooks": true,
+   "@llblab/pi-telegram:reply-anchor-suppressed": true,
+   "@llblab/pi-telegram/active-transaction-reclaims": true,
+   "@llblab/pi-telegram/active-state-transactions": true,
+   "@llblab/pi-telegram/active-local-servers": true,
+   "pi-telegram.connection-resume.v1": true,
+   "@llblab/pi-telegram:model-context-suspended-tools": true,
+   "@gotgenes/pi-permission-system:serving-registry": true,
+   "@gotgenes/pi-permission-system:subagent-registry": true,
+   "@gotgenes/pi-permission-system:session-services": true,
+   "pi-subagents:manager": true
+  },
+  "B": {
+   "nodejs.util.inspect.custom": false,
+   "pi-lens.ndjson-logger.state": true,
+   "pi-lens:spawn-timeout-cooldown": true,
+   "pi-lens.safe-spawn.lifetime-state": true,
+   "pi-lens:read-bridge": true,
+   "pi-lens:opaque-snapshot-store": true,
+   "nodejs.stream.destroyed": false,
+   "undici.error.UND_ERR": true,
+   "undici.error.UND_ERR_CONNECT_TIMEOUT": true,
+   "undici.error.UND_ERR_HEADERS_TIMEOUT": true,
+   "undici.error.UND_ERR_HEADERS_OVERFLOW": true,
+   "undici.error.UND_ERR_BODY_TIMEOUT": true,
+   "undici.error.UND_ERR_INVALID_ARG": true,
+   "undici.error.UND_ERR_INVALID_RETURN_VALUE": true,
+   "undici.error.UND_ERR_ABORT": true,
+   "undici.error.UND_ERR_ABORTED": true,
+   "undici.error.UND_ERR_INFO": true,
+   "undici.error.UND_ERR_REQ_CONTENT_LENGTH_MISMATCH": true,
+   "undici.error.UND_ERR_RES_CONTENT_LENGTH_MISMATCH": true,
+   "undici.error.UND_ERR_DESTROYED": true,
+   "undici.error.UND_ERR_CLOSED": true,
+   "undici.error.UND_ERR_SOCKET": true,
+   "undici.error.UND_ERR_NOT_SUPPORTED": true,
+   "undici.error.UND_ERR_BPL_MISSING_UPSTREAM": true,
+   "undici.error.UND_ERR_HTTP_PARSER": true,
+   "undici.error.UND_ERR_RES_EXCEEDED_MAX_SIZE": true,
+   "undici.error.UND_ERR_REQ_RETRY": true,
+   "undici.error.UND_ERR_RESPONSE": true,
+   "undici.error.UND_ERR_PRX_TLS": true,
+   "undici.error.UND_ERR_MAX_ORIGINS_REACHED": true,
+   "undici.error.UND_ERR_WS_MESSAGE_SIZE_EXCEEDED": true,
+   "undici.error.UND_MOCK_ERR_MOCK_NOT_MATCHED": true,
+   "undici.globalDispatcher.2": true,
+   "undici.globalDispatcher.1": true,
+   "undici.globalOrigin.1": true,
+   "pi-subagents.required-child-extensions.v1": true,
+   "billion-context.native-fetch-chain": true,
+   "billion-context.native-fetch-intercept": true,
+   "billion-context.native-intercept-state": true,
+   "billion-context.native-intercept-state-seq": true,
+   "acp-delegate.embedded": true,
+   "bili.wsAnchored": true,
+   "billion-context.native-ws-intercept": true,
+   "billion-context.native-ws-intercept.own": true,
+   "__context_mode_live_dbs_v3__": true,
+   "pi-image-view.atomic-editor-installed": true,
+   "pi-zentui.accent-rail-layout-editor": true,
+   "pi-zentui.accent-rail-layout-registry": true,
+   "@earendil-works/pi-tui/layout-node": true,
+   "pi-zentui.prototype-patch-registry": true,
+   "pi-zentui.polished-frame": true,
+   "pi-zentui.editor-factory": true,
+   "pi-zentui.editor-base-factory": true,
+   "pi-zentui.editor-owner": true,
+   "pi-zentui.footer-owner": true,
+   "zod.compile.invalid": true,
+   "zod.compile.fallback": true,
+   "mcp.completable": true,
+   "opentelemetry.js.api.1": true,
+   "OpenTelemetry Baggage Key": true,
+   "claude-bridge:promptCaptures": true,
+   "claude-bridge:sessionCwds": true,
+   "claude-bridge:summarySessions": true,
+   "claude-bridge:activeStreamSimple": true,
+   "claude-bridge:markRebuildHooks": true,
+   "@llblab/pi-telegram:reply-anchor-suppressed": true,
+   "@llblab/pi-telegram/active-transaction-reclaims": true,
+   "@llblab/pi-telegram/active-state-transactions": true,
+   "@llblab/pi-telegram/active-local-servers": true,
+   "pi-telegram.connection-resume.v1": true,
+   "@llblab/pi-telegram:model-context-suspended-tools": true,
+   "@gotgenes/pi-permission-system:serving-registry": true,
+   "@gotgenes/pi-permission-system:subagent-registry": true,
+   "@gotgenes/pi-permission-system:session-services": true,
+   "pi-subagents:manager": true
+  },
+  "C": {
+   "nodejs.util.inspect.custom": false,
+   "pi-lens.ndjson-logger.state": true,
+   "pi-lens:spawn-timeout-cooldown": true,
+   "pi-lens.safe-spawn.lifetime-state": true,
+   "pi-lens:read-bridge": true,
+   "pi-lens:opaque-snapshot-store": true,
+   "nodejs.stream.destroyed": false,
+   "undici.error.UND_ERR": true,
+   "undici.error.UND_ERR_CONNECT_TIMEOUT": true,
+   "undici.error.UND_ERR_HEADERS_TIMEOUT": true,
+   "undici.error.UND_ERR_HEADERS_OVERFLOW": true,
+   "undici.error.UND_ERR_BODY_TIMEOUT": true,
+   "undici.error.UND_ERR_INVALID_ARG": true,
+   "undici.error.UND_ERR_INVALID_RETURN_VALUE": true,
+   "undici.error.UND_ERR_ABORT": true,
+   "undici.error.UND_ERR_ABORTED": true,
+   "undici.error.UND_ERR_INFO": true,
+   "undici.error.UND_ERR_REQ_CONTENT_LENGTH_MISMATCH": true,
+   "undici.error.UND_ERR_RES_CONTENT_LENGTH_MISMATCH": true,
+   "undici.error.UND_ERR_DESTROYED": true,
+   "undici.error.UND_ERR_CLOSED": true,
+   "undici.error.UND_ERR_SOCKET": true,
+   "undici.error.UND_ERR_NOT_SUPPORTED": true,
+   "undici.error.UND_ERR_BPL_MISSING_UPSTREAM": true,
+   "undici.error.UND_ERR_HTTP_PARSER": true,
+   "undici.error.UND_ERR_RES_EXCEEDED_MAX_SIZE": true,
+   "undici.error.UND_ERR_REQ_RETRY": true,
+   "undici.error.UND_ERR_RESPONSE": true,
+   "undici.error.UND_ERR_PRX_TLS": true,
+   "undici.error.UND_ERR_MAX_ORIGINS_REACHED": true,
+   "undici.error.UND_ERR_WS_MESSAGE_SIZE_EXCEEDED": true,
+   "undici.error.UND_MOCK_ERR_MOCK_NOT_MATCHED": true,
+   "undici.globalDispatcher.2": true,
+   "undici.globalDispatcher.1": true,
+   "undici.globalOrigin.1": true,
+   "pi-subagents.required-child-extensions.v1": true,
+   "billion-context.native-fetch-chain": true,
+   "billion-context.native-fetch-intercept": true,
+   "billion-context.native-intercept-state": true,
+   "billion-context.native-intercept-state-seq": true,
+   "acp-delegate.embedded": true,
+   "bili.wsAnchored": true,
+   "billion-context.native-ws-intercept": true,
+   "billion-context.native-ws-intercept.own": true,
+   "__context_mode_live_dbs_v3__": true,
+   "pi-image-view.atomic-editor-installed": true,
+   "pi-zentui.accent-rail-layout-editor": true,
+   "pi-zentui.accent-rail-layout-registry": true,
+   "@earendil-works/pi-tui/layout-node": true,
+   "pi-zentui.prototype-patch-registry": true,
+   "pi-zentui.polished-frame": true,
+   "pi-zentui.editor-factory": true,
+   "pi-zentui.editor-base-factory": true,
+   "pi-zentui.editor-owner": true,
+   "pi-zentui.footer-owner": true,
+   "zod.compile.invalid": true,
+   "zod.compile.fallback": true,
+   "mcp.completable": true,
+   "opentelemetry.js.api.1": true,
+   "OpenTelemetry Baggage Key": true,
+   "claude-bridge:promptCaptures": true,
+   "claude-bridge:sessionCwds": true,
+   "claude-bridge:summarySessions": true,
+   "claude-bridge:activeStreamSimple": true,
+   "claude-bridge:markRebuildHooks": true,
+   "@llblab/pi-telegram:reply-anchor-suppressed": true,
+   "@llblab/pi-telegram/active-transaction-reclaims": true,
+   "@llblab/pi-telegram/active-state-transactions": true,
+   "@llblab/pi-telegram/active-local-servers": true,
+   "pi-telegram.connection-resume.v1": true,
+   "@llblab/pi-telegram:model-context-suspended-tools": true,
+   "@gotgenes/pi-permission-system:serving-registry": true,
+   "@gotgenes/pi-permission-system:subagent-registry": true,
+   "@gotgenes/pi-permission-system:session-services": true,
+   "pi-subagents:manager": true
+  }
+ },
+ "globalWrites": {
+  "A": [
+   "Symbol(A:pi-lens.ndjson-logger.state)",
+   "Symbol(A:pi-lens:spawn-timeout-cooldown)",
+   "Symbol(A:undici.globalDispatcher.2)",
+   "Symbol(A:undici.globalDispatcher.1)",
+   "fetch",
+   "Symbol(A:billion-context.native-intercept-state-seq)",
+   "Symbol(A:billion-context.native-intercept-state)",
+   "Symbol(A:billion-context.native-fetch-intercept)",
+   "WebSocket",
+   "Symbol(A:billion-context.native-ws-intercept)",
+   "Symbol(A:__context_mode_live_dbs_v3__)",
+   "__zod_globalConfig",
+   "__zod_globalRegistry",
+   "Symbol(A:claude-bridge:markRebuildHooks)",
+   "Symbol(A:claude-bridge:promptCaptures)",
+   "Symbol(A:pi-subagents:manager)",
+   "Symbol(A:pi-lens:read-bridge)",
+   "Symbol(A:acp-delegate.embedded)",
+   "Symbol(A:claude-bridge:activeStreamSimple)",
+   "__piTelegramLockRuntimeGeneration__",
+   "Symbol(A:@llblab/pi-telegram:model-context-suspended-tools)",
+   "__piTelegramSectionRegistry__",
+   "__piTelegramVoiceEventRecorder__",
+   "Symbol(A:pi-telegram.connection-resume.v1)",
+   "Symbol(A:@gotgenes/pi-permission-system:subagent-registry)",
+   "Symbol(A:@gotgenes/pi-permission-system:serving-registry)",
+   "__piLensFirstSessionDone",
+   "__piLensWarmupScheduled",
+   "Symbol(A:pi-lens:opaque-snapshot-store)",
+   "Symbol(A:pi-subagents.required-child-extensions.v1)",
+   "Symbol(A:claude-bridge:sessionCwds)",
+   "__piTelegramDeliveryRuntime__",
+   "Symbol(A:@gotgenes/pi-permission-system:session-services)",
+   "__piTelegramActivityRegistry__"
+  ],
+  "B": [
+   "Symbol(B:pi-lens.ndjson-logger.state)",
+   "Symbol(B:pi-lens:spawn-timeout-cooldown)",
+   "Symbol(B:undici.globalDispatcher.2)",
+   "Symbol(B:undici.globalDispatcher.1)",
+   "fetch",
+   "Symbol(B:billion-context.native-intercept-state-seq)",
+   "Symbol(B:billion-context.native-intercept-state)",
+   "Symbol(B:billion-context.native-fetch-intercept)",
+   "WebSocket",
+   "Symbol(B:billion-context.native-ws-intercept)",
+   "Symbol(B:__context_mode_live_dbs_v3__)",
+   "__zod_globalConfig",
+   "__zod_globalRegistry",
+   "Symbol(B:claude-bridge:markRebuildHooks)",
+   "Symbol(B:claude-bridge:promptCaptures)",
+   "Symbol(B:pi-subagents:manager)",
+   "Symbol(B:pi-lens:read-bridge)",
+   "Symbol(B:acp-delegate.embedded)",
+   "Symbol(B:claude-bridge:activeStreamSimple)",
+   "__piTelegramLockRuntimeGeneration__",
+   "Symbol(B:@llblab/pi-telegram:model-context-suspended-tools)",
+   "__piTelegramSectionRegistry__",
+   "__piTelegramVoiceEventRecorder__",
+   "Symbol(B:pi-telegram.connection-resume.v1)",
+   "Symbol(B:@gotgenes/pi-permission-system:subagent-registry)",
+   "Symbol(B:@gotgenes/pi-permission-system:serving-registry)",
+   "__piLensFirstSessionDone",
+   "__piLensWarmupScheduled",
+   "Symbol(B:pi-lens:opaque-snapshot-store)",
+   "Symbol(B:pi-subagents.required-child-extensions.v1)",
+   "Symbol(B:claude-bridge:sessionCwds)",
+   "__piTelegramDeliveryRuntime__",
+   "Symbol(B:@gotgenes/pi-permission-system:session-services)",
+   "__piTelegramActivityRegistry__"
+  ],
+  "C": [
+   "Symbol(C:pi-lens.ndjson-logger.state)",
+   "Symbol(C:pi-lens:spawn-timeout-cooldown)",
+   "Symbol(C:undici.globalDispatcher.2)",
+   "Symbol(C:undici.globalDispatcher.1)",
+   "fetch",
+   "Symbol(C:billion-context.native-intercept-state-seq)",
+   "Symbol(C:billion-context.native-intercept-state)",
+   "Symbol(C:billion-context.native-fetch-intercept)",
+   "WebSocket",
+   "Symbol(C:billion-context.native-ws-intercept)",
+   "Symbol(C:__context_mode_live_dbs_v3__)",
+   "__zod_globalConfig",
+   "__zod_globalRegistry",
+   "Symbol(C:claude-bridge:markRebuildHooks)",
+   "Symbol(C:claude-bridge:promptCaptures)",
+   "Symbol(C:pi-subagents:manager)",
+   "Symbol(C:pi-lens:read-bridge)",
+   "Symbol(C:acp-delegate.embedded)",
+   "Symbol(C:claude-bridge:activeStreamSimple)",
+   "__piTelegramLockRuntimeGeneration__",
+   "Symbol(C:@llblab/pi-telegram:model-context-suspended-tools)",
+   "__piTelegramSectionRegistry__",
+   "__piTelegramVoiceEventRecorder__",
+   "Symbol(C:pi-telegram.connection-resume.v1)",
+   "Symbol(C:@gotgenes/pi-permission-system:subagent-registry)",
+   "Symbol(C:@gotgenes/pi-permission-system:serving-registry)",
+   "__piLensFirstSessionDone",
+   "__piLensWarmupScheduled",
+   "Symbol(C:pi-lens:opaque-snapshot-store)",
+   "Symbol(C:pi-subagents.required-child-extensions.v1)",
+   "Symbol(C:claude-bridge:sessionCwds)",
+   "__piTelegramDeliveryRuntime__",
+   "Symbol(C:@gotgenes/pi-permission-system:session-services)",
+   "__piTelegramActivityRegistry__"
+  ]
+ },
+ "copyStats": {
+  "esm": {},
+  "cjsShared": {},
+  "jiti": {},
+  "conflicts": {},
+  "untagged": {}
+ },
+ "timersLeftByA": [
+  {
+   "kind": "timeout",
+   "ms": 30000,
+   "source": "pi-lens",
+   "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:97987",
+   "ref": false
+  },
+  {
+   "kind": "timeout",
+   "ms": 1200000,
+   "source": "pi-lens",
+   "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:97999",
+   "ref": false
+  },
+  {
+   "kind": "timeout",
+   "ms": 5000,
+   "source": "context-mode",
+   "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/adapters/pi/mcp-bridge.js:688",
+   "ref": false
+  },
+  {
+   "kind": "interval",
+   "ms": 30000,
+   "source": "pi-lens",
+   "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:97969",
+   "ref": false
+  },
+  {
+   "kind": "timeout",
+   "ms": 30000,
+   "source": "pi-lens",
+   "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:97987",
+   "ref": false
+  },
+  {
+   "kind": "timeout",
+   "ms": 1200000,
+   "source": "pi-lens",
+   "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:97999",
+   "ref": false
+  },
+  {
+   "kind": "timeout",
+   "ms": 1200000,
+   "source": "pi-lens",
+   "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:97999",
+   "ref": false
+  },
+  {
+   "kind": "timeout",
+   "ms": 1200000,
+   "source": "pi-lens",
+   "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:97999",
+   "ref": false
+  },
+  {
+   "kind": "timeout",
+   "ms": 1200000,
+   "source": "pi-lens",
+   "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:97999",
+   "ref": false
+  },
+  {
+   "kind": "timeout",
+   "ms": 1200000,
+   "source": "pi-lens",
+   "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:97999",
+   "ref": false
+  },
+  {
+   "kind": "timeout",
+   "ms": 30000,
+   "source": "pi-lens",
+   "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:103819",
+   "ref": false
+  },
+  {
+   "kind": "timeout",
+   "ms": 1200000,
+   "source": "pi-lens",
+   "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:98581",
+   "ref": false
+  },
+  {
+   "kind": "timeout",
+   "ms": 5000,
+   "source": "context-mode",
+   "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/adapters/pi/mcp-bridge.js:688",
+   "ref": false
+  }
+ ],
+ "closeA": {
+  "ledger": {
+   "total": 39,
+   "byKind": {
+    "listener": 22,
+    "server": 2,
+    "timeout": 12,
+    "child": 2,
+    "interval": 1
+   },
+   "byPkg": {
+    "billion-context": {
+     "listener": 1,
+     "server": 2
+    },
+    "pi-core": {
+     "listener": 9
+    },
+    "pi-lens": {
+     "timeout": 10,
+     "listener": 12,
+     "interval": 1
+    },
+    "pi-sessions": {
+     "child": 1
+    },
+    "pi-intercom": {
+     "child": 1
+    },
+    "context-mode": {
+     "timeout": 2
+    }
+   },
+   "samples": [
+    {
+     "kind": "listener",
+     "pkg": "billion-context",
+     "detail": "stderr.error"
+    },
+    {
+     "kind": "server",
+     "pkg": "billion-context",
+     "detail": "0"
+    },
+    {
+     "kind": "server",
+     "pkg": "billion-context",
+     "detail": "0"
+    },
+    {
+     "kind": "listener",
+     "pkg": "pi-core",
+     "detail": "process.SIGTERM"
+    },
+    {
+     "kind": "listener",
+     "pkg": "pi-core",
+     "detail": "process.SIGHUP"
+    },
+    {
+     "kind": "listener",
+     "pkg": "pi-core",
+     "detail": "stdin.error"
+    },
+    {
+     "kind": "listener",
+     "pkg": "pi-core",
+     "detail": "stdout.error"
+    },
+    {
+     "kind": "listener",
+     "pkg": "pi-core",
+     "detail": "stderr.error"
+    },
+    {
+     "kind": "listener",
+     "pkg": "pi-core",
+     "detail": "process.uncaughtException"
+    },
+    {
+     "kind": "listener",
+     "pkg": "pi-core",
+     "detail": "process.exit"
+    },
+    {
+     "kind": "listener",
+     "pkg": "pi-core",
+     "detail": "process.SIGTSTP"
+    },
+    {
+     "kind": "timeout",
+     "pkg": "pi-lens",
+     "detail": "30000ms"
+    },
+    {
+     "kind": "timeout",
+     "pkg": "pi-lens",
+     "detail": "1200000ms"
+    },
+    {
+     "kind": "child",
+     "pkg": "pi-sessions",
+     "detail": "node"
+    },
+    {
+     "kind": "child",
+     "pkg": "pi-intercom",
+     "detail": "node"
+    },
+    {
+     "kind": "listener",
+     "pkg": "pi-lens",
+     "detail": "stdout.unpipe"
+    },
+    {
+     "kind": "listener",
+     "pkg": "pi-lens",
+     "detail": "stdout.error"
+    },
+    {
+     "kind": "listener",
+     "pkg": "pi-lens",
+     "detail": "stdout.close"
+    },
+    {
+     "kind": "listener",
+     "pkg": "pi-lens",
+     "detail": "stdout.close"
+    },
+    {
+     "kind": "listener",
+     "pkg": "pi-lens",
+     "detail": "stdout.finish"
+    },
+    {
+     "kind": "listener",
+     "pkg": "pi-lens",
+     "detail": "stdout.finish"
+    },
+    {
+     "kind": "listener",
+     "pkg": "pi-lens",
+     "detail": "stderr.unpipe"
+    },
+    {
+     "kind": "listener",
+     "pkg": "pi-lens",
+     "detail": "stderr.error"
+    },
+    {
+     "kind": "listener",
+     "pkg": "pi-lens",
+     "detail": "stderr.close"
+    },
+    {
+     "kind": "listener",
+     "pkg": "pi-lens",
+     "detail": "stderr.close"
+    },
+    {
+     "kind": "listener",
+     "pkg": "pi-lens",
+     "detail": "stderr.finish"
+    },
+    {
+     "kind": "listener",
+     "pkg": "pi-lens",
+     "detail": "stderr.finish"
+    },
+    {
+     "kind": "timeout",
+     "pkg": "context-mode",
+     "detail": "5000ms"
+    },
+    {
+     "kind": "interval",
+     "pkg": "pi-lens",
+     "detail": "30000ms"
+    },
+    {
+     "kind": "timeout",
+     "pkg": "pi-lens",
+     "detail": "30000ms"
+    },
+    {
+     "kind": "timeout",
+     "pkg": "pi-lens",
+     "detail": "1200000ms"
+    },
+    {
+     "kind": "timeout",
+     "pkg": "pi-lens",
+     "detail": "1200000ms"
+    },
+    {
+     "kind": "timeout",
+     "pkg": "pi-lens",
+     "detail": "1200000ms"
+    },
+    {
+     "kind": "timeout",
+     "pkg": "pi-lens",
+     "detail": "1200000ms"
+    },
+    {
+     "kind": "timeout",
+     "pkg": "pi-lens",
+     "detail": "1200000ms"
+    },
+    {
+     "kind": "timeout",
+     "pkg": "pi-lens",
+     "detail": "30000ms"
+    },
+    {
+     "kind": "timeout",
+     "pkg": "pi-lens",
+     "detail": "1200000ms"
+    },
+    {
+     "kind": "timeout",
+     "pkg": "context-mode",
+     "detail": "5000ms"
+    },
+    {
+     "kind": "listener",
+     "pkg": "pi-core",
+     "detail": "stdout.error"
+    }
+   ]
+  },
+  "globals": {
+   "exitListeners": 5,
+   "globals": [
+    "fetch",
+    "WebSocket",
+    "__zod_globalConfig",
+    "__zod_globalRegistry",
+    "__piTelegramLockRuntimeGeneration__",
+    "__piTelegramSectionRegistry__",
+    "__piTelegramVoiceEventRecorder__",
+    "__piLensFirstSessionDone",
+    "__piLensWarmupScheduled",
+    "__piTelegramDeliveryRuntime__",
+    "__piTelegramActivityRegistry__",
+    "Symbol(A:pi-lens.ndjson-logger.state)",
+    "Symbol(A:pi-lens:spawn-timeout-cooldown)",
+    "Symbol(A:undici.globalDispatcher.2)",
+    "Symbol(A:undici.globalDispatcher.1)",
+    "Symbol(A:billion-context.native-intercept-state-seq)",
+    "Symbol(A:billion-context.native-intercept-state)",
+    "Symbol(A:billion-context.native-fetch-intercept)",
+    "Symbol(A:billion-context.native-ws-intercept)",
+    "Symbol(A:__context_mode_live_dbs_v3__)",
+    "Symbol(A:claude-bridge:markRebuildHooks)",
+    "Symbol(A:claude-bridge:promptCaptures)",
+    "Symbol(A:pi-lens:read-bridge)",
+    "Symbol(A:acp-delegate.embedded)",
+    "Symbol(A:claude-bridge:activeStreamSimple)",
+    "Symbol(A:@llblab/pi-telegram:model-context-suspended-tools)",
+    "Symbol(A:pi-telegram.connection-resume.v1)",
+    "Symbol(A:@gotgenes/pi-permission-system:subagent-registry)",
+    "Symbol(A:@gotgenes/pi-permission-system:serving-registry)",
+    "Symbol(A:pi-lens:opaque-snapshot-store)",
+    "Symbol(A:pi-subagents.required-child-extensions.v1)",
+    "Symbol(A:claude-bridge:sessionCwds)",
+    "Symbol(A:@gotgenes/pi-permission-system:session-services)"
+   ],
+   "pinned": [
+    "Symbol(A:undici.globalDispatcher.2)",
+    "Symbol(A:undici.globalDispatcher.1)",
+    "Symbol(A:pi-lens:read-bridge)"
+   ],
+   "consoleOverrides": [
+    "log",
+    "info",
+    "warn",
+    "error",
+    "debug",
+    "trace",
+    "dir"
+   ]
+  },
+  "registry": {
+   "modules": 1426,
+   "byPkg": {
+    "local:agent-progress.ts": 1,
+    "local:bili-claude-route.ts": 1,
+    "local:herdr-agent-state.ts": 1,
+    "local:herdr-permission-state.ts": 1,
+    "local:open-pr.ts": 1,
+    "local:orca-agent-status.ts": 1,
+    "local:orca-prefill.ts": 1,
+    "local:orca-titlebar-spinner.ts": 1,
+    "pi-web-access": 51,
+    "linkedom": 125,
+    "htmlparser2": 7,
+    "domhandler": 2,
+    "domelementtype": 1,
+    "domutils": 8,
+    "dom-serializer": 10,
+    "css-select": 10,
+    "boolbase": 1,
+    "css-what": 4,
+    "nth-check": 3,
+    "uhyphen": 1,
+    "cssom": 22,
+    "@tintinweb/pi-subagents": 55,
+    "croner": 1,
+    "nanoid": 2,
+    "@juicesharp/rpiv-ask-user-question": 34,
+    "@juicesharp/rpiv-config": 2,
+    "pi-lens": 1,
+    "billion-context": 2,
+    "context-mode": 18,
+    "git:jdtzmn/pi-image-view": 15,
+    "pi-zentui": 36,
+    "pi-hermes-memory": 56,
+    "strip-ansi": 1,
+    "ansi-regex": 1,
+    "pi-claude-bridge": 20,
+    "@anthropic-ai/claude-agent-sdk": 1,
+    "cc-session-io": 2,
+    "change-case": 1,
+    "@modelcontextprotocol/sdk": 112,
+    "zod-to-json-schema": 39,
+    "zod": 105,
+    "ajv": 63,
+    "fast-deep-equal": 1,
+    "json-schema-traverse": 1,
+    "fast-uri": 3,
+    "ajv-formats": 3,
+    "@llblab/pi-telegram": 75,
+    "pi-ultra-compact": 3,
+    "@gotgenes/pi-permission-system": 169,
+    "pi-hashline-edit-pro": 70,
+    "xxhash-wasm": 1,
+    "file-type": 8,
+    "token-types": 1,
+    "ieee754": 1,
+    "@borewit/text-codec": 1,
+    "strtok3": 16,
+    "@tokenizer/inflate": 5,
+    "debug": 3,
+    "supports-color": 1,
+    "has-flag": 1,
+    "ms": 1,
+    "uint8array-extras": 1,
+    "pi-btw": 1,
+    "pi-background-tasks": 43,
+    "git:jdtzmn/premind": 22,
+    "pi-lmstudio": 1,
+    "@juicesharp/rpiv-todo": 16,
+    "@narumitw/pi-plan-mode": 2,
+    "pi-intercom": 16,
+    "pi-cmux": 11,
+    "pi-sessions": 117,
+    "pi-suggest": 2,
+    "pi-hop": 3,
+    "@petechu/pi-rewrite": 1,
+    "git:jo-inc/pi-reflect": 2,
+    "git:DietrichGebert/ponytail": 3,
+    "web-tree-sitter": 1
+   }
+  }
+ },
+ "retention": {
+  "watched": [
+   "A.agentSession1",
+   "A.agentSession2",
+   "A.runtime",
+   "A.mode",
+   "A.terminal",
+   "A.vm:local:agent-progress.ts",
+   "A.vm:local:bili-claude-route.ts",
+   "A.vm:local:herdr-agent-state.ts",
+   "A.vm:local:herdr-permission-state.ts",
+   "A.vm:local:open-pr.ts",
+   "A.vm:local:orca-agent-status.ts",
+   "A.vm:local:orca-prefill.ts",
+   "A.vm:local:orca-titlebar-spinner.ts",
+   "A.vm:pi-web-access",
+   "A.vm:linkedom",
+   "A.vm:htmlparser2",
+   "A.vm:domhandler",
+   "A.vm:domelementtype",
+   "A.vm:domutils",
+   "A.vm:dom-serializer",
+   "A.vm:css-select",
+   "A.vm:boolbase",
+   "A.vm:css-what",
+   "A.vm:nth-check",
+   "A.vm:uhyphen",
+   "A.vm:cssom",
+   "A.vm:@tintinweb/pi-subagents",
+   "A.vm:croner",
+   "A.vm:nanoid",
+   "A.vm:@juicesharp/rpiv-ask-user-question",
+   "A.vm:@juicesharp/rpiv-config",
+   "A.vm:pi-lens",
+   "A.vm:billion-context",
+   "A.vm:context-mode",
+   "A.vm:git:jdtzmn/pi-image-view",
+   "A.vm:pi-zentui",
+   "A.vm:pi-hermes-memory",
+   "A.vm:strip-ansi",
+   "A.vm:ansi-regex",
+   "A.vm:pi-claude-bridge",
+   "A.vm:@anthropic-ai/claude-agent-sdk",
+   "A.vm:cc-session-io",
+   "A.vm:change-case",
+   "A.vm:@modelcontextprotocol/sdk",
+   "A.vm:zod-to-json-schema",
+   "A.vm:zod",
+   "A.vm:ajv",
+   "A.vm:fast-deep-equal",
+   "A.vm:json-schema-traverse",
+   "A.vm:fast-uri",
+   "A.vm:ajv-formats",
+   "A.vm:@llblab/pi-telegram",
+   "A.vm:pi-ultra-compact",
+   "A.vm:@gotgenes/pi-permission-system",
+   "A.vm:pi-hashline-edit-pro",
+   "A.vm:xxhash-wasm",
+   "A.vm:file-type",
+   "A.vm:token-types",
+   "A.vm:ieee754",
+   "A.vm:@borewit/text-codec",
+   "A.vm:strtok3",
+   "A.vm:@tokenizer/inflate",
+   "A.vm:debug",
+   "A.vm:supports-color",
+   "A.vm:has-flag",
+   "A.vm:ms",
+   "A.vm:uint8array-extras",
+   "A.vm:pi-btw",
+   "A.vm:pi-background-tasks",
+   "A.vm:git:jdtzmn/premind",
+   "A.vm:pi-lmstudio",
+   "A.vm:@juicesharp/rpiv-todo",
+   "A.vm:@narumitw/pi-plan-mode",
+   "A.vm:pi-intercom",
+   "A.vm:pi-cmux",
+   "A.vm:pi-sessions",
+   "A.vm:pi-suggest",
+   "A.vm:pi-hop",
+   "A.vm:@petechu/pi-rewrite",
+   "A.vm:git:jo-inc/pi-reflect",
+   "A.vm:git:DietrichGebert/ponytail",
+   "A.vm:web-tree-sitter"
+  ],
+  "finalized": [
+   "A.vm:git:DietrichGebert/ponytail",
+   "A.vm:@petechu/pi-rewrite",
+   "A.vm:pi-hop",
+   "A.vm:pi-suggest",
+   "A.vm:pi-sessions",
+   "A.vm:pi-cmux",
+   "A.vm:pi-intercom",
+   "A.vm:pi-lmstudio",
+   "A.vm:git:jdtzmn/premind",
+   "A.vm:pi-btw",
+   "A.vm:uint8array-extras",
+   "A.vm:ms",
+   "A.vm:has-flag",
+   "A.vm:supports-color",
+   "A.vm:strtok3",
+   "A.vm:@borewit/text-codec",
+   "A.vm:ieee754",
+   "A.vm:token-types",
+   "A.vm:xxhash-wasm",
+   "A.vm:pi-ultra-compact",
+   "A.vm:@llblab/pi-telegram",
+   "A.vm:ajv-formats",
+   "A.vm:fast-uri",
+   "A.vm:json-schema-traverse",
+   "A.vm:fast-deep-equal",
+   "A.vm:ajv",
+   "A.vm:zod",
+   "A.vm:zod-to-json-schema",
+   "A.vm:@modelcontextprotocol/sdk",
+   "A.vm:change-case",
+   "A.vm:cc-session-io",
+   "A.vm:@anthropic-ai/claude-agent-sdk",
+   "A.vm:pi-claude-bridge",
+   "A.vm:ansi-regex",
+   "A.vm:strip-ansi",
+   "A.vm:git:jdtzmn/pi-image-view",
+   "A.vm:@juicesharp/rpiv-config",
+   "A.vm:nanoid",
+   "A.vm:croner",
+   "A.vm:cssom",
+   "A.vm:uhyphen",
+   "A.vm:nth-check",
+   "A.vm:css-what",
+   "A.vm:boolbase",
+   "A.vm:css-select",
+   "A.vm:dom-serializer",
+   "A.vm:domutils",
+   "A.vm:domelementtype",
+   "A.vm:domhandler",
+   "A.vm:htmlparser2",
+   "A.vm:linkedom",
+   "A.vm:local:orca-titlebar-spinner.ts",
+   "A.vm:local:orca-prefill.ts",
+   "A.vm:local:open-pr.ts",
+   "A.vm:local:herdr-permission-state.ts",
+   "A.vm:local:herdr-agent-state.ts",
+   "A.vm:local:bili-claude-route.ts",
+   "A.vm:local:agent-progress.ts",
+   "A.terminal",
+   "A.mode",
+   "A.runtime",
+   "A.agentSession2",
+   "A.agentSession1",
+   "A.vm:web-tree-sitter",
+   "A.vm:git:jo-inc/pi-reflect",
+   "A.vm:@narumitw/pi-plan-mode",
+   "A.vm:@juicesharp/rpiv-todo",
+   "A.vm:pi-background-tasks",
+   "A.vm:debug",
+   "A.vm:@tokenizer/inflate",
+   "A.vm:file-type",
+   "A.vm:pi-hashline-edit-pro",
+   "A.vm:@gotgenes/pi-permission-system",
+   "A.vm:pi-hermes-memory",
+   "A.vm:pi-zentui",
+   "A.vm:context-mode",
+   "A.vm:billion-context",
+   "A.vm:pi-lens",
+   "A.vm:@juicesharp/rpiv-ask-user-question",
+   "A.vm:@tintinweb/pi-subagents",
+   "A.vm:pi-web-access",
+   "A.vm:local:orca-agent-status.ts"
+  ],
+  "retainedBeforeThemeShim": [],
+  "retained": []
+ },
+ "vm": {
+  "code": {
+   "transforms": 0,
+   "transformMs": 0,
+   "diskHits": 1313,
+   "compiles": 1421,
+   "compileMs": 317.7116600000004,
+   "sourceBytes": 32523846,
+   "byFormat": {
+    "esm": 1313,
+    "cjs": 108,
+    "json": 5
+   }
+  },
+  "loader": {
+   "sharedImports": {
+    "/Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/host/node_modules/@earendil-works/pi-tui/dist/index.js": 258,
+    "/Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/host/node_modules/typebox/build/index.mjs": 153,
+    "/Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/host/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/pi-ai-extension-view.js": 60,
+    "/Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/host/node_modules/@earendil-works/pi-coding-agent/dist/index.js": 258,
+    "/Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/host/node_modules/typebox/build/value/index.mjs": 9
+   },
+   "unsupported": [],
+   "cjsDynamicImports": 0,
+   "cjsDynamicImportsWithoutSession": 0,
+   "resolveFallbacks": 1461,
+   "cycles": 102
+  },
+  "live": [
+   "B",
+   "C"
+  ],
+  "heapCode": {
+   "code_and_metadata_size": 11628721,
+   "bytecode_and_metadata_size": 3095728,
+   "external_script_source_size": 4014055,
+   "cpu_profiler_metadata_size": 0
+  }
+ },
+ "audit": {
+  "calls": {
+   "process.env delete": {
+    "total": 1,
+    "bySession": {
+     "unattributed": 1
+    },
+    "bySource": {
+     "dep:jiti": 1
+    },
+    "samples": [
+     {
+      "session": "unattributed",
+      "source": "dep:jiti",
+      "detail": "DEBUG",
+      "frame": "jiti/dist/babel.cjs:1"
+     }
+    ]
+   },
+   "process.cwd replaced": {
+    "total": 1,
+    "bySession": {
+     "unattributed": 1
+    },
+    "bySource": {
+     "dep:graceful-fs": 1
+    },
+    "samples": [
+     {
+      "session": "unattributed",
+      "source": "dep:graceful-fs",
+      "frame": "graceful-fs/polyfills.js:8"
+     }
+    ]
+   },
+   "process.cwd": {
+    "total": 3,
+    "bySession": {
+     "unattributed": 3
+    },
+    "bySource": {
+     "dep:graceful-fs": 1,
+     "pi-core": 1,
+     "dep:jiti": 1
+    },
+    "samples": [
+     {
+      "session": "unattributed",
+      "source": "dep:graceful-fs",
+      "frame": "graceful-fs/polyfills.js:14"
+     },
+     {
+      "session": "unattributed",
+      "source": "pi-core",
+      "frame": "pi-coding-agent/dist/utils/paths.js:124"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:jiti",
+      "frame": "jiti/dist/jiti.cjs:1"
+     }
+    ]
+   },
+   "process.on": {
+    "total": 19,
+    "bySession": {
+     "unattributed": 13,
+     "A": 2,
+     "C": 2,
+     "B": 2
+    },
+    "bySource": {
+     "dep:signal-exit": 13,
+     "pi-core": 6
+    },
+    "samples": [
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGABRT",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGALRM",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGHUP",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGINT",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGTERM",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGVTALRM",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGXCPU",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGXFSZ",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGUSR2",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGTRAP",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGSYS",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGQUIT",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "unattributed",
+      "source": "dep:signal-exit",
+      "detail": "SIGIOT",
+      "frame": "signal-exit/index.js:158"
+     },
+     {
+      "session": "A",
+      "source": "pi-core",
+      "detail": "exit",
+      "frame": "pi-tui/dist/tui.js:657"
+     },
+     {
+      "session": "A",
+      "source": "pi-core",
+      "detail": "SIGTSTP",
+      "frame": "pi-tui/dist/tui.js:708"
+     },
+     {
+      "session": "C",
+      "source": "pi-core",
+      "detail": "exit",
+      "frame": "pi-tui/dist/tui.js:657"
+     },
+     {
+      "session": "C",
+      "source": "pi-core",
+      "detail": "SIGTSTP",
+      "frame": "pi-tui/dist/tui.js:708"
+     },
+     {
+      "session": "B",
+      "source": "pi-core",
+      "detail": "exit",
+      "frame": "pi-tui/dist/tui.js:657"
+     },
+     {
+      "session": "B",
+      "source": "pi-core",
+      "detail": "SIGTSTP",
+      "frame": "pi-tui/dist/tui.js:708"
+     }
+    ]
+   },
+   "process.cwd (wrong for session)": {
+    "total": 707,
+    "bySession": {
+     "A": 291,
+     "B": 222,
+     "C": 194
+    },
+    "bySource": {
+     "pi-core": 434,
+     "dep:jiti": 9,
+     "pi-sessions": 16,
+     "pi-zentui": 248
+    },
+    "samples": [
+     {
+      "session": "A",
+      "source": "pi-core",
+      "frame": "pi-coding-agent/dist/utils/paths.js:124"
+     },
+     {
+      "session": "B",
+      "source": "pi-core",
+      "frame": "pi-coding-agent/dist/utils/paths.js:124"
+     },
+     {
+      "session": "C",
+      "source": "pi-core",
+      "frame": "pi-coding-agent/dist/utils/paths.js:124"
+     },
+     {
+      "session": "A",
+      "source": "dep:jiti",
+      "frame": "jiti/dist/jiti.cjs:1"
+     },
+     {
+      "session": "A",
+      "source": "pi-core",
+      "frame": "pi-coding-agent/dist/extensions/mcp/index.js:205"
+     },
+     {
+      "session": "C",
+      "source": "dep:jiti",
+      "frame": "jiti/dist/jiti.cjs:1"
+     },
+     {
+      "session": "C",
+      "source": "pi-core",
+      "frame": "pi-coding-agent/dist/extensions/mcp/index.js:205"
+     },
+     {
+      "session": "B",
+      "source": "dep:jiti",
+      "frame": "jiti/dist/jiti.cjs:1"
+     },
+     {
+      "session": "B",
+      "source": "pi-core",
+      "frame": "pi-coding-agent/dist/extensions/mcp/index.js:205"
+     },
+     {
+      "session": "A",
+      "source": "pi-sessions",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-sessions/extensions/shared/settings.ts:229"
+     },
+     {
+      "session": "C",
+      "source": "pi-sessions",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-sessions/extensions/shared/settings.ts:229"
+     },
+     {
+      "session": "B",
+      "source": "pi-sessions",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-sessions/extensions/shared/settings.ts:229"
+     },
+     {
+      "session": "A",
+      "source": "pi-zentui",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-zentui/extensions/zentui/telemetry.ts:57"
+     },
+     {
+      "session": "C",
+      "source": "pi-zentui",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-zentui/extensions/zentui/telemetry.ts:57"
+     },
+     {
+      "session": "B",
+      "source": "pi-zentui",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-zentui/extensions/zentui/telemetry.ts:57"
+     }
+    ]
+   },
+   "session process.on": {
+    "total": 21,
+    "bySession": {
+     "A": 7,
+     "B": 7,
+     "C": 7
+    },
+    "bySource": {
+     "pi-lens": 6,
+     "billion-context": 3,
+     "context-mode": 3,
+     "pi-hashline-edit-pro": 9
+    },
+    "samples": [
+     {
+      "session": "A",
+      "source": "pi-lens",
+      "detail": "exit",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:97960"
+     },
+     {
+      "session": "B",
+      "source": "pi-lens",
+      "detail": "exit",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:97960"
+     },
+     {
+      "session": "C",
+      "source": "pi-lens",
+      "detail": "exit",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:97960"
+     },
+     {
+      "session": "A",
+      "source": "billion-context",
+      "detail": "beforeExit",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/billion-context/dist/agent/pi-native.js:9670"
+     },
+     {
+      "session": "B",
+      "source": "billion-context",
+      "detail": "beforeExit",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/billion-context/dist/agent/pi-native.js:9670"
+     },
+     {
+      "session": "C",
+      "source": "billion-context",
+      "detail": "beforeExit",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/billion-context/dist/agent/pi-native.js:9670"
+     },
+     {
+      "session": "A",
+      "source": "context-mode",
+      "detail": "exit",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/db-base.js:481"
+     },
+     {
+      "session": "B",
+      "source": "context-mode",
+      "detail": "exit",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/db-base.js:481"
+     },
+     {
+      "session": "C",
+      "source": "context-mode",
+      "detail": "exit",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/db-base.js:481"
+     },
+     {
+      "session": "B",
+      "source": "pi-hashline-edit-pro",
+      "detail": "exit",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-hashline-edit-pro/src/hash-store.ts:371"
+     },
+     {
+      "session": "B",
+      "source": "pi-hashline-edit-pro",
+      "detail": "SIGINT",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-hashline-edit-pro/src/hash-store.ts:373"
+     },
+     {
+      "session": "B",
+      "source": "pi-hashline-edit-pro",
+      "detail": "SIGTERM",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-hashline-edit-pro/src/hash-store.ts:373"
+     },
+     {
+      "session": "C",
+      "source": "pi-hashline-edit-pro",
+      "detail": "exit",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-hashline-edit-pro/src/hash-store.ts:371"
+     },
+     {
+      "session": "C",
+      "source": "pi-hashline-edit-pro",
+      "detail": "SIGINT",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-hashline-edit-pro/src/hash-store.ts:373"
+     },
+     {
+      "session": "C",
+      "source": "pi-hashline-edit-pro",
+      "detail": "SIGTERM",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-hashline-edit-pro/src/hash-store.ts:373"
+     },
+     {
+      "session": "A",
+      "source": "pi-hashline-edit-pro",
+      "detail": "exit",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-hashline-edit-pro/src/hash-store.ts:371"
+     },
+     {
+      "session": "A",
+      "source": "pi-hashline-edit-pro",
+      "detail": "SIGINT",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-hashline-edit-pro/src/hash-store.ts:373"
+     },
+     {
+      "session": "A",
+      "source": "pi-hashline-edit-pro",
+      "detail": "SIGTERM",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-hashline-edit-pro/src/hash-store.ts:373"
+     },
+     {
+      "session": "A",
+      "source": "pi-lens",
+      "detail": "exit",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:98581"
+     },
+     {
+      "session": "C",
+      "source": "pi-lens",
+      "detail": "exit",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:98581"
+     },
+     {
+      "session": "B",
+      "source": "pi-lens",
+      "detail": "exit",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:98581"
+     }
+    ]
+   },
+   "process.stderr.on": {
+    "total": 15,
+    "bySession": {
+     "A": 5,
+     "B": 5,
+     "C": 5
+    },
+    "bySource": {
+     "billion-context": 3,
+     "pi-core": 3,
+     "pi-lens": 9
+    },
+    "samples": [
+     {
+      "session": "A",
+      "source": "billion-context",
+      "detail": "error",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/billion-context/dist/agent/pi-native.js:8421"
+     },
+     {
+      "session": "B",
+      "source": "billion-context",
+      "detail": "error",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/billion-context/dist/agent/pi-native.js:8421"
+     },
+     {
+      "session": "C",
+      "source": "billion-context",
+      "detail": "error",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/billion-context/dist/agent/pi-native.js:8421"
+     },
+     {
+      "session": "A",
+      "source": "pi-core",
+      "detail": "error",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3800"
+     },
+     {
+      "session": "C",
+      "source": "pi-core",
+      "detail": "error",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3800"
+     },
+     {
+      "session": "B",
+      "source": "pi-core",
+      "detail": "error",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3800"
+     },
+     {
+      "session": "A",
+      "source": "pi-lens",
+      "detail": "unpipe",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:98581"
+     },
+     {
+      "session": "A",
+      "source": "pi-lens",
+      "detail": "close",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:98581"
+     },
+     {
+      "session": "A",
+      "source": "pi-lens",
+      "detail": "finish",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:98581"
+     },
+     {
+      "session": "C",
+      "source": "pi-lens",
+      "detail": "unpipe",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:98581"
+     },
+     {
+      "session": "C",
+      "source": "pi-lens",
+      "detail": "close",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:98581"
+     },
+     {
+      "session": "C",
+      "source": "pi-lens",
+      "detail": "finish",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:98581"
+     },
+     {
+      "session": "B",
+      "source": "pi-lens",
+      "detail": "unpipe",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:98581"
+     },
+     {
+      "session": "B",
+      "source": "pi-lens",
+      "detail": "close",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:98581"
+     },
+     {
+      "session": "B",
+      "source": "pi-lens",
+      "detail": "finish",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:98581"
+     }
+    ]
+   },
+   "session env write": {
+    "total": 17,
+    "bySession": {
+     "A": 7,
+     "B": 5,
+     "C": 5
+    },
+    "bySource": {
+     "billion-context": 6,
+     "@anthropic-ai/claude-agent-sdk": 3,
+     "pi-claude-bridge": 4,
+     "pi-intercom": 4
+    },
+    "samples": [
+     {
+      "session": "A",
+      "source": "billion-context",
+      "detail": "BILLION_CONTEXT_NATIVE",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/billion-context/dist/agent/pi-native.js:9360"
+     },
+     {
+      "session": "A",
+      "source": "billion-context",
+      "detail": "BILLION_CONTEXT_PROXY",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/billion-context/dist/agent/pi-native.js:16934"
+     },
+     {
+      "session": "B",
+      "source": "billion-context",
+      "detail": "BILLION_CONTEXT_NATIVE",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/billion-context/dist/agent/pi-native.js:9360"
+     },
+     {
+      "session": "B",
+      "source": "billion-context",
+      "detail": "BILLION_CONTEXT_PROXY",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/billion-context/dist/agent/pi-native.js:16934"
+     },
+     {
+      "session": "C",
+      "source": "billion-context",
+      "detail": "BILLION_CONTEXT_NATIVE",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/billion-context/dist/agent/pi-native.js:9360"
+     },
+     {
+      "session": "C",
+      "source": "billion-context",
+      "detail": "BILLION_CONTEXT_PROXY",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/billion-context/dist/agent/pi-native.js:16934"
+     },
+     {
+      "session": "A",
+      "source": "@anthropic-ai/claude-agent-sdk",
+      "detail": "NoDefaultCurrentDirectoryInExePath",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs:291"
+     },
+     {
+      "session": "B",
+      "source": "@anthropic-ai/claude-agent-sdk",
+      "detail": "NoDefaultCurrentDirectoryInExePath",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs:291"
+     },
+     {
+      "session": "C",
+      "source": "@anthropic-ai/claude-agent-sdk",
+      "detail": "NoDefaultCurrentDirectoryInExePath",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs:291"
+     },
+     {
+      "session": "A",
+      "source": "pi-claude-bridge",
+      "detail": "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-claude-bridge/src/index.ts:2418"
+     },
+     {
+      "session": "C",
+      "source": "pi-claude-bridge",
+      "detail": "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-claude-bridge/src/index.ts:2418"
+     },
+     {
+      "session": "B",
+      "source": "pi-claude-bridge",
+      "detail": "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-claude-bridge/src/index.ts:2418"
+     },
+     {
+      "session": "A",
+      "source": "pi-intercom",
+      "detail": "PI_INTERCOM_SESSION_ID",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-intercom/index.ts:954"
+     },
+     {
+      "session": "C",
+      "source": "pi-intercom",
+      "detail": "PI_INTERCOM_SESSION_ID",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-intercom/index.ts:954"
+     },
+     {
+      "session": "B",
+      "source": "pi-intercom",
+      "detail": "PI_INTERCOM_SESSION_ID",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-intercom/index.ts:954"
+     }
+    ]
+   },
+   "child_process.execFileSync": {
+    "total": 21,
+    "bySession": {
+     "A": 9,
+     "B": 6,
+     "C": 6
+    },
+    "bySource": {
+     "git:jdtzmn/premind": 6,
+     "context-mode": 7,
+     "@llblab/pi-telegram": 8
+    },
+    "samples": [
+     {
+      "session": "A",
+      "source": "git:jdtzmn/premind",
+      "detail": "git rev-parse --show-toplevel own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/git/github.com/jdtzmn/premind/src/shared/version.ts:32"
+     },
+     {
+      "session": "A",
+      "source": "git:jdtzmn/premind",
+      "detail": "git rev-parse --short=6 HEAD own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/git/github.com/jdtzmn/premind/src/shared/version.ts:39"
+     },
+     {
+      "session": "B",
+      "source": "git:jdtzmn/premind",
+      "detail": "git rev-parse --show-toplevel own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/git/github.com/jdtzmn/premind/src/shared/version.ts:32"
+     },
+     {
+      "session": "B",
+      "source": "git:jdtzmn/premind",
+      "detail": "git rev-parse --short=6 HEAD own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/git/github.com/jdtzmn/premind/src/shared/version.ts:39"
+     },
+     {
+      "session": "C",
+      "source": "git:jdtzmn/premind",
+      "detail": "git rev-parse --show-toplevel own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/git/github.com/jdtzmn/premind/src/shared/version.ts:32"
+     },
+     {
+      "session": "C",
+      "source": "git:jdtzmn/premind",
+      "detail": "git rev-parse --short=6 HEAD own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/git/github.com/jdtzmn/premind/src/shared/version.ts:39"
+     },
+     {
+      "session": "A",
+      "source": "context-mode",
+      "detail": "git -C /tmp/shared-isolate-runs/crosstalk-eager-vm own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/session/db.js:253"
+     },
+     {
+      "session": "A",
+      "source": "@llblab/pi-telegram",
+      "detail": "ps -o lstart= -p own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@llblab/pi-telegram/dist/lib/process-identity.js:24"
+     },
+     {
+      "session": "C",
+      "source": "context-mode",
+      "detail": "git -C /tmp/shared-isolate-runs/crosstalk-eager-vm own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/session/db.js:253"
+     },
+     {
+      "session": "C",
+      "source": "@llblab/pi-telegram",
+      "detail": "ps -o lstart= -p own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@llblab/pi-telegram/dist/lib/process-identity.js:24"
+     },
+     {
+      "session": "B",
+      "source": "context-mode",
+      "detail": "git -C /tmp/shared-isolate-runs/crosstalk-eager-vm own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/session/db.js:253"
+     },
+     {
+      "session": "B",
+      "source": "@llblab/pi-telegram",
+      "detail": "ps -o lstart= -p own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@llblab/pi-telegram/dist/lib/process-identity.js:24"
+     },
+     {
+      "session": "A",
+      "source": "context-mode",
+      "detail": "python3 --version own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/runtime.js:83"
+     },
+     {
+      "session": "B",
+      "source": "context-mode",
+      "detail": "python3 --version own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/runtime.js:83"
+     },
+     {
+      "session": "C",
+      "source": "context-mode",
+      "detail": "python3 --version own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/runtime.js:83"
+     }
+    ]
+   },
+   "process.prependListener": {
+    "total": 9,
+    "bySession": {
+     "A": 3,
+     "C": 3,
+     "B": 3
+    },
+    "bySource": {
+     "pi-core": 9
+    },
+    "samples": [
+     {
+      "session": "A",
+      "source": "pi-core",
+      "detail": "SIGTERM",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3787"
+     },
+     {
+      "session": "A",
+      "source": "pi-core",
+      "detail": "SIGHUP",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3787"
+     },
+     {
+      "session": "A",
+      "source": "pi-core",
+      "detail": "uncaughtException",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3807"
+     },
+     {
+      "session": "C",
+      "source": "pi-core",
+      "detail": "SIGTERM",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3787"
+     },
+     {
+      "session": "C",
+      "source": "pi-core",
+      "detail": "SIGHUP",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3787"
+     },
+     {
+      "session": "C",
+      "source": "pi-core",
+      "detail": "uncaughtException",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3807"
+     },
+     {
+      "session": "B",
+      "source": "pi-core",
+      "detail": "SIGTERM",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3787"
+     },
+     {
+      "session": "B",
+      "source": "pi-core",
+      "detail": "SIGHUP",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3787"
+     },
+     {
+      "session": "B",
+      "source": "pi-core",
+      "detail": "uncaughtException",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3807"
+     }
+    ]
+   },
+   "process.stdin.on": {
+    "total": 3,
+    "bySession": {
+     "A": 1,
+     "C": 1,
+     "B": 1
+    },
+    "bySource": {
+     "pi-core": 3
+    },
+    "samples": [
+     {
+      "session": "A",
+      "source": "pi-core",
+      "detail": "error",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3800"
+     },
+     {
+      "session": "C",
+      "source": "pi-core",
+      "detail": "error",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3800"
+     },
+     {
+      "session": "B",
+      "source": "pi-core",
+      "detail": "error",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3800"
+     }
+    ]
+   },
+   "process.stdout.on": {
+    "total": 13,
+    "bySession": {
+     "A": 5,
+     "C": 4,
+     "B": 4
+    },
+    "bySource": {
+     "pi-core": 4,
+     "pi-lens": 9
+    },
+    "samples": [
+     {
+      "session": "A",
+      "source": "pi-core",
+      "detail": "error",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3800"
+     },
+     {
+      "session": "C",
+      "source": "pi-core",
+      "detail": "error",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3800"
+     },
+     {
+      "session": "B",
+      "source": "pi-core",
+      "detail": "error",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3800"
+     },
+     {
+      "session": "A",
+      "source": "pi-lens",
+      "detail": "unpipe",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:98581"
+     },
+     {
+      "session": "A",
+      "source": "pi-lens",
+      "detail": "close",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:98581"
+     },
+     {
+      "session": "A",
+      "source": "pi-lens",
+      "detail": "finish",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:98581"
+     },
+     {
+      "session": "C",
+      "source": "pi-lens",
+      "detail": "unpipe",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:98581"
+     },
+     {
+      "session": "C",
+      "source": "pi-lens",
+      "detail": "close",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:98581"
+     },
+     {
+      "session": "C",
+      "source": "pi-lens",
+      "detail": "finish",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:98581"
+     },
+     {
+      "session": "B",
+      "source": "pi-lens",
+      "detail": "unpipe",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:98581"
+     },
+     {
+      "session": "B",
+      "source": "pi-lens",
+      "detail": "close",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:98581"
+     },
+     {
+      "session": "B",
+      "source": "pi-lens",
+      "detail": "finish",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:98581"
+     },
+     {
+      "session": "A",
+      "source": "pi-core",
+      "detail": "error",
+      "frame": "pi-coding-agent/dist/utils/flush-stdout.js:19"
+     }
+    ]
+   },
+   "child_process.spawnSync": {
+    "total": 6,
+    "bySession": {
+     "A": 2,
+     "C": 2,
+     "B": 2
+    },
+    "bySource": {
+     "pi-core": 6
+    },
+    "samples": [
+     {
+      "session": "A",
+      "source": "pi-core",
+      "detail": "fd --version own-env own-cwd",
+      "frame": "pi-coding-agent/dist/utils/tools-manager.js:53"
+     },
+     {
+      "session": "A",
+      "source": "pi-core",
+      "detail": "rg --version own-env own-cwd",
+      "frame": "pi-coding-agent/dist/utils/tools-manager.js:53"
+     },
+     {
+      "session": "C",
+      "source": "pi-core",
+      "detail": "fd --version own-env own-cwd",
+      "frame": "pi-coding-agent/dist/utils/tools-manager.js:53"
+     },
+     {
+      "session": "C",
+      "source": "pi-core",
+      "detail": "rg --version own-env own-cwd",
+      "frame": "pi-coding-agent/dist/utils/tools-manager.js:53"
+     },
+     {
+      "session": "B",
+      "source": "pi-core",
+      "detail": "fd --version own-env own-cwd",
+      "frame": "pi-coding-agent/dist/utils/tools-manager.js:53"
+     },
+     {
+      "session": "B",
+      "source": "pi-core",
+      "detail": "rg --version own-env own-cwd",
+      "frame": "pi-coding-agent/dist/utils/tools-manager.js:53"
+     }
+    ]
+   },
+   "child_process.execFile": {
+    "total": 36,
+    "bySession": {
+     "A": 12,
+     "C": 12,
+     "B": 12
+    },
+    "bySource": {
+     "pi-zentui": 24,
+     "git:jdtzmn/premind": 12
+    },
+    "samples": [
+     {
+      "session": "A",
+      "source": "pi-zentui",
+      "detail": "git status --porcelain=2 --branch own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-zentui/extensions/zentui/git.ts:310"
+     },
+     {
+      "session": "A",
+      "source": "pi-zentui",
+      "detail": "git stash list own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-zentui/extensions/zentui/git.ts:314"
+     },
+     {
+      "session": "A",
+      "source": "pi-zentui",
+      "detail": "git diff HEAD --numstat own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-zentui/extensions/zentui/git.ts:328"
+     },
+     {
+      "session": "C",
+      "source": "pi-zentui",
+      "detail": "git status --porcelain=2 --branch own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-zentui/extensions/zentui/git.ts:310"
+     },
+     {
+      "session": "C",
+      "source": "pi-zentui",
+      "detail": "git stash list own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-zentui/extensions/zentui/git.ts:314"
+     },
+     {
+      "session": "C",
+      "source": "pi-zentui",
+      "detail": "git diff HEAD --numstat own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-zentui/extensions/zentui/git.ts:328"
+     },
+     {
+      "session": "B",
+      "source": "pi-zentui",
+      "detail": "git status --porcelain=2 --branch own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-zentui/extensions/zentui/git.ts:310"
+     },
+     {
+      "session": "B",
+      "source": "pi-zentui",
+      "detail": "git stash list own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-zentui/extensions/zentui/git.ts:314"
+     },
+     {
+      "session": "B",
+      "source": "pi-zentui",
+      "detail": "git diff HEAD --numstat own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-zentui/extensions/zentui/git.ts:328"
+     },
+     {
+      "session": "A",
+      "source": "git:jdtzmn/premind",
+      "detail": "git rev-parse --abbrev-ref HEAD own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/git/github.com/jdtzmn/premind/src/plugin-opencode/git-context.ts:7"
+     },
+     {
+      "session": "A",
+      "source": "git:jdtzmn/premind",
+      "detail": "gh repo view --json own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/git/github.com/jdtzmn/premind/src/plugin-opencode/git-context.ts:7"
+     },
+     {
+      "session": "A",
+      "source": "git:jdtzmn/premind",
+      "detail": "git remote get-url origin own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/git/github.com/jdtzmn/premind/src/plugin-opencode/git-context.ts:7"
+     },
+     {
+      "session": "B",
+      "source": "git:jdtzmn/premind",
+      "detail": "git rev-parse --abbrev-ref HEAD own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/git/github.com/jdtzmn/premind/src/plugin-opencode/git-context.ts:7"
+     },
+     {
+      "session": "C",
+      "source": "git:jdtzmn/premind",
+      "detail": "git rev-parse --abbrev-ref HEAD own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/git/github.com/jdtzmn/premind/src/plugin-opencode/git-context.ts:7"
+     },
+     {
+      "session": "B",
+      "source": "git:jdtzmn/premind",
+      "detail": "gh repo view --json own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/git/github.com/jdtzmn/premind/src/plugin-opencode/git-context.ts:7"
+     },
+     {
+      "session": "C",
+      "source": "git:jdtzmn/premind",
+      "detail": "gh repo view --json own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/git/github.com/jdtzmn/premind/src/plugin-opencode/git-context.ts:7"
+     },
+     {
+      "session": "B",
+      "source": "git:jdtzmn/premind",
+      "detail": "git remote get-url origin own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/git/github.com/jdtzmn/premind/src/plugin-opencode/git-context.ts:7"
+     },
+     {
+      "session": "C",
+      "source": "git:jdtzmn/premind",
+      "detail": "git remote get-url origin own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/git/github.com/jdtzmn/premind/src/plugin-opencode/git-context.ts:7"
+     }
+    ]
+   },
+   "process.kill": {
+    "total": 15,
+    "bySession": {
+     "C": 4,
+     "A": 9,
+     "B": 2
+    },
+    "bySource": {
+     "@gotgenes/pi-permission-system": 5,
+     "git:jdtzmn/premind": 2,
+     "pi-lens": 4,
+     "pi-sessions": 4
+    },
+    "samples": [
+     {
+      "session": "C",
+      "source": "@gotgenes/pi-permission-system",
+      "detail": "pid=self 0",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@gotgenes/pi-permission-system/src/authority/forwarding-liveness.ts:441"
+     },
+     {
+      "session": "A",
+      "source": "@gotgenes/pi-permission-system",
+      "detail": "pid=self 0",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@gotgenes/pi-permission-system/src/authority/forwarding-liveness.ts:441"
+     },
+     {
+      "session": "C",
+      "source": "git:jdtzmn/premind",
+      "detail": "pid=self 0",
+      "frame": "/private/tmp/shared-isolate-ext/git/github.com/jdtzmn/premind/src/shared/daemon-startup.ts:37"
+     },
+     {
+      "session": "A",
+      "source": "git:jdtzmn/premind",
+      "detail": "pid=self 0",
+      "frame": "/private/tmp/shared-isolate-ext/git/github.com/jdtzmn/premind/src/shared/daemon-startup.ts:37"
+     },
+     {
+      "session": "A",
+      "source": "pi-lens",
+      "detail": "pid=self 0",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:97985"
+     },
+     {
+      "session": "C",
+      "source": "pi-sessions",
+      "detail": "pid=43768 0",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-sessions/extensions/session-messaging/broker/spawn.ts:73"
+     },
+     {
+      "session": "B",
+      "source": "pi-sessions",
+      "detail": "pid=43768 0",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-sessions/extensions/session-messaging/broker/spawn.ts:73"
+     },
+     {
+      "session": "B",
+      "source": "pi-sessions",
+      "detail": "pid=self 0",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-sessions/extensions/session-messaging/broker/spawn.ts:156"
+     }
+    ]
+   },
+   "child_process.spawn": {
+    "total": 48,
+    "bySession": {
+     "B": 13,
+     "A": 23,
+     "C": 12
+    },
+    "bySource": {
+     "git:jdtzmn/premind": 1,
+     "pi-sessions": 16,
+     "pi-intercom": 1,
+     "context-mode": 4,
+     "pi-cmux": 12,
+     "pi-lens": 12,
+     "@tintinweb/pi-subagents": 2
+    },
+    "samples": [
+     {
+      "session": "B",
+      "source": "git:jdtzmn/premind",
+      "detail": "tsx /private/tmp/shared-isolate-ext/git/github.com own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/git/github.com/jdtzmn/premind/src/plugin-opencode/daemon-launcher.ts:101"
+     },
+     {
+      "session": "A",
+      "source": "pi-sessions",
+      "detail": "node /private/tmp/shared-isolate-ext/npm/node_modu own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-sessions/extensions/session-messaging/broker/spawn.ts:46"
+     },
+     {
+      "session": "A",
+      "source": "pi-intercom",
+      "detail": "node /private/tmp/shared-isolate-ext/npm/node_modu own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-intercom/broker/spawn.ts:221"
+     },
+     {
+      "session": "A",
+      "source": "pi-sessions",
+      "detail": "tmux -V own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-sessions/extensions/shared/tmux.ts:39"
+     },
+     {
+      "session": "A",
+      "source": "pi-sessions",
+      "detail": "tmux list-windows -t pi-01a2383374e3 own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-sessions/extensions/shared/tmux.ts:47"
+     },
+     {
+      "session": "C",
+      "source": "pi-sessions",
+      "detail": "tmux -V own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-sessions/extensions/shared/tmux.ts:39"
+     },
+     {
+      "session": "B",
+      "source": "pi-sessions",
+      "detail": "tmux -V own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-sessions/extensions/shared/tmux.ts:39"
+     },
+     {
+      "session": "C",
+      "source": "pi-sessions",
+      "detail": "tmux list-windows -t pi-01a2383374f5 own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-sessions/extensions/shared/tmux.ts:47"
+     },
+     {
+      "session": "B",
+      "source": "pi-sessions",
+      "detail": "tmux list-windows -t pi-01a2383374f1 own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-sessions/extensions/shared/tmux.ts:47"
+     },
+     {
+      "session": "A",
+      "source": "context-mode",
+      "detail": "bun /private/tmp/shared-isolate-ext/npm/node_modul own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/adapters/pi/mcp-bridge.js:442"
+     },
+     {
+      "session": "B",
+      "source": "context-mode",
+      "detail": "bun /private/tmp/shared-isolate-ext/npm/node_modul own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/adapters/pi/mcp-bridge.js:442"
+     },
+     {
+      "session": "C",
+      "source": "context-mode",
+      "detail": "bun /private/tmp/shared-isolate-ext/npm/node_modul own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/adapters/pi/mcp-bridge.js:442"
+     },
+     {
+      "session": "B",
+      "source": "pi-cmux",
+      "detail": "cmux notify --title Pi own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-cmux/extensions/cmux-notify.ts:250"
+     },
+     {
+      "session": "C",
+      "source": "pi-cmux",
+      "detail": "cmux notify --title Pi own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-cmux/extensions/cmux-notify.ts:250"
+     },
+     {
+      "session": "B",
+      "source": "pi-lens",
+      "detail": "ps -o etime,pid,ppid,pcpu,rss,time -p own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:97968"
+     },
+     {
+      "session": "C",
+      "source": "pi-lens",
+      "detail": "ps -o etime,pid,ppid,pcpu,rss,time -p own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:97968"
+     },
+     {
+      "session": "A",
+      "source": "pi-cmux",
+      "detail": "cmux notify --title Pi own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-cmux/extensions/cmux-notify.ts:250"
+     },
+     {
+      "session": "A",
+      "source": "@tintinweb/pi-subagents",
+      "detail": "git worktree prune own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/@tintinweb/pi-subagents/src/worktree.ts:74"
+     },
+     {
+      "session": "A",
+      "source": "pi-lens",
+      "detail": "ps -o etime,pid,ppid,pcpu,rss,time -p own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:97968"
+     },
+     {
+      "session": "A",
+      "source": "pi-sessions",
+      "detail": "tmux kill-session -t pi-01a2383374e3 own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-sessions/extensions/shared/tmux.ts:194"
+     },
+     {
+      "session": "A",
+      "source": "pi-sessions",
+      "detail": "tmux has-session -t pi-01a2383374e3 own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-sessions/extensions/shared/tmux.ts:204"
+     },
+     {
+      "session": "A",
+      "source": "pi-lens",
+      "detail": "go version own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:97989"
+     },
+     {
+      "session": "A",
+      "source": "pi-lens",
+      "detail": "cargo --version own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:97989"
+     },
+     {
+      "session": "A",
+      "source": "pi-sessions",
+      "detail": "tmux list-windows -t pi-01a238339d65 own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-sessions/extensions/shared/tmux.ts:47"
+     },
+     {
+      "session": "A",
+      "source": "pi-sessions",
+      "detail": "tmux kill-session -t pi-01a238339d65 own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-sessions/extensions/shared/tmux.ts:194"
+     },
+     {
+      "session": "A",
+      "source": "pi-sessions",
+      "detail": "tmux has-session -t pi-01a238339d65 own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-sessions/extensions/shared/tmux.ts:204"
+     },
+     {
+      "session": "C",
+      "source": "pi-sessions",
+      "detail": "node /private/tmp/shared-isolate-ext/npm/node_modu own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-sessions/extensions/session-messaging/broker/spawn.ts:46"
+     }
+    ]
+   },
+   "process.stdout.prependListener": {
+    "total": 3,
+    "bySession": {
+     "A": 1,
+     "C": 1,
+     "B": 1
+    },
+    "bySource": {
+     "pi-lens": 3
+    },
+    "samples": [
+     {
+      "session": "A",
+      "source": "pi-lens",
+      "detail": "error",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:98581"
+     },
+     {
+      "session": "C",
+      "source": "pi-lens",
+      "detail": "error",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:98581"
+     },
+     {
+      "session": "B",
+      "source": "pi-lens",
+      "detail": "error",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:98581"
+     }
+    ]
+   },
+   "process.stdout.once": {
+    "total": 6,
+    "bySession": {
+     "A": 2,
+     "C": 2,
+     "B": 2
+    },
+    "bySource": {
+     "pi-lens": 6
+    },
+    "samples": [
+     {
+      "session": "A",
+      "source": "pi-lens",
+      "detail": "close",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:98581"
+     },
+     {
+      "session": "A",
+      "source": "pi-lens",
+      "detail": "finish",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:98581"
+     },
+     {
+      "session": "C",
+      "source": "pi-lens",
+      "detail": "close",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:98581"
+     },
+     {
+      "session": "C",
+      "source": "pi-lens",
+      "detail": "finish",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:98581"
+     },
+     {
+      "session": "B",
+      "source": "pi-lens",
+      "detail": "close",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:98581"
+     },
+     {
+      "session": "B",
+      "source": "pi-lens",
+      "detail": "finish",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:98581"
+     }
+    ]
+   },
+   "process.stderr.prependListener": {
+    "total": 3,
+    "bySession": {
+     "A": 1,
+     "C": 1,
+     "B": 1
+    },
+    "bySource": {
+     "pi-lens": 3
+    },
+    "samples": [
+     {
+      "session": "A",
+      "source": "pi-lens",
+      "detail": "error",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:98581"
+     },
+     {
+      "session": "C",
+      "source": "pi-lens",
+      "detail": "error",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:98581"
+     },
+     {
+      "session": "B",
+      "source": "pi-lens",
+      "detail": "error",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:98581"
+     }
+    ]
+   },
+   "process.stderr.once": {
+    "total": 6,
+    "bySession": {
+     "A": 2,
+     "C": 2,
+     "B": 2
+    },
+    "bySource": {
+     "pi-lens": 6
+    },
+    "samples": [
+     {
+      "session": "A",
+      "source": "pi-lens",
+      "detail": "close",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:98581"
+     },
+     {
+      "session": "A",
+      "source": "pi-lens",
+      "detail": "finish",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:98581"
+     },
+     {
+      "session": "C",
+      "source": "pi-lens",
+      "detail": "close",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:98581"
+     },
+     {
+      "session": "C",
+      "source": "pi-lens",
+      "detail": "finish",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:98581"
+     },
+     {
+      "session": "B",
+      "source": "pi-lens",
+      "detail": "close",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:98581"
+     },
+     {
+      "session": "B",
+      "source": "pi-lens",
+      "detail": "finish",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/pi-lens/dist/index.js:98581"
+     }
+    ]
+   },
+   "child_process.execSync": {
+    "total": 48,
+    "bySession": {
+     "A": 24,
+     "B": 12,
+     "C": 12
+    },
+    "bySource": {
+     "context-mode": 48
+    },
+    "samples": [
+     {
+      "session": "A",
+      "source": "context-mode",
+      "detail": "command -v bun own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/runtime.js:38"
+     },
+     {
+      "session": "A",
+      "source": "context-mode",
+      "detail": "command -v python3 own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/runtime.js:38"
+     },
+     {
+      "session": "A",
+      "source": "context-mode",
+      "detail": "command -v ruby own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/runtime.js:38"
+     },
+     {
+      "session": "A",
+      "source": "context-mode",
+      "detail": "command -v go own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/runtime.js:38"
+     },
+     {
+      "session": "A",
+      "source": "context-mode",
+      "detail": "command -v rustc own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/runtime.js:38"
+     },
+     {
+      "session": "A",
+      "source": "context-mode",
+      "detail": "command -v php own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/runtime.js:38"
+     },
+     {
+      "session": "A",
+      "source": "context-mode",
+      "detail": "command -v perl own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/runtime.js:38"
+     },
+     {
+      "session": "A",
+      "source": "context-mode",
+      "detail": "command -v Rscript own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/runtime.js:38"
+     },
+     {
+      "session": "A",
+      "source": "context-mode",
+      "detail": "command -v r own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/runtime.js:38"
+     },
+     {
+      "session": "A",
+      "source": "context-mode",
+      "detail": "command -v elixir own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/runtime.js:38"
+     },
+     {
+      "session": "A",
+      "source": "context-mode",
+      "detail": "command -v dotnet-script own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/runtime.js:38"
+     },
+     {
+      "session": "B",
+      "source": "context-mode",
+      "detail": "command -v bun own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/runtime.js:38"
+     },
+     {
+      "session": "B",
+      "source": "context-mode",
+      "detail": "command -v python3 own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/runtime.js:38"
+     },
+     {
+      "session": "B",
+      "source": "context-mode",
+      "detail": "command -v ruby own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/runtime.js:38"
+     },
+     {
+      "session": "B",
+      "source": "context-mode",
+      "detail": "command -v go own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/runtime.js:38"
+     },
+     {
+      "session": "B",
+      "source": "context-mode",
+      "detail": "command -v rustc own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/runtime.js:38"
+     },
+     {
+      "session": "B",
+      "source": "context-mode",
+      "detail": "command -v php own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/runtime.js:38"
+     },
+     {
+      "session": "B",
+      "source": "context-mode",
+      "detail": "command -v perl own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/runtime.js:38"
+     },
+     {
+      "session": "B",
+      "source": "context-mode",
+      "detail": "command -v Rscript own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/runtime.js:38"
+     },
+     {
+      "session": "B",
+      "source": "context-mode",
+      "detail": "command -v r own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/runtime.js:38"
+     },
+     {
+      "session": "B",
+      "source": "context-mode",
+      "detail": "command -v elixir own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/runtime.js:38"
+     },
+     {
+      "session": "B",
+      "source": "context-mode",
+      "detail": "command -v dotnet-script own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/runtime.js:38"
+     },
+     {
+      "session": "C",
+      "source": "context-mode",
+      "detail": "command -v bun own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/runtime.js:38"
+     },
+     {
+      "session": "C",
+      "source": "context-mode",
+      "detail": "command -v python3 own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/runtime.js:38"
+     },
+     {
+      "session": "C",
+      "source": "context-mode",
+      "detail": "command -v ruby own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/runtime.js:38"
+     },
+     {
+      "session": "C",
+      "source": "context-mode",
+      "detail": "command -v go own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/runtime.js:38"
+     },
+     {
+      "session": "C",
+      "source": "context-mode",
+      "detail": "command -v rustc own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/runtime.js:38"
+     },
+     {
+      "session": "C",
+      "source": "context-mode",
+      "detail": "command -v php own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/runtime.js:38"
+     },
+     {
+      "session": "C",
+      "source": "context-mode",
+      "detail": "command -v perl own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/runtime.js:38"
+     },
+     {
+      "session": "C",
+      "source": "context-mode",
+      "detail": "command -v Rscript own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/runtime.js:38"
+     },
+     {
+      "session": "C",
+      "source": "context-mode",
+      "detail": "command -v r own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/runtime.js:38"
+     },
+     {
+      "session": "C",
+      "source": "context-mode",
+      "detail": "command -v elixir own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/runtime.js:38"
+     },
+     {
+      "session": "C",
+      "source": "context-mode",
+      "detail": "command -v dotnet-script own-env own-cwd",
+      "frame": "/private/tmp/shared-isolate-ext/npm/node_modules/context-mode/build/runtime.js:38"
+     }
+    ]
+   },
+   "process.stdout.write": {
+    "total": 1,
+    "bySession": {
+     "A": 1
+    },
+    "bySource": {
+     "pi-core": 1
+    },
+    "samples": [
+     {
+      "session": "A",
+      "source": "pi-core",
+      "detail": "",
+      "frame": "pi-coding-agent/dist/utils/flush-stdout.js:20"
+     }
+    ]
+   },
+   "process.exit": {
+    "total": 1,
+    "bySession": {
+     "A": 1
+    },
+    "bySource": {
+     "pi-core": 1
+    },
+    "samples": [
+     {
+      "session": "A",
+      "source": "pi-core",
+      "detail": "code=0",
+      "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3709"
+     }
+    ]
+   }
+  },
+  "attribution": {
+   "attributed": 985,
+   "unattributed": 18,
+   "unattributedFraction": 0.01794616151545364
+  },
+  "processListeners": {
+   "newListener": 4,
+   "removeListener": 3,
+   "internalMessage": 1,
+   "unhandledRejection": 1,
+   "uncaughtException": 3,
+   "SIGABRT": 1,
+   "SIGALRM": 1,
+   "SIGHUP": 3,
+   "SIGINT": 1,
+   "SIGTERM": 3,
+   "SIGVTALRM": 1,
+   "SIGXCPU": 1,
+   "SIGXFSZ": 1,
+   "SIGUSR2": 1,
+   "SIGTRAP": 1,
+   "SIGSYS": 1,
+   "SIGQUIT": 1,
+   "SIGIOT": 1,
+   "exit": 2,
+   "SIGTSTP": 2
+  },
+  "exits": [
+   {
+    "session": "A",
+    "code": 0,
+    "source": "pi-core",
+    "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3709"
+   }
+  ],
+  "failures": []
+ },
+ "exits": [
+  {
+   "session": "A",
+   "code": 0,
+   "source": "pi-core",
+   "frame": "pi-coding-agent/dist/modes/interactive/interactive-mode.js:3709"
+  }
+ ],
+ "failures": [],
+ "variant": "eager",
+ "packages": [
+  "pi-web-access",
+  "@tintinweb/pi-subagents",
+  "@juicesharp/rpiv-ask-user-question",
+  "pi-lens",
+  "@firstpick/pi-themes-bundle",
+  "billion-context",
+  "context-mode",
+  "git:jdtzmn/pi-image-view",
+  "pi-zentui",
+  "pi-hermes-memory",
+  "pi-claude-bridge",
+  "@llblab/pi-telegram",
+  "pi-ultra-compact",
+  "@gotgenes/pi-permission-system",
+  "pi-hashline-edit-pro",
+  "pi-btw",
+  "pi-background-tasks",
+  "git:jdtzmn/premind",
+  "pi-lmstudio",
+  "@juicesharp/rpiv-todo",
+  "@narumitw/pi-plan-mode",
+  "entities",
+  "highlight.js",
+  "pi-intercom",
+  "pi-cmux",
+  "pi-sessions",
+  "pi-suggest",
+  "pi-hop",
+  "@petechu/pi-rewrite",
+  "git:jo-inc/pi-reflect",
+  "git:DietrichGebert/ponytail"
+ ],
+ "locals": [
+  "agent-progress.ts",
+  "bili-claude-route.ts",
+  "herdr-agent-state.ts",
+  "herdr-permission-state.ts",
+  "open-pr.ts",
+  "orca-agent-status.ts",
+  "orca-prefill.ts",
+  "orca-titlebar-spinner.ts"
+ ],
+ "exit": {
+  "code": 0,
+  "signal": null
+ },
+ "wallMs": 21492,
+ "straysKilled": 4,
+ "realStdoutBytes": 0,
+ "stderrTail": "[run crosstalk-eager-vm] done: steps 11/11, checks 43/45, failures 0\n",
+ "measured": {}
+}

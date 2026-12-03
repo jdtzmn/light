@@ -1,0 +1,10 @@
+{
+  "name": "light-dedicated-host",
+  "private": true,
+  "type": "module",
+  "bin": { "light-pi-host": "./light-host.mjs" },
+  "engines": { "node": ">=24.8.0" },
+  "scripts": { "test": "node --test test/*.test.mjs ../storage/test/*.test.mjs" },
+  "dependencies": { "@earendil-works/pi-coding-agent": "1.7.0" },
+  "devDependencies": { "@xterm/headless": "6.0.0", "node-pty": "1.1.0" }
+}
