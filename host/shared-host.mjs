@@ -1,0 +1,323 @@
+#!/usr/bin/env node
+// Shared-isolate host: many Pi sessions on the main thread of one process, no workers. It speaks
+// host/worker-host.mjs's NDJSON protocol on LIGHT_HOST_CONTROL (see there); `spawn` replies
+// {ok, session, pid} and `list` {ok, sessions: [{session, pid}]}, pid being this process.
+//
+// Every session runs inside one AsyncLocalStorage store, and the process-wide surfaces Pi touches
+// answer from the calling code's store: process.stdin/stdout/stderr and console, process.env,
+// process.cwd/exit/kill and children (session-shims.mjs), fs.writeSync(1|2), tty.isatty, and
+// process listeners. Code that runs outside any store (the host itself) sees the real ones.
+import { AsyncLocalStorage } from 'node:async_hooks';
+import fs, { existsSync, rmSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { createServer } from 'node:net';
+import { Readable, Writable } from 'node:stream';
+import tty from 'node:tty';
+import { pathToFileURL } from 'node:url';
+import { acquireSlotLease } from '../storage/lease.mjs';
+import { installSessionShims } from './session-shims.mjs';
+
+const als = new AsyncLocalStorage();
+const current = () => als.getStore();
+// Extension isolation (stream A) hooks Pi's unbundled extension loader, so it must be installed before
+// anything imports Pi. Guarded until host/isolate/index.mjs lands; without it extensions share modules.
+const isolation = existsSync(new URL('./isolate/index.mjs', import.meta.url))
+  ? await (await import('./isolate/index.mjs')).installExtensionIsolation({ sessionOf: () => current()?.id })
+  : undefined;
+
+// LIGHT_SHARED_SESSION swaps in another per-session program (the broker tests' stub).
+const entry = process.env.LIGHT_SHARED_SESSION ? pathToFileURL(process.env.LIGHT_SHARED_SESSION) : new URL('./shared-session.mjs', import.meta.url);
+const control = process.env.LIGHT_HOST_CONTROL;
+// shortcut: output while no client is attached is kept up to this cap, then dropped; the broker
+// redraws on attach anyway. Upgrade to backpressure if output loss ever matters.
+const DETACHED_OUTPUT_LIMIT = 1024 * 1024;
+// On SIGTERM, SIGINT or SIGHUP each session gets Pi's own quit (session_shutdown runs) before this deadline.
+const SHUTDOWN_TIMEOUT = 5000;
+const sessions = new Map();
+
+// A session's process.exit ends the session and then, like the real one, does not return: it throws this,
+// which unwinds the session's code and is dropped wherever it lands (listener wrappers, the host's
+// crash handlers, main()'s rejection). shortcut: a broad catch in Pi or an extension can swallow it and
+// run on with the session gone (output is dropped); upgrade by checking `ended` at the call sites.
+class SessionExit extends Error { name = 'SessionExit'; }
+
+// stdio: getters, so Pi's ProcessTerminal (which reads process.stdin/stdout at each call) and the
+// console reach the calling session's terminal. The real streams stay lazy, as Node keeps them.
+const realStdio = Object.getOwnPropertyDescriptors(process);
+for (const name of ['stdin', 'stdout', 'stderr']) {
+  Object.defineProperty(process, name, { configurable: true, enumerable: true, get: () => current()?.[name] ?? realStdio[name].get.call(process) });
+}
+// The console binds its streams on first use; make it follow process.stdout/stderr every time.
+for (const name of ['stdout', 'stderr']) Object.defineProperty(console, `_${name}`, { configurable: true, get: () => process[name] });
+
+// env: each session gets the environment the broker sent, as a dedicated host or a worker would.
+// Children inherit it because child_process reads process.env when it builds their environment.
+const hostEnv = process.env;
+const envOf = () => current()?.env ?? hostEnv;
+process.env = new Proxy({}, {
+  get: (_, key) => envOf()[key],
+  set: (_, key, value) => { envOf()[key] = String(value); return true; },
+  has: (_, key) => key in envOf(),
+  deleteProperty: (_, key) => delete envOf()[key],
+  ownKeys: () => Reflect.ownKeys(envOf()),
+  getOwnPropertyDescriptor: (_, key) => {
+    const descriptor = Reflect.getOwnPropertyDescriptor(envOf(), key);
+    return descriptor && { ...descriptor, configurable: true };
+  },
+  defineProperty: (_, key, descriptor) => Reflect.defineProperty(envOf(), key, descriptor),
+});
+
+// Pi writes its exit sequence with fs.writeSync(stdout.fd) and chalk sniffs tty.isatty(1).
+const writeSync = fs.writeSync;
+fs.writeSync = (fd, data, ...rest) => {
+  const session = current();
+  if (!session?.stdout || (fd !== 1 && fd !== 2)) return writeSync(fd, data, ...rest);
+  (fd === 1 ? session.stdout : session.stderr).write(typeof data === 'string' ? data : Buffer.from(data));
+  return typeof data === 'string' ? Buffer.byteLength(data) : data.byteLength;
+};
+const isatty = tty.isatty;
+tty.isatty = fd => (current() !== undefined && (fd === 0 || fd === 1 || fd === 2)) || isatty(fd);
+syncBuiltinESMExports();
+installSessionShims(current);
+// graceful-fs (which Pi loads) swaps in a process.cwd that caches its first answer for good, the host's
+// own directory here; keep the per-session one in place.
+const sessionCwd = process.cwd;
+Object.defineProperty(process, 'cwd', { configurable: true, get: () => sessionCwd, set() {} });
+
+// Process listeners. Only the host is ever signalled, and it quits sessions through Pi the way
+// worker-host does, so a session's signal listeners are kept but never attached: Pi's SIGTERM handler
+// would otherwise exit, and SIGTSTP/SIGINT listeners would change what the signal does to the host.
+// Crash listeners hear only their own session's errors. The rest run in the session's store. All of
+// them leave with the session, so they cannot pile up (pi-tui adds an 'exit' listener per start).
+process.setMaxListeners(0);
+const removeListener = process.removeListener;
+for (const name of ['on', 'addListener', 'prependListener', 'once', 'prependOnceListener']) {
+  const add = process[name];
+  process[name] = function (event, listener) {
+    const session = current();
+    if (!session?.listeners || this !== process) return add.call(this, event, listener);
+    if (typeof event === 'string' && event.startsWith('SIG')) return this;
+    const crash = event === 'uncaughtException' || event === 'unhandledRejection';
+    const wrapper = function (...args) {
+      if (crash && (current() !== session || args[0] instanceof SessionExit)) return;
+      try {
+        return als.run(session, () => listener.apply(this, args));
+      } catch (error) {
+        if (!(error instanceof SessionExit)) throw error;
+      }
+    };
+    session.listeners.push([event, listener, wrapper]);
+    return add.call(this, event, wrapper);
+  };
+}
+process.removeListener = process.off = function (event, listener) {
+  if (this !== process) return removeListener.call(this, event, listener);
+  for (const session of [current(), ...sessions.values()]) {
+    const index = session?.listeners?.findIndex(([e, l]) => e === event && l === listener) ?? -1;
+    if (index === -1) continue;
+    const [[, , wrapper]] = session.listeners.splice(index, 1);
+    return removeListener.call(this, event, wrapper);
+  }
+  return removeListener.call(this, event, listener);
+};
+// Like an uncaught error in a worker, it reaches the session's terminal and ends that session only.
+// Pi's own handler (prepended, so it runs first) restores the terminal and exits the session itself.
+const crashed = error => {
+  if (error instanceof SessionExit) return;
+  const session = current();
+  // shortcut: an error with no session store (a callback whose async context was lost) is logged and
+  // the host keeps running; upgrade by attributing such resources if they ever show up.
+  if (!session?.listeners) return realStdio.stderr.get.call(process).write(`shared-host: ${error?.stack ?? error}\n`);
+  if (session.ended) return;
+  session.stderr.write(`${error?.stack ?? error}\n`);
+  finish(session, 1);
+};
+process.on('uncaughtException', crashed);
+process.on('unhandledRejection', crashed);
+
+// chalk settles its color level once, when it loads, from tty.isatty(1) and the environment. Load the
+// session program as if on a truecolor xterm, which is what Light clients are.
+// shortcut: one color level for every session; upgrade to per-attachment capabilities (M20) if clients differ.
+const loading = { env: { ...hostEnv, TERM: 'xterm-256color', COLORTERM: 'truecolor' } };
+const start = await als.run(loading, async () => (await import(entry)).default(als));
+// The rest of this module would carry on inside the loading store (the await resumes in it); the host is no session.
+als.enterWith(undefined);
+
+function spawnSession({ session: id, args = [], cwd, env = hostEnv, columns = 80, rows = 24, storage }) {
+  if (typeof id !== 'string' || !id || sessions.has(id)) throw new Error('session id missing or in use');
+  if (typeof cwd !== 'string') throw new Error('cwd is required');
+  env = { ...env };
+  // One lease per session, held by this (main) thread until the session ends.
+  const lease = storage ? acquireSlotLease(storage) : undefined;
+  if (lease) env.PI_CODING_AGENT_SESSION_DIR = lease.directory;
+  let resolveDone;
+  const state = {
+    id, cwd, env, args: [...args], lease, listeners: [], client: undefined, pending: [], pendingBytes: 0,
+    waiters: new Set(), relaunch: undefined, ended: false, done: new Promise(resolve => { resolveDone = resolve; }),
+    exit: code => {
+      finish(state, Number(code ?? 0) || 0);
+      throw new SessionExit();
+    },
+    report: (session, relaunchArgs) => {
+      state.relaunch = { session, args: relaunchArgs };
+      for (const socket of state.waiters) socket.write(`${JSON.stringify({ relaunch: state.relaunch })}\n`);
+    },
+  };
+  state.resolveDone = resolveDone;
+  sessions.set(id, state);
+  // Created inside the store, so the streams' and the session's own async resources inherit it.
+  als.run(state, () => {
+    Object.assign(state, terminal(state, columns, rows));
+    try {
+      state.handle = start(state);
+    } catch (error) {
+      if (error instanceof SessionExit) return;
+      state.stderr.write(`${error?.stack ?? error}\n`);
+      finish(state, 1);
+    }
+  });
+  return { ok: true, session: id, pid: process.pid };
+}
+
+// A PTY's worth of terminal: one output (stdout and stderr share it), keyboard input, a size.
+function terminal(state, columns, rows) {
+  const stdin = Object.assign(new Readable({ read() {} }), { isTTY: true, isRaw: false, fd: 0 });
+  stdin.setRawMode = mode => { stdin.isRaw = mode; return stdin; };
+  stdin.ref = stdin.unref = () => stdin;
+  const [stdout, stderr] = [1, 2].map(fd => {
+    const stream = new Writable({ write(chunk, _encoding, done) { output(state, chunk); done(); } });
+    Object.assign(stream, { isTTY: true, fd, columns, rows });
+    stream.getWindowSize = () => [stream.columns, stream.rows];
+    stream.getColorDepth = env => tty.WriteStream.prototype.getColorDepth.call(stream, env);
+    stream.hasColors = (count, env) => tty.WriteStream.prototype.hasColors.call(stream, count, env);
+    return stream;
+  });
+  return { stdin, stdout, stderr };
+}
+
+function output(state, data) {
+  if (state.ended) return;
+  if (state.client) return state.client.write(data);
+  const size = typeof data === 'string' ? Buffer.byteLength(data) : data.byteLength;
+  if (state.pendingBytes + size > DETACHED_OUTPUT_LIMIT) return;
+  state.pending.push(data);
+  state.pendingBytes += size;
+}
+
+function attach(state, socket) {
+  state.client?.end();
+  state.client = socket;
+  for (const data of state.pending) socket.write(data);
+  state.pending = [];
+  state.pendingBytes = 0;
+  // Keystrokes are delivered inside the session's store: pi-tui's input handlers run in the push.
+  socket.on('data', data => { if (!state.ended) als.run(state, () => state.stdin.push(data)); });
+  socket.on('close', () => { if (state.client === socket) state.client = undefined; });
+}
+
+async function forward(state, op) {
+  try {
+    return await als.run(state, () => state.handle.dispatch(op));
+  } catch (error) {
+    return { ok: false, renderer: 'exited', activity: 'idle', reason: error.message };
+  }
+}
+
+// The session's process.exit, or the host ending it. Its streams go quiet rather than ending, so late
+// writes from code still unwinding cannot raise stream errors.
+function finish(state, code) {
+  if (state.ended) return;
+  state.ended = true;
+  sessions.delete(state.id);
+  for (const [event, , wrapper] of state.listeners) removeListener.call(process, event, wrapper);
+  state.listeners = [];
+  state.stdin.push(null);
+  try { als.run(state, () => state.handle?.end?.()); } catch {}
+  void Promise.resolve().then(() => isolation?.closeSession(state.id)).catch(() => {});
+  state.lease?.db.close();
+  state.client?.end();
+  for (const socket of state.waiters) socket.end(`${JSON.stringify({ ok: true, exitCode: code })}\n`);
+  state.resolveDone(code);
+}
+
+// Without Pi's shutdown: stop its terminal and agent, then drop it.
+function kill(state) {
+  try { als.run(state, () => state.handle?.kill?.()); } catch {}
+  finish(state, 1);
+}
+
+async function handle(request, socket) {
+  if (request.op === 'spawn') return spawnSession(request);
+  if (request.op === 'list') return { ok: true, sessions: [...sessions.keys()].map(session => ({ session, pid: process.pid })) };
+  const state = sessions.get(request.session);
+  if (!state) return { ok: false, renderer: 'exited', activity: 'idle', reason: 'unknown session' };
+  switch (request.op) {
+    case 'attach':
+      socket.write(`${JSON.stringify({ ok: true })}\n`);
+      attach(state, socket);
+      return undefined;
+    case 'resize':
+      als.run(state, () => {
+        for (const stream of [state.stdout, state.stderr]) Object.assign(stream, { columns: request.columns, rows: request.rows });
+        state.stdout.emit('resize');
+      });
+      return { ok: true };
+    case 'wait':
+      if (state.relaunch) socket.write(`${JSON.stringify({ relaunch: state.relaunch })}\n`);
+      state.waiters.add(socket);
+      socket.on('close', () => state.waiters.delete(socket));
+      return undefined;
+    case 'kill':
+      kill(state);
+      return { ok: true };
+    default:
+      return forward(state, request.op);
+  }
+}
+
+if (!control) {
+  process.stderr.write('shared-host: LIGHT_HOST_CONTROL is required\n');
+  process.exit(2);
+}
+rmSync(control, { force: true });
+const server = createServer(socket => {
+  let buffer = Buffer.alloc(0);
+  socket.on('error', () => {});
+  const onData = async chunk => {
+    buffer = Buffer.concat([buffer, chunk]);
+    const end = buffer.indexOf(10);
+    if (end === -1) return;
+    socket.off('data', onData);
+    let reply;
+    try {
+      reply = await handle(JSON.parse(buffer.subarray(0, end).toString('utf8')), socket);
+    } catch (error) {
+      reply = { ok: false, reason: error.message };
+    }
+    if (reply === undefined) {
+      // attach: the connection is now the terminal; bytes after the request line are input. wait:
+      // the connection stays open for its reports.
+      const rest = buffer.subarray(end + 1);
+      if (rest.length) socket.emit('data', rest);
+      return;
+    }
+    socket.end(`${JSON.stringify(reply)}\n`);
+  };
+  socket.on('data', onData);
+});
+server.listen(control);
+let stopping = false;
+for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
+  // Signal callbacks run in whichever store first set up the signal's handle; the quit flow is the host's.
+  process.on(signal, () => als.exit(async () => {
+    if (stopping) return;
+    stopping = true;
+    server.close();
+    const states = [...sessions.values()];
+    for (const state of states) void forward(state, 'quit');
+    const deadline = new Promise(resolve => setTimeout(resolve, SHUTDOWN_TIMEOUT).unref());
+    await Promise.race([Promise.all(states.map(state => state.done)), deadline]);
+    for (const state of sessions.values()) kill(state);
+    process.exit(0);
+  }));
+}

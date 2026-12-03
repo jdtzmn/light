@@ -1,0 +1,90 @@
+// The program each shared-host session runs: stock Pi's CLI entry (setupCli, then main(argv)) from the
+// unbundled dist, which extension isolation hooks. Pi is loaded once; the module-level state a worker
+// would get per session is patched here to follow the calling session (see shared-host.mjs for stdio,
+// env and process). setup(als) runs once and returns start(state) for each session.
+import { fileURLToPath } from 'node:url';
+import { HostController } from './controller.mjs';
+import { relaunchArgs } from './relaunch.mjs';
+import { disableSuspend } from './session-shims.mjs';
+
+const dist = new URL('./', import.meta.resolve('@earendil-works/pi-coding-agent'));
+
+export default async function setup(als) {
+  // Pi finds its package directory (themes, docs, version) from the entrypoint, as `pi` would set it.
+  process.argv[1] = fileURLToPath(new URL('cli.js', dist));
+  const { setupCli } = await import(new URL('cli/setup.js', dist));
+  const { main } = await import(new URL('main.js', dist));
+  const { InteractiveMode, SessionManager, parseArgs } = await import(new URL('index.js', dist));
+  const { onThemeChange } = await import(new URL('modes/interactive/theme/theme.js', dist));
+  const live = new Set();
+
+  disableSuspend(InteractiveMode);
+  const init = InteractiveMode.prototype.init;
+  InteractiveMode.prototype.init = async function (...args) {
+    const state = als.getStore();
+    state?.controller.attach(this);
+    await init.apply(this, args);
+    state?.controller.ready(this);
+    // Pi keeps one theme-change callback, which every init points at its own view. The theme itself is
+    // process-wide, so a change redraws every live session instead.
+    // shortcut: /theme in one session restyles all of them (M20); upgrade with per-session themes.
+    onThemeChange(() => {
+      for (const session of live) {
+        const mode = session.controller.mode;
+        if (session.controller.renderer !== 'awake') continue;
+        als.run(session, () => { mode.ui.invalidate(); mode.updateEditorBorderColor(); mode.ui.requestRender(); });
+      }
+    });
+  };
+
+  // The host keeps how to resume each session if the whole process dies: the session file can change
+  // (/new, /resume, /fork rebind) and so can the model and thinking level the relaunch must keep.
+  const reportRelaunch = () => {
+    const state = als.getStore();
+    const mode = state?.controller?.mode;
+    const file = mode?.sessionManager.getSessionFile();
+    if (!file) return;
+    const { model, thinkingLevel } = mode.session;
+    state.report(file, relaunchArgs(parseArgs, state.args, file, model, thinkingLevel));
+  };
+  const rebind = InteractiveMode.prototype.rebindCurrentSession;
+  InteractiveMode.prototype.rebindCurrentSession = async function (...args) {
+    const result = await rebind.apply(this, args);
+    reportRelaunch();
+    return result;
+  };
+  for (const name of ['appendModelChange', 'appendThinkingLevelChange']) {
+    const append = SessionManager.prototype[name];
+    // The session sets the new value around the append; report once that call has finished.
+    SessionManager.prototype[name] = function (...args) { setImmediate(reportRelaunch); return append.apply(this, args); };
+  }
+
+  return state => {
+    state.controller = new HostController();
+    live.add(state);
+    setupCli();
+    // main() returns only for one-shot modes (print, --help); interactive sessions leave via process.exit.
+    main([...state.args]).then(() => process.exit(), error => {
+      if (error?.name === 'SessionExit') return;
+      process.stderr.write(`${error?.stack ?? error}\n`);
+      process.exit(1);
+    }).catch(() => {});
+    return {
+      dispatch: op => state.controller.dispatch(op),
+      // Forced end: stop the terminal and the agent without Pi's shutdown (no session_shutdown).
+      kill() {
+        const mode = state.controller.mode;
+        mode?.unregisterSignalHandlers?.();
+        mode?.ui.stop();
+        mode?.session?.abort?.();
+      },
+      // Pi's runtime host holds callbacks into the ended view; drop them so it can be collected.
+      end() {
+        live.delete(state);
+        const host = state.controller.mode?.runtimeHost;
+        host?.setRebindSession(undefined);
+        host?.setBeforeSessionInvalidate(undefined);
+      },
+    };
+  };
+}
