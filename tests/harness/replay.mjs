@@ -27,30 +27,65 @@ async function run(name, target, seed, profile, stock) {
     assert.equal(process.versions.node, pins.node, 'use the pinned Node binary');
     const adapter = await createAdapter(target, sandbox, diagnostics, cleanup);
     const actual = await scenarios[name](sandbox, adapter);
-    if (stock) assert.deepEqual(actual, stock, 'final screen cells / normalized JSONL differ from uninterrupted stock Pi');
+    if (stock)
+      assert.deepEqual(actual, stock, 'final screen cells / normalized JSONL differ from uninterrupted stock Pi');
     return actual;
   } catch (error) {
     failure = error;
     const directory = join(harness, 'artifacts');
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     const artifact = join(mkdtempSync(join(directory, `${name}-${target}-`)), 'failure.json');
-    const command = [process.execPath, join(harness, 'replay.mjs'), name, stock ? 'both' : target, seed, profile].map(quote).join(' ');
+    const command = [process.execPath, join(harness, 'replay.mjs'), name, stock ? 'both' : target, seed, profile]
+      .map(quote)
+      .join(' ');
     const terminals = diagnostics.terminals.map(({ label, tty }) => ({ label, ...tty.trace() }));
-    const slots = diagnostics.slots.map(({ label, slot }) => ({ label, historyPath: slot.historyPath, events: slot.events() }));
-    writeFileSync(artifact, JSON.stringify({ name, target, seed, profile, geometry, pins, command,
-      error: error.stack, expected: error.expected, actual: error.actual, terminals, slots,
-      commands: diagnostics.commands.slice(-40), broker: diagnostics.broker?.() }, null, 2), { mode: 0o600 });
+    const slots = diagnostics.slots.map(({ label, slot }) => ({
+      label,
+      historyPath: slot.historyPath,
+      events: slot.events(),
+    }));
+    writeFileSync(
+      artifact,
+      JSON.stringify(
+        {
+          name,
+          target,
+          seed,
+          profile,
+          geometry,
+          pins,
+          command,
+          error: error.stack,
+          expected: error.expected,
+          actual: error.actual,
+          terminals,
+          slots,
+          commands: diagnostics.commands.slice(-40),
+          broker: diagnostics.broker?.(),
+        },
+        null,
+        2,
+      ),
+      { mode: 0o600 },
+    );
     error.message += `\nReplay: ${command}\nSynthetic artifact: ${artifact}`;
     throw error;
   } finally {
     const errors = [];
     for (const dispose of cleanup.reverse()) {
-      try { await dispose(); } catch (error) { errors.push(error); }
+      try {
+        await dispose();
+      } catch (error) {
+        errors.push(error);
+      }
     }
     if (errors.length) {
       const error = new AggregateError(errors, 'harness cleanup failed');
-      if (failure) console.error(error);
-      else throw error;
+      if (!failure) {
+        // biome-ignore lint/correctness/noUnsafeFinally: throws only when the body succeeded, so no failure is masked
+        throw error;
+      }
+      console.error(error);
     }
   }
 }

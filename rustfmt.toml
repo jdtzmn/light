@@ -1,0 +1,2 @@
+# The code is written to ~120 columns; this keeps the reformat small.
+max_width = 120

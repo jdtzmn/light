@@ -21,7 +21,8 @@ import * as vmLoader from './vm-loader.mjs';
 // extension's own directory) are behind these flags in Node 24; without them loads would fail midway.
 export const REQUIRED_NODE_FLAGS = ['--experimental-vm-modules', '--experimental-import-meta-resolve'];
 function checkNodeFlags() {
-  const parentHonoured = import.meta.resolve('./x.mjs', 'file:///light-flag-probe/') === 'file:///light-flag-probe/x.mjs';
+  const parentHonoured =
+    import.meta.resolve('./x.mjs', 'file:///light-flag-probe/') === 'file:///light-flag-probe/x.mjs';
   if (typeof vm.SyntheticModule !== 'function' || !parentHonoured) {
     throw new Error(`extension isolation needs node ${REQUIRED_NODE_FLAGS.join(' ')} (execArgv or NODE_OPTIONS)`);
   }
@@ -62,13 +63,19 @@ export async function installExtensionIsolation({ sessionOf, shared = [] } = {})
   const piPackages = fileURLToPath(new URL('../../../../', loaderUrl)); // .../@earendil-works/
   vmLoader.configure({ aliasTable, shared: [piPackages, ...shared], info });
 
-  installExtensionImporter((resolvedPath, cacheToken) => {
-    const sid = sessionOf();
-    return sid ? vmLoader.loadFactory(sid, resolvedPath, cacheToken) : undefined;
-  }, {
-    // A session's /reload clears Pi's extension cache: only that session's cached factories go.
-    cleared: () => { const sid = sessionOf(); if (sid) vmLoader.clearFactories(sid); },
-  });
+  installExtensionImporter(
+    (resolvedPath, cacheToken) => {
+      const sid = sessionOf();
+      return sid ? vmLoader.loadFactory(sid, resolvedPath, cacheToken) : undefined;
+    },
+    {
+      // A session's /reload clears Pi's extension cache: only that session's cached factories go.
+      cleared: () => {
+        const sid = sessionOf();
+        if (sid) vmLoader.clearFactories(sid);
+      },
+    },
+  );
 
   return {
     // Ends what the session's extensions left running, then forgets their modules.
@@ -76,7 +83,12 @@ export async function installExtensionIsolation({ sessionOf, shared = [] } = {})
       const resources = ledger.drain(sid);
       const globals = sessionGlobals.closeSession(sid);
       const registry = vmLoader.close(sid);
-      return { resources, exitListeners: globals.exitListeners, errors: [...resources.errors, ...globals.errors], modules: registry?.modules ?? 0 };
+      return {
+        resources,
+        exitListeners: globals.exitListeners,
+        errors: [...resources.errors, ...globals.errors],
+        modules: registry?.modules ?? 0,
+      };
     },
   };
 }

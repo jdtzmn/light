@@ -11,7 +11,8 @@ use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
-const RESET: &[u8] = b"\x1b[<16u\x1b[=0;1u\x1b[>4;0m\x1b[?2004;1000;1002;1003;1004;1006l\x1b[?1049l\x1b[?2031l\x1b[?7;25h";
+const RESET: &[u8] =
+    b"\x1b[<16u\x1b[=0;1u\x1b[>4;0m\x1b[?2004;1000;1002;1003;1004;1006l\x1b[?1049l\x1b[?2031l\x1b[?7;25h";
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 static STOP: AtomicI32 = AtomicI32::new(0);
 static RESIZE: AtomicBool = AtomicBool::new(true);
@@ -29,8 +30,16 @@ fn install_signals() -> io::Result<()> {
     let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
     action.sa_sigaction = signal as *const () as usize;
     unsafe { libc::sigemptyset(&mut action.sa_mask) };
-    for signum in [libc::SIGWINCH, libc::SIGINT, libc::SIGHUP, libc::SIGTERM, libc::SIGQUIT,
-        libc::SIGTSTP, libc::SIGTTIN, libc::SIGTTOU] {
+    for signum in [
+        libc::SIGWINCH,
+        libc::SIGINT,
+        libc::SIGHUP,
+        libc::SIGTERM,
+        libc::SIGQUIT,
+        libc::SIGTSTP,
+        libc::SIGTTIN,
+        libc::SIGTTOU,
+    ] {
         checked(unsafe { libc::sigaction(signum, &action, std::ptr::null_mut()) })?;
     }
     Ok(())
@@ -45,18 +54,27 @@ impl Terminal {
         fn name(fd: RawFd) -> io::Result<Vec<u8>> {
             let mut bytes = [0; libc::PATH_MAX as usize];
             if unsafe { libc::ttyname_r(fd, bytes.as_mut_ptr(), bytes.len()) } != 0 {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, "new and attach require a terminal on stdin and stdout"));
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "new and attach require a terminal on stdin and stdout",
+                ));
             }
             Ok(unsafe { CStr::from_ptr(bytes.as_ptr()) }.to_bytes().to_vec())
         }
 
         let path = name(libc::STDIN_FILENO)?;
         if path != name(libc::STDOUT_FILENO)? {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "stdin and stdout must refer to the same terminal"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "stdin and stdout must refer to the same terminal",
+            ));
         }
         // Don't set O_NONBLOCK on inherited descriptors shared with the shell.
-        let file = OpenOptions::new().read(true).write(true)
-            .custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK).open(OsStr::from_bytes(&path))?;
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK)
+            .open(OsStr::from_bytes(&path))?;
         let tty = Self(file);
         tty.require_foreground()?;
         Ok(tty)
@@ -68,7 +86,10 @@ impl Terminal {
             return Err(io::Error::last_os_error());
         }
         if group >= 0 && group != unsafe { libc::getpgrp() } {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "light must run in the terminal foreground"));
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "light must run in the terminal foreground",
+            ));
         }
         Ok(())
     }
@@ -81,7 +102,10 @@ impl Terminal {
 
     pub(super) fn size(&self) -> io::Result<Size> {
         match self.window()? {
-            (0, _) | (_, 0) => Err(io::Error::new(io::ErrorKind::InvalidInput, "terminal size is unavailable")),
+            (0, _) | (_, 0) => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "terminal size is unavailable",
+            )),
             size => Ok(size),
         }
     }
@@ -94,7 +118,10 @@ impl Terminal {
         let mut raw = saved;
         unsafe { libc::cfmakeraw(&mut raw) };
         set_termios(fd, &raw)?;
-        Ok(Raw { tty: &mut self.0, saved })
+        Ok(Raw {
+            tty: &mut self.0,
+            saved,
+        })
     }
 }
 
@@ -140,7 +167,16 @@ pub(super) fn run(mut tty: Terminal, size: Size, socket: UnixStream, epoch: u64)
     socket.set_nonblocking(true)?;
     let result = {
         let raw = tty.raw()?;
-        Relay { socket, tty: raw.tty, size, epoch, frame_started: None, keys: DetachKey::default(), detaching: false }.run()
+        Relay {
+            socket,
+            tty: raw.tty,
+            size,
+            epoch,
+            frame_started: None,
+            keys: DetachKey::default(),
+            detaching: false,
+        }
+        .run()
     };
     match STOP.load(Relaxed) {
         0 => result,
@@ -165,7 +201,9 @@ struct Relay<'a> {
 
 /// Ctrl-\ then d detaches; Ctrl-\ twice sends one Ctrl-\; Ctrl-\ then anything else sends both.
 #[derive(Default)]
-struct DetachKey { prefix: bool }
+struct DetachKey {
+    prefix: bool,
+}
 
 impl DetachKey {
     const PREFIX: u8 = 0x1c;
@@ -176,14 +214,20 @@ impl DetachKey {
     fn feed(&mut self, mut bytes: &[u8]) -> (Vec<u8>, bool) {
         let mut forward = Vec::with_capacity(bytes.len());
         while let Some(&byte) = bytes.first() {
-            if !self.prefix && let Some(rest) = bytes.strip_prefix(Self::KITTY_PREFIX) {
+            if !self.prefix
+                && let Some(rest) = bytes.strip_prefix(Self::KITTY_PREFIX)
+            {
                 self.prefix = true;
                 bytes = rest;
                 continue;
             }
             bytes = &bytes[1..];
             if !self.prefix {
-                if byte == Self::PREFIX { self.prefix = true } else { forward.push(byte) }
+                if byte == Self::PREFIX {
+                    self.prefix = true
+                } else {
+                    forward.push(byte)
+                }
                 continue;
             }
             self.prefix = false;
@@ -203,7 +247,11 @@ impl Relay<'_> {
             self.frame_started = None;
             let frame = match wire::read_frame(&mut self) {
                 Ok(Some(frame)) => frame,
-                Ok(None) => return Err(super::protocol("broker disconnected before announcing exit or revocation")),
+                Ok(None) => {
+                    return Err(super::protocol(
+                        "broker disconnected before announcing exit or revocation",
+                    ));
+                }
                 Err(e) if e.kind() == io::ErrorKind::NotConnected => return Ok(0),
                 Err(e) => return Err(e),
             };
@@ -218,16 +266,28 @@ impl Relay<'_> {
                         }
                         return Ok(0);
                     }
-                    let data = frame["data"].as_str().ok_or_else(|| super::protocol("invalid output data"))?;
-                    let bytes = STANDARD.decode(data).map_err(|_| super::protocol("invalid base64 output"))?;
+                    let data = frame["data"]
+                        .as_str()
+                        .ok_or_else(|| super::protocol("invalid output data"))?;
+                    let bytes = STANDARD
+                        .decode(data)
+                        .map_err(|_| super::protocol("invalid base64 output"))?;
                     write_until(self.tty, &bytes, IO_TIMEOUT, true)?;
                 }
                 Some("ok") if self.detaching => return Ok(0),
                 // The session's host crashed and was relaunched: later frames carry the new epoch.
-                Some("grant") => self.epoch = frame["epoch"].as_u64().filter(|&epoch| epoch > self.epoch)
-                    .ok_or_else(|| super::protocol("invalid attachment grant"))?,
-                Some("exit") => return frame["code"].as_u64().and_then(|code| u8::try_from(code).ok())
-                    .ok_or_else(|| super::protocol("invalid exit code")),
+                Some("grant") => {
+                    self.epoch = frame["epoch"]
+                        .as_u64()
+                        .filter(|&epoch| epoch > self.epoch)
+                        .ok_or_else(|| super::protocol("invalid attachment grant"))?
+                }
+                Some("exit") => {
+                    return frame["code"]
+                        .as_u64()
+                        .and_then(|code| u8::try_from(code).ok())
+                        .ok_or_else(|| super::protocol("invalid exit code"));
+                }
                 Some("error") => return Err(super::broker_error(&frame)),
                 _ => return Err(super::protocol("unexpected attachment frame")),
             }
@@ -243,7 +303,10 @@ impl Read for Relay<'_> {
     fn read(&mut self, target: &mut [u8]) -> io::Result<usize> {
         loop {
             check_stop()?;
-            if self.frame_started.is_some_and(|started| started.elapsed() >= IO_TIMEOUT) {
+            if self
+                .frame_started
+                .is_some_and(|started| started.elapsed() >= IO_TIMEOUT)
+            {
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "incomplete broker frame"));
             }
             if RESIZE.swap(false, Relaxed) {
@@ -273,7 +336,7 @@ impl Read for Relay<'_> {
                             self.detaching = true;
                         }
                     }
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {},
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
                     Err(e) if e.raw_os_error() == Some(libc::EIO) && fds[1].revents & libc::POLLHUP != 0 => {
                         return Err(io::Error::new(io::ErrorKind::NotConnected, "terminal hung up"));
                     }
@@ -282,7 +345,7 @@ impl Read for Relay<'_> {
             }
             if fds[0].revents != 0 {
                 match self.socket.read(target) {
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {},
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
                     Ok(count) => {
                         if count != 0 {
                             self.frame_started.get_or_insert_with(Instant::now);
@@ -308,7 +371,7 @@ fn write_until(fd: &mut (impl Write + AsRawFd), mut bytes: &[u8], timeout: Durat
         match fd.write(bytes) {
             Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
             Ok(count) => bytes = &bytes[count..],
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {},
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => poll(&mut [poll_fd(fd, libc::POLLOUT)])?,
             Err(e) => return Err(e),
         }
@@ -320,12 +383,19 @@ fn check_stop() -> io::Result<()> {
     if STOP.load(Relaxed) == 0 {
         Ok(())
     } else {
-        Err(io::Error::new(io::ErrorKind::ConnectionAborted, "attachment interrupted"))
+        Err(io::Error::new(
+            io::ErrorKind::ConnectionAborted,
+            "attachment interrupted",
+        ))
     }
 }
 
 fn poll_fd(fd: &impl AsRawFd, events: libc::c_short) -> libc::pollfd {
-    libc::pollfd { fd: fd.as_raw_fd(), events, revents: 0 }
+    libc::pollfd {
+        fd: fd.as_raw_fd(),
+        events,
+        revents: 0,
+    }
 }
 
 fn poll(fds: &mut [libc::pollfd]) -> io::Result<()> {
@@ -336,7 +406,11 @@ fn poll(fds: &mut [libc::pollfd]) -> io::Result<()> {
 }
 
 fn checked(result: libc::c_int) -> io::Result<()> {
-    if result < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+    if result < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
 }
 
 #[cfg(test)]

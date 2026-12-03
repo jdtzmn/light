@@ -27,8 +27,16 @@ function launch(t, root, hold = false) {
   });
   const done = once(proc, 'exit');
   const lines = createInterface({ input: proc.stdout });
-  const ready = Promise.race([once(lines, 'line').then(([line]) => line), done.then(() => { throw new Error('lease child exited without reporting'); })]);
-  t.after(async () => { proc.kill('SIGKILL'); await done; });
+  const ready = Promise.race([
+    once(lines, 'line').then(([line]) => line),
+    done.then(() => {
+      throw new Error('lease child exited without reporting');
+    }),
+  ]);
+  t.after(async () => {
+    proc.kill('SIGKILL');
+    await done;
+  });
   return { proc, done, ready };
 }
 
@@ -38,7 +46,9 @@ function temp(t) {
   return dir;
 }
 
-test('second writer loses under direct and ancestor-alias paths; SIGKILL releases the lease', { timeout: 8000 }, async t => {
+test('second writer loses under direct and ancestor-alias paths; SIGKILL releases the lease', {
+  timeout: 8000,
+}, async t => {
   const dir = temp(t);
   const realParent = join(dir, 'real');
   const root = join(realParent, 'slot');

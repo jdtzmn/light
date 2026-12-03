@@ -1,15 +1,24 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { answerScreen, cellLine, typeAndSubmit } from '../harness/terminal.mjs';
+import { answerScreen, typeAndSubmit } from '../harness/terminal.mjs';
 
-export const event = (slot, type, marker) => slot.waitForProviderEvent(
-  entry => entry.type === type && (marker === undefined || entry.marker === marker), `${type}${marker ? ` ${marker}` : ''}`,
-);
-const records = (slot, type, marker) => slot.events().filter(entry => entry.type === type && (marker === undefined || entry.marker === marker));
-const text = message => typeof message.content === 'string' ? message.content : message.content
-  .filter(block => block.type === 'text').map(block => block.text).join('');
+export const event = (slot, type, marker) =>
+  slot.waitForProviderEvent(
+    entry => entry.type === type && (marker === undefined || entry.marker === marker),
+    `${type}${marker ? ` ${marker}` : ''}`,
+  );
+const records = (slot, type, marker) =>
+  slot.events().filter(entry => entry.type === type && (marker === undefined || entry.marker === marker));
+const text = message =>
+  typeof message.content === 'string'
+    ? message.content
+    : message.content
+        .filter(block => block.type === 'text')
+        .map(block => block.text)
+        .join('');
 const question = screen => screen.rows.some(row => /FIXTURE-QUESTION/.test(row));
-export const markerFor = (seed, name) => `S${createHash('sha256').update(`${seed}:${name}`).digest('hex').slice(0, 10)}`;
+export const markerFor = (seed, name) =>
+  `S${createHash('sha256').update(`${seed}:${name}`).digest('hex').slice(0, 10)}`;
 
 export function assertIndependentScreen(screen, forbidden) {
   assert.ok(!screen.rows.some(row => row.includes(forbidden)), `misrouted ${forbidden} in terminal cells`);
@@ -23,8 +32,15 @@ export function assertTurn(history, events, kind, marker) {
     ['assistant', expectedAnswer, 'stop'],
   ];
   const requests = events.filter(entry => entry.type === 'request' && entry.marker === marker);
-  assert.deepEqual(requests.map(entry => entry.afterTool), kind === 'dialog' ? [false, true] : [false], `duplicate or missing provider submit for ${marker}`);
-  assert.deepEqual(matches.map(({ message }) => [message.role, text(message), message.stopReason ?? null]), expectedMessages);
+  assert.deepEqual(
+    requests.map(entry => entry.afterTool),
+    kind === 'dialog' ? [false, true] : [false],
+    `duplicate or missing provider submit for ${marker}`,
+  );
+  assert.deepEqual(
+    matches.map(({ message }) => [message.role, text(message), message.stopReason ?? null]),
+    expectedMessages,
+  );
   if (kind !== 'dialog') assert.equal(matches[1].parentId, matches[0].id, 'answer follows its unique submit');
   return expectedMessages;
 }
@@ -40,8 +56,10 @@ export async function open(adapter, slot, label) {
 
 async function completed(slot, tty, kind, marker, profile) {
   await event(slot, 'completed', marker);
-  await slot.waitForProviderEvent(entry => entry.type === 'settled' && records(slot, 'settled').length >= records(slot, 'completed').length,
-    `settled after ${marker}`);
+  await slot.waitForProviderEvent(
+    entry => entry.type === 'settled' && records(slot, 'settled').length >= records(slot, 'completed').length,
+    `settled after ${marker}`,
+  );
   const answer = `${kind === 'park' ? `${marker}-chunk1 ` : ''}${marker}-complete`;
   const frame = await answerScreen(tty, answer, profile);
   return { frame, turn: assertTurn(slot.history(), slot.events(), kind, marker) };
@@ -65,7 +83,11 @@ export const scenarios = {
     const bLive = await open(adapter, b, 'B');
     let misroute;
     bLive.tty.observe(screen => {
-      try { assertIndependentScreen(screen, aMarker); } catch (error) { misroute ??= error; }
+      try {
+        assertIndependentScreen(screen, aMarker);
+      } catch (error) {
+        misroute ??= error;
+      }
     });
 
     await typeAndSubmit(aLive.tty, `fixture park ${aMarker}`);
@@ -115,52 +137,63 @@ export const scenarios = {
   },
 
   // M15, M18: a napped dialog blocks, then either presents on wake or cancels exactly once.
-  ...Object.fromEntries(['answer', 'abort', 'timeout'].map(mode => [`plugin-dialog-${mode}`, async (sandbox, adapter) => {
-    const slot = sandbox.session('A', { dialog: mode, dialogMs: 1250 });
-    const marker = markerFor(sandbox.seed, `dialog-${mode}`);
-    const live = await open(adapter, slot, 'A');
-    await event(slot, 'view-create');
-    await typeAndSubmit(live.tty, `fixture dialog ${marker}`);
-    await event(slot, 'request', marker);
-    if (adapter.nap) {
-      await adapter.nap(live);
-      await event(slot, 'view-dispose');
-    }
-    const viewsBefore = records(slot, 'view-create').length;
-    slot.release(marker);
-    const opened = await event(slot, 'dialog-open');
-    assert.equal(opened.hasUI, true, 'napped plugin still has a UI');
-    await adapter.assertBlocked?.(live);
-    if (adapter.nap) {
-      assert.equal(records(slot, 'view-create').length, viewsBefore, 'dialog must not construct a view');
-      assert.ok(!question(live.tty.screen()), 'dialog must not render while napped');
-    }
-    if (mode === 'answer') {
-      await adapter.wake?.(live);
-      await live.tty.waitForScreen('plugin question is visible', question);
-      await typeAndSubmit(live.tty, 'synthetic-answer', '> synthetic-answer');
-    } else if (mode === 'abort') {
-      slot.abortDialog();
-    } else {
-      await adapter.expireDialog?.(live, slot);
-    }
-    const result = await event(slot, 'dialog-result');
-    const value = mode === 'answer' ? 'synthetic-answer' : null;
-    assert.equal(result.value, value);
-    if (mode !== 'answer') {
-      await event(slot, 'settled');
-      await adapter.assertNapped?.(live);
-      await adapter.assertNotBlocked?.(live);
-      if (adapter.nap) assert.equal(records(slot, 'view-create').length, viewsBefore, 'cancel must not construct a view');
-      await adapter.wake?.(live);
-    }
-    const outcome = await completed(slot, live.tty, 'dialog', marker, sandbox.profile);
-    assert.ok(!question(live.tty.screen()), 'no stale question after settlement');
-    assert.equal(records(slot, 'session-start').length, 1);
-    await quit(adapter, live, slot);
-    assert.equal(records(slot, 'dialog-result').length, 1);
-    const tools = slot.history().filter(entry => entry.type === 'message' && entry.message.toolCallId === `fixture-${marker}`);
-    assert.deepEqual(tools.map(entry => text(entry.message)), [value ?? 'cancelled']);
-    return { ...outcome, value };
-  }])),
+  ...Object.fromEntries(
+    ['answer', 'abort', 'timeout'].map(mode => [
+      `plugin-dialog-${mode}`,
+      async (sandbox, adapter) => {
+        const slot = sandbox.session('A', { dialog: mode, dialogMs: 1250 });
+        const marker = markerFor(sandbox.seed, `dialog-${mode}`);
+        const live = await open(adapter, slot, 'A');
+        await event(slot, 'view-create');
+        await typeAndSubmit(live.tty, `fixture dialog ${marker}`);
+        await event(slot, 'request', marker);
+        if (adapter.nap) {
+          await adapter.nap(live);
+          await event(slot, 'view-dispose');
+        }
+        const viewsBefore = records(slot, 'view-create').length;
+        slot.release(marker);
+        const opened = await event(slot, 'dialog-open');
+        assert.equal(opened.hasUI, true, 'napped plugin still has a UI');
+        await adapter.assertBlocked?.(live);
+        if (adapter.nap) {
+          assert.equal(records(slot, 'view-create').length, viewsBefore, 'dialog must not construct a view');
+          assert.ok(!question(live.tty.screen()), 'dialog must not render while napped');
+        }
+        if (mode === 'answer') {
+          await adapter.wake?.(live);
+          await live.tty.waitForScreen('plugin question is visible', question);
+          await typeAndSubmit(live.tty, 'synthetic-answer', '> synthetic-answer');
+        } else if (mode === 'abort') {
+          slot.abortDialog();
+        } else {
+          await adapter.expireDialog?.(live, slot);
+        }
+        const result = await event(slot, 'dialog-result');
+        const value = mode === 'answer' ? 'synthetic-answer' : null;
+        assert.equal(result.value, value);
+        if (mode !== 'answer') {
+          await event(slot, 'settled');
+          await adapter.assertNapped?.(live);
+          await adapter.assertNotBlocked?.(live);
+          if (adapter.nap)
+            assert.equal(records(slot, 'view-create').length, viewsBefore, 'cancel must not construct a view');
+          await adapter.wake?.(live);
+        }
+        const outcome = await completed(slot, live.tty, 'dialog', marker, sandbox.profile);
+        assert.ok(!question(live.tty.screen()), 'no stale question after settlement');
+        assert.equal(records(slot, 'session-start').length, 1);
+        await quit(adapter, live, slot);
+        assert.equal(records(slot, 'dialog-result').length, 1);
+        const tools = slot
+          .history()
+          .filter(entry => entry.type === 'message' && entry.message.toolCallId === `fixture-${marker}`);
+        assert.deepEqual(
+          tools.map(entry => text(entry.message)),
+          [value ?? 'cancelled'],
+        );
+        return { ...outcome, value };
+      },
+    ]),
+  ),
 };

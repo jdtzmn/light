@@ -10,7 +10,13 @@ import { PREIMAGE, loaderFileUrl } from '../isolate/extension-importer.mjs';
 import { REQUIRED_NODE_FLAGS } from '../isolate/index.mjs';
 
 const child = fileURLToPath(new URL('./fixtures/isolate/differential-child.mjs', import.meta.url));
-const runChild = (flags, ...args) => JSON.parse(execFileSync(process.execPath, [...flags, '--no-warnings', child, ...args], { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' } }));
+const runChild = (flags, ...args) =>
+  JSON.parse(
+    execFileSync(process.execPath, [...flags, '--no-warnings', child, ...args], {
+      encoding: 'utf8',
+      env: { ...process.env, NODE_OPTIONS: '' },
+    }),
+  );
 const out = runChild(REQUIRED_NODE_FLAGS);
 const FIXTURES = ['counter.mjs', 'typed.ts', 'common.cjs', 'full.mjs'];
 
@@ -38,7 +44,8 @@ test('isolated registrations match Pi’s own load', () => {
 
 test('session loads go through the per-session registry', () => {
   for (const sid of ['A', 'B']) {
-    for (const file of [...FIXTURES, 'lib/describe.cjs', 'lib/word.mjs']) assert.ok(out.registryFiles[sid].includes(file), `${sid} ${file}`);
+    for (const file of [...FIXTURES, 'lib/describe.cjs', 'lib/word.mjs'])
+      assert.ok(out.registryFiles[sid].includes(file), `${sid} ${file}`);
   }
 });
 
@@ -54,7 +61,7 @@ test('sessions do not share module state or process.env', () => {
   assert.equal(out.counter.b1.env, '2');
 });
 
-test('Pi\'s factory cache is kept per session: cached loads reuse the module until that session clears it', () => {
+test("Pi's factory cache is kept per session: cached loads reuse the module until that session clears it", () => {
   assert.deepEqual(out.cache, { pi: [1, 2, 1], A: [1, 2, 3, 1] });
 });
 
@@ -64,7 +71,13 @@ test('closing a session drains its resources and drops its registry', () => {
   assert.ok(out.closeA.modules >= 6);
   assert.equal(out.closeA.exitListeners, 1);
   // Only A's 'exit' listener ran, with A's env; Pi's own (real) listener waits for the real exit.
-  assert.deepEqual(out.afterCloseA, { liveSessions: ['B'], tickerA: true, tickerB: false, tickerPi: false, exitLog: 'exit 0 env=2\n' });
+  assert.deepEqual(out.afterCloseA, {
+    liveSessions: ['B'],
+    tickerA: true,
+    tickerB: false,
+    tickerPi: false,
+    exitLog: 'exit 0 env=2\n',
+  });
   assert.deepEqual(out.afterCloseB, { liveSessions: [], tickerB: true, exitLog: 'exit 0 env=2\nexit 0 env=2\n' });
 });
 

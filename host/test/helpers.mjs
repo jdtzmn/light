@@ -9,7 +9,10 @@ import { spawn } from 'node-pty';
 import { eventually } from '../../tests/harness/sandbox.mjs';
 
 // node-pty 1.1.0 publishes its macOS spawn-helper without the executable bit.
-const helper = join(dirname(createRequire(import.meta.url).resolve('node-pty/package.json')), `prebuilds/darwin-${process.arch}/spawn-helper`);
+const helper = join(
+  dirname(createRequire(import.meta.url).resolve('node-pty/package.json')),
+  `prebuilds/darwin-${process.arch}/spawn-helper`,
+);
 if (process.platform === 'darwin' && !(statSync(helper).mode & 0o100)) chmodSync(helper, 0o755);
 
 export const host = fileURLToPath(new URL('../light-host.mjs', import.meta.url));
@@ -27,21 +30,33 @@ export function request(path, op) {
     let reply = '';
     socket.setEncoding('utf8');
     socket.on('connect', () => socket.write(`${JSON.stringify({ op })}\n`));
-    socket.on('data', chunk => { reply += chunk; });
+    socket.on('data', chunk => {
+      reply += chunk;
+    });
     socket.on('end', () => {
-      try { resolve(JSON.parse(reply)); } catch (error) { reject(error); }
+      try {
+        resolve(JSON.parse(reply));
+      } catch (error) {
+        reject(error);
+      }
     });
     socket.on('error', reject);
   });
 }
 
 export async function connected(live) {
-  return eventually('control socket', async () => {
-    try {
-      const status = await live.request('status');
-      return status.renderer === 'awake' && status;
-    } catch { return undefined; }
-  }, { ms: 10000 });
+  return eventually(
+    'control socket',
+    async () => {
+      try {
+        const status = await live.request('status');
+        return status.renderer === 'awake' && status;
+      } catch {
+        return undefined;
+      }
+    },
+    { ms: 10000 },
+  );
 }
 
 export function memory(pid) {
@@ -56,20 +71,31 @@ export function memory(pid) {
 export function terminal(command, args, { cwd, env }) {
   const pty = spawn(command, args, { cwd, env, name: env.TERM, cols: 100, rows: 28 });
   const term = new xterm.Terminal({ cols: 100, rows: 28, allowProposedApi: true, scrollback: 100 });
-  let exit, pending = 0, bytes = 0;
-  pty.onExit(value => { exit = value; });
+  let exit,
+    pending = 0,
+    bytes = 0;
+  pty.onExit(value => {
+    exit = value;
+  });
   const show = data => {
     pending++;
-    term.write(data, () => { pending--; });
+    term.write(data, () => {
+      pending--;
+    });
   };
   pty.onData(data => {
     bytes += data.length;
     show(data);
   });
-  term.onData(reply => { if (!exit) pty.write(reply); });
+  term.onData(reply => {
+    if (!exit) pty.write(reply);
+  });
   const screen = () => {
     const { active } = term.buffer;
-    const rows = Array.from({ length: term.rows }, (_, row) => active.getLine(active.viewportY + row)?.translateToString(true) ?? '');
+    const rows = Array.from(
+      { length: term.rows },
+      (_, row) => active.getLine(active.viewportY + row)?.translateToString(true) ?? '',
+    );
     return { active: active.type, rows };
   };
   const diagnostic = () => JSON.stringify({ ...screen(), exit });
@@ -80,16 +106,28 @@ export function terminal(command, args, { cwd, env }) {
     write: data => pty.write(data),
     // Full reset (RIS): blank screen, normal buffer and default modes, as a fresh client's terminal.
     clearLocal: () => show('\x1bc'),
-    resize: (cols, rows) => { pty.resize(cols, rows); term.resize(cols, rows); },
-    waitForScreen: (description, predicate, options) => eventually(description, () => {
-      const value = screen();
-      if (pending === 0 && predicate(value)) return value;
-      if (exit && pending === 0) throw new Error(`PTY exited before ${description}\n${diagnostic()}`);
-    }, { diagnostic, ...options }),
+    resize: (cols, rows) => {
+      pty.resize(cols, rows);
+      term.resize(cols, rows);
+    },
+    waitForScreen: (description, predicate, options) =>
+      eventually(
+        description,
+        () => {
+          const value = screen();
+          if (pending === 0 && predicate(value)) return value;
+          if (exit && pending === 0) throw new Error(`PTY exited before ${description}\n${diagnostic()}`);
+        },
+        { diagnostic, ...options },
+      ),
     waitForExit: options => eventually('PTY exit', () => pending === 0 && exit, { diagnostic, ...options }),
     async dispose() {
       if (!exit) {
-        try { pty.kill('SIGKILL'); } catch (error) { if (error.code !== 'ESRCH') throw error; }
+        try {
+          pty.kill('SIGKILL');
+        } catch (error) {
+          if (error.code !== 'ESRCH') throw error;
+        }
         await eventually('PTY cleanup', () => exit);
       }
       term.dispose();

@@ -5,13 +5,11 @@ Needs Python 3, tmux, macOS `footprint`, the locked Pi 1.7.0 install in host/nod
 and (for Light modes) `cargo build --release` plus host/light-host.mjs. Everything runs in a synthetic
 sandbox HOME with the fixture provider (no network) on a dedicated tmux socket (`-L light-bench`).
 """
+
 import argparse
-from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import shlex
 import shutil
@@ -21,7 +19,9 @@ import subprocess as sp
 import sys
 import tempfile
 import time
-
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 FIXTURE = REPO / "tests/fixtures/provider.mjs"
@@ -45,8 +45,15 @@ def parallel(func, items):
 
 
 def command(argv, env=None, cwd=None, check=True, timeout=15):
-    return sp.run([str(a) for a in argv], env=env, cwd=cwd, check=check, timeout=timeout,
-                  text=True, stdout=sp.PIPE, stderr=sp.PIPE)
+    return sp.run(
+        [str(a) for a in argv],
+        env=env,
+        cwd=cwd,
+        check=check,
+        timeout=timeout,
+        text=True,
+        capture_output=True,
+    )
 
 
 def ms(delta_ns):
@@ -72,6 +79,7 @@ def real_node(value):
 
 # ---------------------------------------------------------------- process accounting
 
+
 def processes(roots):
     rows = {}
     for line in command(["/bin/ps", "-axw", "-o", "pid=,ppid=,rss=,comm="]).stdout.splitlines():
@@ -84,8 +92,10 @@ def processes(roots):
     while True:
         children = {pid for pid, (parent, _, _) in rows.items() if parent in pids}
         if children <= pids:
-            return [{"pid": pid, "ppid": rows[pid][0], "rss_kib": rows[pid][1],
-                     "name": rows[pid][2]} for pid in sorted(pids)]
+            return [
+                {"pid": pid, "ppid": rows[pid][0], "rss_kib": rows[pid][1], "name": rows[pid][2]}
+                for pid in sorted(pids)
+            ]
         pids |= children
 
 
@@ -94,14 +104,16 @@ def footprints(pids):
     for pid in pids:
         argv += ["--pid", str(pid)]
     result = command(argv, check=False, timeout=30)
-    parts = re.split(r"^[^\n]+ \[(\d+)\]: [^\n]+$", result.stdout, flags=re.M)
+    parts = re.split(r"^[^\n]+ \[(\d+)\]: [^\n]+$", result.stdout, flags=re.MULTILINE)
     values = {}
     for pid, block in zip(parts[1::2], parts[2::2]):
-        match = re.search(r"^\s*phys_footprint:\s+(\d+) B$", block, re.M)
+        match = re.search(r"^\s*phys_footprint:\s+(\d+) B$", block, re.MULTILINE)
         if match:
             values[int(pid)] = int(match[1])
     if values.keys() != set(pids):
-        raise RuntimeError(f"incomplete footprint sample: expected {sorted(pids)}, got {sorted(values)}; {result.stderr.strip()[-300:]}")
+        raise RuntimeError(
+            f"incomplete footprint sample: expected {sorted(pids)}, got {sorted(values)}; {result.stderr.strip()[-300:]}"
+        )
     return values
 
 
@@ -115,9 +127,12 @@ def memory(roots, attempts=3):
                 raise RuntimeError("process set changed during memory sample")
             for row in rows:
                 row["physical_footprint_bytes"] = values[row["pid"]]
-            return {"roots": roots, "rows": rows,
-                    "rss_kib": sum(r["rss_kib"] for r in rows),
-                    "physical_footprint_bytes": sum(values.values())}
+            return {
+                "roots": roots,
+                "rows": rows,
+                "rss_kib": sum(r["rss_kib"] for r in rows),
+                "physical_footprint_bytes": sum(values.values()),
+            }
         except RuntimeError:
             if attempt == attempts - 1:
                 raise
@@ -125,6 +140,7 @@ def memory(roots, attempts=3):
 
 
 # ---------------------------------------------------------------- cohort
+
 
 class Cohort:
     """N sessions in tmux panes: mode is stock | light | floor (a bare `cat` to calibrate the probe)."""
@@ -137,28 +153,52 @@ class Cohort:
         home, tmp, storage = (root / v for v in ("home", "tmp", "storage"))
         for d in (home, tmp):
             d.mkdir(mode=0o700)
-        self.env = {"HOME": str(home), "USERPROFILE": str(home),
-                    "XDG_CONFIG_HOME": str(home / "config"), "XDG_DATA_HOME": str(home / "data"),
-                    "XDG_CACHE_HOME": str(home / "cache"), "XDG_STATE_HOME": str(home / "state"),
-                    "TMPDIR": str(tmp), "SHELL": "/bin/sh", "LANG": "en_US.UTF-8",
-                    "LC_ALL": "en_US.UTF-8", "TZ": "UTC", "TERM": "xterm-256color",
-                    "COLORTERM": "truecolor", "PI_OFFLINE": "1", "PI_SKIP_VERSION_CHECK": "1",
-                    "LIGHT_SOCKET": str(root / "l.sock"), "LIGHT_NODE": str(args.node),
-                    "LIGHT_STORAGE_ROOT": str(storage),
-                    "PATH": f"{args.node.parent}:/usr/bin:/bin:/usr/sbin:/sbin"}
+        self.env = {
+            "HOME": str(home),
+            "USERPROFILE": str(home),
+            "XDG_CONFIG_HOME": str(home / "config"),
+            "XDG_DATA_HOME": str(home / "data"),
+            "XDG_CACHE_HOME": str(home / "cache"),
+            "XDG_STATE_HOME": str(home / "state"),
+            "TMPDIR": str(tmp),
+            "SHELL": "/bin/sh",
+            "LANG": "en_US.UTF-8",
+            "LC_ALL": "en_US.UTF-8",
+            "TZ": "UTC",
+            "TERM": "xterm-256color",
+            "COLORTERM": "truecolor",
+            "PI_OFFLINE": "1",
+            "PI_SKIP_VERSION_CHECK": "1",
+            "LIGHT_SOCKET": str(root / "l.sock"),
+            "LIGHT_NODE": str(args.node),
+            "LIGHT_STORAGE_ROOT": str(storage),
+            "PATH": f"{args.node.parent}:/usr/bin:/bin:/usr/sbin:/sbin",
+        }
         self.tmux_args = [str(args.tmux), "-L", TMUX_SOCKET, "-f", "/dev/null", "-N"]
         self.slots = []
         for ordinal in range(1, count + 1):
             name = f"bench-{ordinal:02d}"
-            cwd, agent, sessions, control = (root / f"{name}{suffix}" for suffix in ("", "-agent", "-sessions", "-control"))
+            cwd, agent, sessions, control = (
+                root / f"{name}{suffix}" for suffix in ("", "-agent", "-sessions", "-control")
+            )
             for d in (cwd, agent, sessions, control):
                 d.mkdir(mode=0o700)
             settings = {"tuiMode": "fullscreen", "quietStartup": True, "fullscreenExitOutput": "resume-hint"}
             (agent / "settings.json").write_text(json.dumps(settings))
-            self.slots.append({"name": name, "marker": f"m{ordinal:02d}", "cwd": cwd, "agent": agent,
-                               "sessions": sessions, "control": control,
-                               "screen_log": root / f"{name}.raw", "id_file": root / f"{name}.grant",
-                               "expected": ["ready"] if self.stub else [name, READY, MODEL], "result": {"name": name}})
+            self.slots.append(
+                {
+                    "name": name,
+                    "marker": f"m{ordinal:02d}",
+                    "cwd": cwd,
+                    "agent": agent,
+                    "sessions": sessions,
+                    "control": control,
+                    "screen_log": root / f"{name}.raw",
+                    "id_file": root / f"{name}.grant",
+                    "expected": ["ready"] if self.stub else [name, READY, MODEL],
+                    "result": {"name": name},
+                }
+            )
 
     # --- tmux / light plumbing
     def tmux(self, *args, check=True, allow_start=False):
@@ -174,8 +214,9 @@ class Cohort:
     def start_broker(self):
         self.env["LIGHT_PI_HOST"] = str(self.args.host)
         with (self.root / "lightd.log").open("wb") as log:
-            self.broker = sp.Popen([self.args.lightd], cwd=self.root, env=self.env,
-                                   stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT)
+            self.broker = sp.Popen(
+                [self.args.lightd], cwd=self.root, env=self.env, stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT
+            )
         limit = CLOCK() + TIMEOUT_S * 10**9
         while CLOCK() < limit and self.broker.poll() is None:
             if Path(self.env["LIGHT_SOCKET"]).is_socket():
@@ -188,9 +229,24 @@ class Cohort:
         raise RuntimeError(f"isolated broker did not start: {(self.root / 'lightd.log').read_text()[-1000:]}")
 
     def pane(self, slot, argv):
-        pane, pid = self.tmux("new-session", "-d", "-s", slot["name"], "-x", str(WIDTH), "-y", str(HEIGHT),
-                              "-c", str(slot["cwd"]), "-e", f"PI_TEST_CONTROL={slot['control']}",
-                              "-P", "-F", "#{pane_id} #{pane_pid}", *map(str, argv)).stdout.split()
+        pane, pid = self.tmux(
+            "new-session",
+            "-d",
+            "-s",
+            slot["name"],
+            "-x",
+            str(WIDTH),
+            "-y",
+            str(HEIGHT),
+            "-c",
+            str(slot["cwd"]),
+            "-e",
+            f"PI_TEST_CONTROL={slot['control']}",
+            "-P",
+            "-F",
+            "#{pane_id} #{pane_pid}",
+            *map(str, argv),
+        ).stdout.split()
         slot.update(pane=pane, pid=int(pid))
         self.pipe(slot)
 
@@ -214,7 +270,8 @@ class Cohort:
         while CLOCK() < since + TIMEOUT_S * 10**9:
             frame = self.screen(slot)
             fresh = raw_offset is None or all(
-                m.encode() in self.raw_since(slot, raw_offset) for m in (raw_markers or markers))
+                m.encode() in self.raw_since(slot, raw_offset) for m in (raw_markers or markers)
+            )
             if fresh and all(marker in frame for marker in markers):
                 return ms(CLOCK() - since)
             if self.pane_dead(slot):
@@ -233,16 +290,43 @@ class Cohort:
     def pi_args(self, slot):
         if self.stub:
             return []
-        return ["--offline", "--agent-dir", slot["agent"], "--session-dir", slot["sessions"],
-                "--no-extensions", "--no-skills", "--no-themes", "--no-context-files",
-                "--no-prompt-templates", "--extension", FIXTURE, "--provider", "light-fixture",
-                "--model", MODEL, "--tools", "fixture_dialog"]
+        return [
+            "--offline",
+            "--agent-dir",
+            slot["agent"],
+            "--session-dir",
+            slot["sessions"],
+            "--no-extensions",
+            "--no-skills",
+            "--no-themes",
+            "--no-context-files",
+            "--no-prompt-templates",
+            "--extension",
+            FIXTURE,
+            "--provider",
+            "light-fixture",
+            "--model",
+            MODEL,
+            "--tools",
+            "fixture_dialog",
+        ]
 
     def start(self):
         if self.mode == "light":
             self.start_broker()
-        self.tmux("new-session", "-d", "-s", "control", "-x", str(WIDTH), "-y", str(HEIGHT),
-                  "/bin/sleep", str(TIMEOUT_S * 80), allow_start=True)
+        self.tmux(
+            "new-session",
+            "-d",
+            "-s",
+            "control",
+            "-x",
+            str(WIDTH),
+            "-y",
+            str(HEIGHT),
+            "/bin/sleep",
+            str(TIMEOUT_S * 80),
+            allow_start=True,
+        )
         self.tmux("set-option", "-g", "default-terminal", "xterm-256color")
         self.tmux("set-option", "-g", "status", "off")
         self.tmux("set-option", "-g", "remain-on-exit", "on")
@@ -254,8 +338,13 @@ class Cohort:
             return
         gate = self.root / "start"
         for slot in self.slots:
-            launcher = [sys.executable, Path(__file__).resolve(), "--gate", gate,
-                        slot["id_file"] if self.mode == "light" else "-"]
+            launcher = [
+                sys.executable,
+                Path(__file__).resolve(),
+                "--gate",
+                gate,
+                slot["id_file"] if self.mode == "light" else "-",
+            ]
             target = [self.args.node, self.args.pi] if self.mode == "stock" else [self.args.light, "new", "--"]
             self.pane(slot, [*launcher, *target, *self.pi_args(slot)])
         released = CLOCK()
@@ -290,6 +379,7 @@ class Cohort:
                 time.sleep(0.02)
             slot["result"]["turn_ms"] = ms(CLOCK() - started)
             slot["expected"].append(reply)
+
         parallel(turn, self.slots)
 
     def roots(self, clients=True):
@@ -342,7 +432,8 @@ class Cohort:
             rows = {row["id"]: row for row in listed}
             ids = {s["id"] for s in self.slots}
             if rows.keys() == ids and all(
-                    (r.get("renderer"), r.get("attached")) == (renderer, attached) for r in rows.values()):
+                (r.get("renderer"), r.get("attached")) == (renderer, attached) for r in rows.values()
+            ):
                 return listed
             if CLOCK() > limit:
                 raise RuntimeError(f"expected {renderer}/attached={attached}, broker says {listed!r}")
@@ -377,7 +468,7 @@ class Cohort:
         try:
             row[name] = func()
             return True
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 -- any phase failure is recorded, not fatal
             row.setdefault("errors", []).append({"phase": name, "error": f"{type(error).__name__}: {error}"[:1500]})
             return False
 
@@ -459,9 +550,14 @@ class Cohort:
 
 # ---------------------------------------------------------------- main
 
+
 def metadata(args):
-    host = {"system": sys.platform, "machine": os.uname().machine, "release": os.uname().release,
-            "logical_cpus": os.cpu_count()}
+    host = {
+        "system": sys.platform,
+        "machine": os.uname().machine,
+        "release": os.uname().release,
+        "logical_cpus": os.cpu_count(),
+    }
     if sys.platform == "darwin":
         for key in ("hw.memsize", "hw.model", "machdep.cpu.brand_string"):
             host[key] = command(["/usr/sbin/sysctl", "-n", key]).stdout.strip()
@@ -470,14 +566,30 @@ def metadata(args):
     if not args.stock_only:
         artifacts.update(light=args.light, lightd=args.lightd, pi_host=args.host)
     commit = command(["git", "rev-parse", "--short", "HEAD"], cwd=REPO, check=False).stdout.strip()
-    return {"host": host, "pi": PI_PIN, "node": NODE_PIN, "node_path": str(args.node), "git_head": commit,
-            "sha256": {key: digest(path) for key, path in artifacts.items()},
-            "argv": sys.argv, "settle_s": args.settle, "counts": args.counts, "reps": args.reps,
-            "keys_per_session": args.keys,
-            "pi_host_path": None if args.stock_only else str(args.host),
-            "terminal": {"name": "xterm-256color", "cols": WIDTH, "rows": HEIGHT, "tmux": command([args.tmux, "-V"]).stdout.strip(),
-                         "tmux_socket": TMUX_SOCKET, "poll_s": POLL_S},
-            "python": sys.version.split()[0], "workload": "one `fixture long <marker>` turn per session"}
+    return {
+        "host": host,
+        "pi": PI_PIN,
+        "node": NODE_PIN,
+        "node_path": str(args.node),
+        "git_head": commit,
+        "sha256": {key: digest(path) for key, path in artifacts.items()},
+        "argv": sys.argv,
+        "settle_s": args.settle,
+        "counts": args.counts,
+        "reps": args.reps,
+        "keys_per_session": args.keys,
+        "pi_host_path": None if args.stock_only else str(args.host),
+        "terminal": {
+            "name": "xterm-256color",
+            "cols": WIDTH,
+            "rows": HEIGHT,
+            "tmux": command([args.tmux, "-V"]).stdout.strip(),
+            "tmux_socket": TMUX_SOCKET,
+            "poll_s": POLL_S,
+        },
+        "python": sys.version.split()[0],
+        "workload": "one `fixture long <marker>` turn per session",
+    }
 
 
 def exec_gated(gate, id_file, argv):
@@ -506,12 +618,26 @@ def fmt(value, digits=1):
     return "–" if value is None else f"{value:.{digits}f}"
 
 
-CONFIGS = [("stock", "idle"), ("light", "idle"), ("stock", "awake"), ("light", "awake"), ("light", "awake_detached"),
-           ("light", "napped"), ("light", "woken"), ("light", "napped_detached")]
-CONFIG_NAMES = {("stock", "idle"): "stock, fresh start (empty transcript)", ("light", "idle"): "light, fresh start (empty transcript)",
-                ("stock", "awake"): "stock (N pi in tmux)", ("light", "awake"): "light-awake (attached)",
-                ("light", "awake_detached"): "light-awake-detached", ("light", "napped"): "light-napped (attached)",
-                ("light", "woken"): "light-woken (after wake)", ("light", "napped_detached"): "light-napped-detached"}
+CONFIGS = [
+    ("stock", "idle"),
+    ("light", "idle"),
+    ("stock", "awake"),
+    ("light", "awake"),
+    ("light", "awake_detached"),
+    ("light", "napped"),
+    ("light", "woken"),
+    ("light", "napped_detached"),
+]
+CONFIG_NAMES = {
+    ("stock", "idle"): "stock, fresh start (empty transcript)",
+    ("light", "idle"): "light, fresh start (empty transcript)",
+    ("stock", "awake"): "stock (N pi in tmux)",
+    ("light", "awake"): "light-awake (attached)",
+    ("light", "awake_detached"): "light-awake-detached",
+    ("light", "napped"): "light-napped (attached)",
+    ("light", "woken"): "light-woken (after wake)",
+    ("light", "napped_detached"): "light-napped-detached",
+}
 
 
 def role(row, broker_pid):
@@ -537,8 +663,12 @@ def report(rows, meta, path):
         return out
 
     def table(title, metric, per_session=False):
-        lines = [f"### {title}", "", "| config | " + " | ".join(f"N={n}" for n in counts) + " |",
-                 "|---|" + "---:|" * len(counts)]
+        lines = [
+            f"### {title}",
+            "",
+            "| config | " + " | ".join(f"N={n}" for n in counts) + " |",
+            "|---|" + "---:|" * len(counts),
+        ]
         for key in CONFIGS:
             cells = []
             for n in counts:
@@ -551,18 +681,34 @@ def report(rows, meta, path):
 
     rss = lambda m: m["rss_kib"] / 1024
     fp = lambda m: m["physical_footprint_bytes"] / MIB
-    out = [f"# Light vs stock Pi benchmark, {meta['utc'][:10]}", "",
-           *(["> **Stub host** (`tests/fixtures/stub-host.mjs`): light rows prove plumbing only, they are not Pi and not comparable to stock.", ""]
-             if (meta.get("pi_host_path") or "").endswith("stub-host.mjs") else []),
-           "Medians over repetitions (`n` = repetitions that completed the phase). Whole process trees: "
-           "stock = N `pi` Node processes; light = `lightd` + N host Node processes (+ N `light` attach clients when attached). "
-           "The tmux server is excluded from every config.", ""]
+    out = [
+        f"# Light vs stock Pi benchmark, {meta['utc'][:10]}",
+        "",
+        *(
+            [
+                "> **Stub host** (`tests/fixtures/stub-host.mjs`): light rows prove plumbing only, they are not Pi and not comparable to stock.",
+                "",
+            ]
+            if (meta.get("pi_host_path") or "").endswith("stub-host.mjs")
+            else []
+        ),
+        (
+            "Medians over repetitions (`n` = repetitions that completed the phase). Whole process trees: "
+            "stock = N `pi` Node processes; light = `lightd` + N host Node processes (+ N `light` attach clients when attached). "
+            "The tmux server is excluded from every config."
+        ),
+        "",
+    ]
     out += table("Total RSS, MiB", rss) + table("Total phys_footprint, MiB (macOS `footprint`)", fp)
     out += table("phys_footprint per session, MiB", fp, per_session=True)
     if counts:
         base = {n: median(collect("stock", "awake", n, fp)) for n in counts}
-        out += ["### phys_footprint vs stock (same N)", "", "| config | " + " | ".join(f"N={n}" for n in counts) + " |",
-                "|---|" + "---:|" * len(counts)]
+        out += [
+            "### phys_footprint vs stock (same N)",
+            "",
+            "| config | " + " | ".join(f"N={n}" for n in counts) + " |",
+            "|---|" + "---:|" * len(counts),
+        ]
         for key in CONFIGS:
             if key == ("stock", "awake"):
                 continue
@@ -574,8 +720,12 @@ def report(rows, meta, path):
                 out.append(f"| {CONFIG_NAMES[key]} | " + " | ".join(cells) + " |")
         out.append("")
         top = counts[-1]
-        out += [f"### Where the footprint sits at N={top} (median MiB phys_footprint by role)", "",
-                "| config | broker | hosts / pi | attach clients | other |", "|---|---:|---:|---:|---:|"]
+        out += [
+            f"### Where the footprint sits at N={top} (median MiB phys_footprint by role)",
+            "",
+            "| config | broker | hosts / pi | attach clients | other |",
+            "|---|---:|---:|---:|---:|",
+        ]
         for key in CONFIGS:
             per_role = {k: [] for k in ("broker", "host", "pi", "client", "other")}
             for r in samples:
@@ -588,8 +738,10 @@ def report(rows, meta, path):
                     for k, v in sums.items():
                         per_role[k].append(v)
             if per_role["broker"]:
-                f = lambda k: fmt(median(per_role[k]))
-                out.append(f"| {CONFIG_NAMES[key]} | {f('broker')} | {fmt(median([a + b for a, b in zip(per_role['host'], per_role['pi'])]))} | {f('client')} | {f('other')} |")
+                f = {k: fmt(median(per_role[k])) for k in ("broker", "client", "other")}
+                out.append(
+                    f"| {CONFIG_NAMES[key]} | {f['broker']} | {fmt(median([a + b for a, b in zip(per_role['host'], per_role['pi'])]))} | {f['client']} | {f['other']} |"
+                )
         out.append("")
 
     def lat(mode, field, n=None):
@@ -602,75 +754,134 @@ def report(rows, meta, path):
 
     loads = [r["loadavg_before"][0] for r in samples if r.get("loadavg_before")]
     if loads:
-        out += [f"Machine load average (1 min) before each cohort: median {fmt(median(loads))}, max {fmt(max(loads))} "
-                f"on {meta['host'].get('logical_cpus')} logical CPUs; a busy machine inflates latency, not memory.", ""]
-    out += ["### Latency, ms (samples pooled across sessions and repetitions)", "",
+        out += [
+            (
+                f"Machine load average (1 min) before each cohort: median {fmt(median(loads))}, max {fmt(max(loads))} "
+                f"on {meta['host'].get('logical_cpus')} logical CPUs; a busy machine inflates latency, not memory."
+            ),
+            "",
+        ]
+    out += [
+        "### Latency, ms (samples pooled across sessions and repetitions)",
+        "",
+        (
             "Key-to-paint = `tmux send-keys` process start until `tmux capture-pane` shows the character; the "
-            "`cat` row is the floor of this probe (tmux + PTY echo, no Pi), so subtract it to estimate Pi's own share.", "",
-            "| metric | N | median | p95 | samples |", "|---|---:|---:|---:|---:|"]
+            "`cat` row is the floor of this probe (tmux + PTY echo, no Pi), so subtract it to estimate Pi's own share."
+        ),
+        "",
+        "| metric | N | median | p95 | samples |",
+        "|---|---:|---:|---:|---:|",
+    ]
     floor = lat("floor", "key_to_paint_ms")
-    out.append(f"| probe floor (`cat` pane) | 1 | {fmt(median(floor))} | {fmt(pctl(floor, .95))} | {len(floor)} |")
-    for mode, field, label in [("stock", "awake_key_to_paint_ms", "key-to-paint, stock"),
-                               ("light", "awake_key_to_paint_ms", "key-to-paint, light-awake"),
-                               ("light", "woken_key_to_paint_ms", "key-to-paint, light after wake"),
-                               ("light", "nap_ms", "nap (command until broker reports napped, all sessions)"),
-                               ("light", "wake_ms", "wake (`light wake` until correct frame repainted)"),
-                               ("light", "reattach_ms", "re-attach to awake session until correct frame")]:
+    out.append(f"| probe floor (`cat` pane) | 1 | {fmt(median(floor))} | {fmt(pctl(floor, 0.95))} | {len(floor)} |")
+    for mode, field, label in [
+        ("stock", "awake_key_to_paint_ms", "key-to-paint, stock"),
+        ("light", "awake_key_to_paint_ms", "key-to-paint, light-awake"),
+        ("light", "woken_key_to_paint_ms", "key-to-paint, light after wake"),
+        ("light", "nap_ms", "nap (command until broker reports napped, all sessions)"),
+        ("light", "wake_ms", "wake (`light wake` until correct frame repainted)"),
+        ("light", "reattach_ms", "re-attach to awake session until correct frame"),
+    ]:
         for n in counts:
             vals = lat(mode, field, n)
             if vals:
-                out.append(f"| {label} | {n} | {fmt(median(vals))} | {fmt(pctl(vals, .95))} | {len(vals)} |")
-    startup = [(mode, n, [s.get("start_to_ready_frame_ms") for s in r["sessions"] if s.get("start_to_ready_frame_ms")])
-               for r in samples for mode, n in [(r["mode"], r["concurrency"])] if mode in ("stock", "light")]
+                out.append(f"| {label} | {n} | {fmt(median(vals))} | {fmt(pctl(vals, 0.95))} | {len(vals)} |")
+    startup = [
+        (mode, n, [s.get("start_to_ready_frame_ms") for s in r["sessions"] if s.get("start_to_ready_frame_ms")])
+        for r in samples
+        for mode, n in [(r["mode"], r["concurrency"])]
+        if mode in ("stock", "light")
+    ]
     for mode in ("stock", "light"):
         for n in counts:
             vals = [v for m, k, vs in startup if m == mode and k == n for v in vs]
             if vals:
-                out.append(f"| start until ready frame, {mode} (all N started at once) | {n} | {fmt(median(vals))} | {fmt(pctl(vals, .95))} | {len(vals)} |")
+                out.append(
+                    f"| start until ready frame, {mode} (all N started at once) | {n} | {fmt(median(vals))} | {fmt(pctl(vals, 0.95))} | {len(vals)} |"
+                )
     out.append("")
-    errors = [(r["mode"], r["concurrency"], e) for r in samples for e in r.get("errors", [])] + \
-             [(r["mode"], r["concurrency"], {"phase": "cohort", "error": r["error"]}) for r in samples if r.get("error")]
+    errors = [(r["mode"], r["concurrency"], e) for r in samples for e in r.get("errors", [])] + [
+        (r["mode"], r["concurrency"], {"phase": "cohort", "error": r["error"]}) for r in samples if r.get("error")
+    ]
     if errors:
-        out += ["### Failed phases", ""] + [f"- {m} N={n} `{e['phase']}`: {e['error'][:300]}" for m, n, e in errors] + [""]
-    out += ["## Method", "",
+        out += (
+            ["### Failed phases", ""] + [f"- {m} N={n} `{e['phase']}`: {e['error'][:300]}" for m, n, e in errors] + [""]
+        )
+    out += [
+        "## Method",
+        "",
+        (
             f"- Pi {meta['pi']}, Node {meta['node']} (`{meta['node_path']}`), tmux `{meta['terminal']['tmux']}` on dedicated socket "
             f"`-L {meta['terminal']['tmux_socket']}`, terminal {meta['terminal']['cols']}x{meta['terminal']['rows']} xterm-256color, "
-            f"git `{meta['git_head']}`.",
+            f"git `{meta['git_head']}`."
+        ),
+        (
             f"- Host: {meta['host'].get('hw.model')}, {meta['host'].get('machdep.cpu.brand_string')}, macOS {meta['host'].get('macos')}, "
-            f"{int(meta['host'].get('hw.memsize', 0)) // 2**30} GiB.",
+            f"{int(meta['host'].get('hw.memsize', 0)) // 2**30} GiB."
+        ),
+        (
             "- Fixture provider (`tests/fixtures/provider.mjs`, no network); synthetic sandbox HOME/agent/session dirs under /tmp; "
             "one distinct cwd per session; identical Pi args in every mode "
             "(`--offline --agent-dir D --session-dir S --no-extensions --no-skills --no-themes --no-context-files --no-prompt-templates "
-            f"--extension tests/fixtures/provider.mjs --provider light-fixture --model {MODEL} --tools fixture_dialog`).",
+            f"--extension tests/fixtures/provider.mjs --provider light-fixture --model {MODEL} --tools fixture_dialog`)."
+        ),
+        (
             "- Workload per session: type `fixture long mNN`, Enter, wait for `mNN-complete` on screen and the fixture's `agent_settled` event; "
-            f"then settle {meta['settle_s']} s before each memory sample.",
+            f"then settle {meta['settle_s']} s before each memory sample."
+        ),
+        (
             "- Memory: `ps` process tree below the roots (stock: pane processes; light: `lightd` + attached `light` clients, "
-            "hosts are broker children) summed for RSS and `/usr/bin/footprint --format bytes --noCategories` `phys_footprint`.",
+            "hosts are broker children) summed for RSS and `/usr/bin/footprint --format bytes --noCategories` `phys_footprint`."
+        ),
+        (
             "- Phase order per light cohort: awake attached -> key-to-paint -> detach all (awake-detached) -> re-attach -> nap all -> "
-            "napped (attached) -> `light wake` -> woken -> key-to-paint -> nap + detach (napped-detached).",
+            "napped (attached) -> `light wake` -> woken -> key-to-paint -> nap + detach (napped-detached)."
+        ),
+        (
             "- Wake/re-attach latency requires the marker text to be re-emitted into the pane after the command (raw `pipe-pane` stream, ANSI stripped) "
-            "as well as visible in `capture-pane`, so a stale screen cannot satisfy it. Resolution ~ the capture-pane poll cost (see the probe floor).",
-            "", "Raw data: `" + path.with_suffix(".jsonl").name + "`.", "",
-            "Command:", "", "```", " ".join(shlex.quote(a) for a in meta["argv"]), "```", ""]
+            "as well as visible in `capture-pane`, so a stale screen cannot satisfy it. Resolution ~ the capture-pane poll cost (see the probe floor)."
+        ),
+        "",
+        "Raw data: `" + path.with_suffix(".jsonl").name + "`.",
+        "",
+        "Command:",
+        "",
+        "```",
+        " ".join(shlex.quote(a) for a in meta["argv"]),
+        "```",
+        "",
+    ]
     path.write_text("\n".join(out))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--pi", default=str(REPO / "host/node_modules/.bin/pi"), help="Pi installed by the host npm lock")
-    parser.add_argument("--node", default=os.environ.get("LIGHT_NODE", "node"), help=f"Node {NODE_PIN} (defaults to $LIGHT_NODE, else PATH)")
+    parser.add_argument(
+        "--pi", default=str(REPO / "host/node_modules/.bin/pi"), help="Pi installed by the host npm lock"
+    )
+    parser.add_argument(
+        "--node",
+        default=os.environ.get("LIGHT_NODE", "node"),
+        help=f"Node {NODE_PIN} (defaults to $LIGHT_NODE, else PATH)",
+    )
     parser.add_argument("--tmux", default="tmux")
     parser.add_argument("--light", default=str(REPO / "target/release/light"))
     parser.add_argument("--lightd", default=str(REPO / "target/release/lightd"))
-    parser.add_argument("--host", type=Path, help="host entry (default $LIGHT_PI_HOST, else host/light-host.mjs; "
-                        "falls back to tests/fixtures/stub-host.mjs with a warning if the real host is missing)")
+    parser.add_argument(
+        "--host",
+        type=Path,
+        help="host entry (default $LIGHT_PI_HOST, else host/light-host.mjs; "
+        "falls back to tests/fixtures/stub-host.mjs with a warning if the real host is missing)",
+    )
     parser.add_argument("--stock-only", action="store_true", help="diagnostic: skip the light modes")
     parser.add_argument("--counts", nargs="+", type=int, choices=[1, 5, 10], default=[1, 5, 10])
     parser.add_argument("--reps", type=int, default=3, help="repetitions per (mode, N); the report takes medians")
     parser.add_argument("--keys", type=int, default=5, choices=range(1, 21), help="timed keystrokes per session")
     parser.add_argument("--settle", type=float, default=5, help="seconds to wait before each memory sample")
     parser.add_argument("--quick", action="store_true", help="smoke mode: N=1, 1 rep, short settle, 3 keys")
-    parser.add_argument("--output", type=Path, help="JSONL path (default benchmarks/results/<date>.jsonl; never overwritten)")
+    parser.add_argument(
+        "--output", type=Path, help="JSONL path (default benchmarks/results/<date>.jsonl; never overwritten)"
+    )
     parser.add_argument("--report", type=Path, help="only regenerate the Markdown report from this JSONL, then exit")
     args = parser.parse_args()
     if args.report:
@@ -683,7 +894,11 @@ def main():
     args.node = real_node(args.node)
     package = json.loads((args.pi.parents[2] / "package.json").read_text())
     lock = json.loads(LOCK.read_text())["packages"]["node_modules/@earendil-works/pi-coding-agent"]
-    if (package.get("name"), package.get("version"), lock.get("version")) != ("@earendil-works/pi-coding-agent", PI_PIN, PI_PIN):
+    if (package.get("name"), package.get("version"), lock.get("version")) != (
+        "@earendil-works/pi-coding-agent",
+        PI_PIN,
+        PI_PIN,
+    ):
         parser.error(f"--pi must resolve to the locked published Pi {PI_PIN} CLI")
     if command([args.node, "--version"]).stdout.strip() != NODE_PIN:
         parser.error(f"--node must resolve to {NODE_PIN}")
@@ -694,7 +909,9 @@ def main():
         if args.host is None:
             args.host = Path(os.environ.get("LIGHT_PI_HOST") or REPO / "host/light-host.mjs")
             if not args.host.exists():
-                print(f"warning: {args.host} missing, benchmarking the stub host (plumbing only, no Pi)", file=sys.stderr)
+                print(
+                    f"warning: {args.host} missing, benchmarking the stub host (plumbing only, no Pi)", file=sys.stderr
+                )
                 args.host = REPO / "tests/fixtures/stub-host.mjs"
         args.host = args.host.resolve(strict=True)
     if command([args.tmux, "-L", TMUX_SOCKET, "list-sessions"], check=False).returncode == 0:
@@ -716,6 +933,7 @@ def main():
     meta = {"kind": "meta", "schema": 3, "utc": datetime.now(timezone.utc).isoformat(), **metadata(args)}
     rows = [meta]
     with args.output.open("x", encoding="utf-8") as output:
+
         def record(row):
             rows.append(row)
             output.write(json.dumps(row, separators=(",", ":")) + "\n")
@@ -724,17 +942,24 @@ def main():
         output.write(json.dumps(meta, separators=(",", ":")) + "\n")
         output.flush()
         try:
-            plan = [("floor", 1)] + [(m, n) for n in args.counts for m in ("stock", "light") if not (args.stock_only and m == "light")]
+            plan = [("floor", 1)] + [
+                (m, n) for n in args.counts for m in ("stock", "light") if not (args.stock_only and m == "light")
+            ]
             for rep in range(1, args.reps + 1):
-                for mode, count in (plan if rep % 2 else plan[:1] + plan[1:][::-1]):
+                for mode, count in plan if rep % 2 else plan[:1] + plan[1:][::-1]:
                     with tempfile.TemporaryDirectory(prefix="lb-", dir="/tmp") as tmp:
                         cohort = Cohort(args, Path(tmp), count, mode)
-                        row = {"kind": "sample", "mode": mode, "rep": rep, "concurrency": count,
-                               "loadavg_before": os.getloadavg()}
+                        row = {
+                            "kind": "sample",
+                            "mode": mode,
+                            "rep": rep,
+                            "concurrency": count,
+                            "loadavg_before": os.getloadavg(),
+                        }
                         print(f"rep {rep}/{args.reps}: {mode} N={count}", flush=True)
                         try:
                             row.update(cohort.sample())
-                        except Exception as error:
+                        except Exception as error:  # noqa: BLE001 -- a failed cohort is recorded and the run continues
                             row["error"] = f"{type(error).__name__}: {error}"[:1500]
                         finally:
                             cohort.close()

@@ -1,0 +1,20 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
+  "files": {
+    // JS/TS/JSON only (no Markdown). experiments/ is archived prototypes and raw benchmark data.
+    "includes": ["**/*.{js,mjs,cjs,ts,json,jsonc}", "!experiments", "!**/package-lock.json"]
+  },
+  "formatter": { "enabled": true, "indentStyle": "space", "indentWidth": 2, "lineWidth": 120 },
+  "javascript": { "formatter": { "quoteStyle": "single", "arrowParentheses": "asNeeded" } },
+  "linter": { "enabled": true, "rules": { "preset": "recommended" } },
+  "overrides": [
+    {
+      // Stand-ins for third-party extensions (e.g. `function (pi: any)`): keep them shaped like real extension code.
+      "includes": ["host/test/fixtures/isolate/ext/**", "host/test/fixtures/isolate/reload/**"],
+      "linter": { "enabled": false }
+    }
+  ],
+  // Import sorting would reorder side-effect imports; keep authored order.
+  "assist": { "enabled": false }
+}

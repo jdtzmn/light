@@ -7,7 +7,10 @@ if (process.platform === 'darwin') {
   if (version !== '1.1.0') throw new Error(`Recheck the node-pty spawn-helper workaround for ${version}`);
   const helper = fileURLToPath(new URL(`prebuilds/darwin-${process.arch}/spawn-helper`, packageRoot));
   const stat = lstatSync(helper);
-  if (!stat.isFile() || realpathSync(helper) !== `${realpathSync(packageRoot)}/prebuilds/darwin-${process.arch}/spawn-helper`) {
+  if (
+    !stat.isFile() ||
+    realpathSync(helper) !== `${realpathSync(packageRoot)}/prebuilds/darwin-${process.arch}/spawn-helper`
+  ) {
     throw new Error('Expected the pinned node-pty spawn-helper to be a regular package-local file');
   }
   // node-pty 1.1.0 publishes this prebuild without its executable bit.

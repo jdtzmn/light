@@ -24,7 +24,9 @@ const current = () => als.getStore();
 const isolation = await installExtensionIsolation({ sessionOf: () => current()?.id });
 
 // LIGHT_SHARED_SESSION swaps in another per-session program (the broker tests' stub).
-const entry = process.env.LIGHT_SHARED_SESSION ? pathToFileURL(process.env.LIGHT_SHARED_SESSION) : new URL('./shared-session.mjs', import.meta.url);
+const entry = process.env.LIGHT_SHARED_SESSION
+  ? pathToFileURL(process.env.LIGHT_SHARED_SESSION)
+  : new URL('./shared-session.mjs', import.meta.url);
 const control = process.env.LIGHT_HOST_CONTROL;
 // shortcut: output while no client is attached is kept up to this cap, then dropped; the broker
 // redraws on attach anyway. Upgrade to backpressure if output loss ever matters.
@@ -37,33 +39,46 @@ const sessions = new Map();
 // which unwinds the session's code and is dropped wherever it lands (listener wrappers, the host's
 // crash handlers, main()'s rejection). shortcut: a broad catch in Pi or an extension can swallow it and
 // run on with the session gone (output is dropped); upgrade by checking `ended` at the call sites.
-class SessionExit extends Error { name = 'SessionExit'; }
+class SessionExit extends Error {
+  name = 'SessionExit';
+}
 
 // stdio: getters, so Pi's ProcessTerminal (which reads process.stdin/stdout at each call) and the
 // console reach the calling session's terminal. The real streams stay lazy, as Node keeps them.
 const realStdio = Object.getOwnPropertyDescriptors(process);
 for (const name of ['stdin', 'stdout', 'stderr']) {
-  Object.defineProperty(process, name, { configurable: true, enumerable: true, get: () => current()?.[name] ?? realStdio[name].get.call(process) });
+  Object.defineProperty(process, name, {
+    configurable: true,
+    enumerable: true,
+    get: () => current()?.[name] ?? realStdio[name].get.call(process),
+  });
 }
 // The console binds its streams on first use; make it follow process.stdout/stderr every time.
-for (const name of ['stdout', 'stderr']) Object.defineProperty(console, `_${name}`, { configurable: true, get: () => process[name] });
+for (const name of ['stdout', 'stderr'])
+  Object.defineProperty(console, `_${name}`, { configurable: true, get: () => process[name] });
 
 // env: each session gets the environment the broker sent, as a dedicated host or a worker would.
 // Children inherit it because child_process reads process.env when it builds their environment.
 const hostEnv = process.env;
 const envOf = () => current()?.env ?? hostEnv;
-process.env = new Proxy({}, {
-  get: (_, key) => envOf()[key],
-  set: (_, key, value) => { envOf()[key] = String(value); return true; },
-  has: (_, key) => key in envOf(),
-  deleteProperty: (_, key) => delete envOf()[key],
-  ownKeys: () => Reflect.ownKeys(envOf()),
-  getOwnPropertyDescriptor: (_, key) => {
-    const descriptor = Reflect.getOwnPropertyDescriptor(envOf(), key);
-    return descriptor && { ...descriptor, configurable: true };
+process.env = new Proxy(
+  {},
+  {
+    get: (_, key) => envOf()[key],
+    set: (_, key, value) => {
+      envOf()[key] = String(value);
+      return true;
+    },
+    has: (_, key) => key in envOf(),
+    deleteProperty: (_, key) => delete envOf()[key],
+    ownKeys: () => Reflect.ownKeys(envOf()),
+    getOwnPropertyDescriptor: (_, key) => {
+      const descriptor = Reflect.getOwnPropertyDescriptor(envOf(), key);
+      return descriptor && { ...descriptor, configurable: true };
+    },
+    defineProperty: (_, key, descriptor) => Reflect.defineProperty(envOf(), key, descriptor),
   },
-  defineProperty: (_, key, descriptor) => Reflect.defineProperty(envOf(), key, descriptor),
-});
+);
 
 // Pi writes its exit sequence with fs.writeSync(stdout.fd) and chalk sniffs tty.isatty(1).
 const writeSync = fs.writeSync;
@@ -150,8 +165,21 @@ function spawnSession({ session: id, args = [], cwd, env = hostEnv, columns = 80
   if (lease) env.PI_CODING_AGENT_SESSION_DIR = lease.directory;
   let resolveDone;
   const state = {
-    id, cwd, env, args: [...args], lease, listeners: [], client: undefined, pending: [], pendingBytes: 0,
-    waiters: new Set(), relaunch: undefined, ended: false, done: new Promise(resolve => { resolveDone = resolve; }),
+    id,
+    cwd,
+    env,
+    args: [...args],
+    lease,
+    listeners: [],
+    client: undefined,
+    pending: [],
+    pendingBytes: 0,
+    waiters: new Set(),
+    relaunch: undefined,
+    ended: false,
+    done: new Promise(resolve => {
+      resolveDone = resolve;
+    }),
     exit: code => {
       finish(state, Number(code ?? 0) || 0);
       throw new SessionExit();
@@ -180,10 +208,18 @@ function spawnSession({ session: id, args = [], cwd, env = hostEnv, columns = 80
 // A PTY's worth of terminal: one output (stdout and stderr share it), keyboard input, a size.
 function terminal(state, columns, rows) {
   const stdin = Object.assign(new Readable({ read() {} }), { isTTY: true, isRaw: false, fd: 0 });
-  stdin.setRawMode = mode => { stdin.isRaw = mode; return stdin; };
+  stdin.setRawMode = mode => {
+    stdin.isRaw = mode;
+    return stdin;
+  };
   stdin.ref = stdin.unref = () => stdin;
   const [stdout, stderr] = [1, 2].map(fd => {
-    const stream = new Writable({ write(chunk, _encoding, done) { output(state, chunk); done(); } });
+    const stream = new Writable({
+      write(chunk, _encoding, done) {
+        output(state, chunk);
+        done();
+      },
+    });
     Object.assign(stream, { isTTY: true, fd, columns, rows });
     stream.getWindowSize = () => [stream.columns, stream.rows];
     stream.getColorDepth = env => tty.WriteStream.prototype.getColorDepth.call(stream, env);
@@ -209,8 +245,12 @@ function attach(state, socket) {
   state.pending = [];
   state.pendingBytes = 0;
   // Keystrokes are delivered inside the session's store: pi-tui's input handlers run in the push.
-  socket.on('data', data => { if (!state.ended) als.run(state, () => state.stdin.push(data)); });
-  socket.on('close', () => { if (state.client === socket) state.client = undefined; });
+  socket.on('data', data => {
+    if (!state.ended) als.run(state, () => state.stdin.push(data));
+  });
+  socket.on('close', () => {
+    if (state.client === socket) state.client = undefined;
+  });
 }
 
 async function forward(state, op) {
@@ -230,8 +270,12 @@ function finish(state, code) {
   for (const [event, , wrapper] of state.listeners) removeListener.call(process, event, wrapper);
   state.listeners = [];
   state.stdin.push(null);
-  try { als.run(state, () => state.handle?.end?.()); } catch {}
-  void Promise.resolve().then(() => isolation.closeSession(state.id)).catch(() => {});
+  try {
+    als.run(state, () => state.handle?.end?.());
+  } catch {}
+  void Promise.resolve()
+    .then(() => isolation.closeSession(state.id))
+    .catch(() => {});
   state.lease?.db.close();
   state.client?.end();
   for (const socket of state.waiters) socket.end(`${JSON.stringify({ ok: true, exitCode: code })}\n`);
@@ -240,13 +284,16 @@ function finish(state, code) {
 
 // Without Pi's shutdown: stop its terminal and agent, then drop it.
 function kill(state) {
-  try { als.run(state, () => state.handle?.kill?.()); } catch {}
+  try {
+    als.run(state, () => state.handle?.kill?.());
+  } catch {}
   finish(state, 1);
 }
 
 async function handle(request, socket) {
   if (request.op === 'spawn') return spawnSession(request);
-  if (request.op === 'list') return { ok: true, sessions: [...sessions.keys()].map(session => ({ session, pid: process.pid })) };
+  if (request.op === 'list')
+    return { ok: true, sessions: [...sessions.keys()].map(session => ({ session, pid: process.pid })) };
   const state = sessions.get(request.session);
   if (!state) return { ok: false, renderer: 'exited', activity: 'idle', reason: 'unknown session' };
   switch (request.op) {
@@ -256,7 +303,8 @@ async function handle(request, socket) {
       return undefined;
     case 'resize':
       als.run(state, () => {
-        for (const stream of [state.stdout, state.stderr]) Object.assign(stream, { columns: request.columns, rows: request.rows });
+        for (const stream of [state.stdout, state.stderr])
+          Object.assign(stream, { columns: request.columns, rows: request.rows });
         state.stdout.emit('resize');
       });
       return { ok: true };
@@ -307,15 +355,17 @@ server.listen(control);
 let stopping = false;
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
   // Signal callbacks run in whichever store first set up the signal's handle; the quit flow is the host's.
-  process.on(signal, () => als.exit(async () => {
-    if (stopping) return;
-    stopping = true;
-    server.close();
-    const states = [...sessions.values()];
-    for (const state of states) void forward(state, 'quit');
-    const deadline = new Promise(resolve => setTimeout(resolve, SHUTDOWN_TIMEOUT).unref());
-    await Promise.race([Promise.all(states.map(state => state.done)), deadline]);
-    for (const state of sessions.values()) kill(state);
-    process.exit(0);
-  }));
+  process.on(signal, () =>
+    als.exit(async () => {
+      if (stopping) return;
+      stopping = true;
+      server.close();
+      const states = [...sessions.values()];
+      for (const state of states) void forward(state, 'quit');
+      const deadline = new Promise(resolve => setTimeout(resolve, SHUTDOWN_TIMEOUT).unref());
+      await Promise.race([Promise.all(states.map(state => state.done)), deadline]);
+      for (const state of sessions.values()) kill(state);
+      process.exit(0);
+    }),
+  );
 }

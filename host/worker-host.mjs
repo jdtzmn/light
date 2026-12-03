@@ -17,7 +17,9 @@ import { Worker } from 'node:worker_threads';
 import { acquireSlotLease } from '../storage/lease.mjs';
 
 // LIGHT_WORKER_SESSION swaps in another per-session program (the broker tests' stub).
-const entry = process.env.LIGHT_WORKER_SESSION ? pathToFileURL(process.env.LIGHT_WORKER_SESSION) : new URL('./worker-session.mjs', import.meta.url);
+const entry = process.env.LIGHT_WORKER_SESSION
+  ? pathToFileURL(process.env.LIGHT_WORKER_SESSION)
+  : new URL('./worker-session.mjs', import.meta.url);
 const control = process.env.LIGHT_HOST_CONTROL;
 // shortcut: output while no client is attached is kept up to this cap, then dropped; the broker
 // redraws on attach anyway. Upgrade to backpressure (pause the worker) if output loss ever matters.
@@ -38,8 +40,27 @@ function spawnSession({ session, args = [], cwd, env = process.env, columns = 80
     lease = acquireSlotLease(storage);
     env.PI_CODING_AGENT_SESSION_DIR = lease.directory;
   }
-  const worker = new Worker(entry, { argv: args, env, workerData: { cwd, columns, rows }, resourceLimits, stdin: true, stdout: true, stderr: true });
-  const state = { worker, lease, client: undefined, pending: [], pendingBytes: 0, replies: new Map(), serial: 0, exitCode: undefined, relaunch: undefined, waiters: new Set() };
+  const worker = new Worker(entry, {
+    argv: args,
+    env,
+    workerData: { cwd, columns, rows },
+    resourceLimits,
+    stdin: true,
+    stdout: true,
+    stderr: true,
+  });
+  const state = {
+    worker,
+    lease,
+    client: undefined,
+    pending: [],
+    pendingBytes: 0,
+    replies: new Map(),
+    serial: 0,
+    exitCode: undefined,
+    relaunch: undefined,
+    waiters: new Set(),
+  };
   sessions.set(session, state);
   // Like a PTY, stdout and stderr share the one terminal.
   for (const stream of [worker.stdout, worker.stderr]) stream.on('data', data => output(state, data));
@@ -58,7 +79,8 @@ function spawnSession({ session, args = [], cwd, env = process.env, columns = 80
   worker.on('exit', code => {
     state.exitCode = code;
     state.lease?.db.close();
-    for (const resolve of state.replies.values()) resolve({ ok: false, renderer: 'exited', activity: 'idle', reason: 'session exited' });
+    for (const resolve of state.replies.values())
+      resolve({ ok: false, renderer: 'exited', activity: 'idle', reason: 'session exited' });
     state.client?.end();
     for (const socket of state.waiters) socket.end(`${JSON.stringify({ ok: true, exitCode: code })}\n`);
     sessions.delete(session);
@@ -81,7 +103,9 @@ function attach(state, socket) {
   state.pending = [];
   state.pendingBytes = 0;
   socket.on('data', data => state.worker.stdin.write(data));
-  socket.on('close', () => { if (state.client === socket) state.client = undefined; });
+  socket.on('close', () => {
+    if (state.client === socket) state.client = undefined;
+  });
 }
 
 function forward(state, op) {
@@ -94,7 +118,11 @@ function forward(state, op) {
 
 async function handle(request, socket) {
   if (request.op === 'spawn') return spawnSession(request);
-  if (request.op === 'list') return { ok: true, sessions: [...sessions].map(([session, state]) => ({ session, threadId: state.worker.threadId })) };
+  if (request.op === 'list')
+    return {
+      ok: true,
+      sessions: [...sessions].map(([session, state]) => ({ session, threadId: state.worker.threadId })),
+    };
   const state = sessions.get(request.session);
   if (!state) return { ok: false, renderer: 'exited', activity: 'idle', reason: 'unknown session' };
   switch (request.op) {

@@ -11,7 +11,9 @@ case "$(uname -s)-$(uname -m)" in
   Darwin-x86_64) target=x86_64-apple-darwin ;;
   Linux-x86_64) target=x86_64-unknown-linux-gnu ;;
   Linux-aarch64 | Linux-arm64) target=aarch64-unknown-linux-gnu ;;
-  *) echo "light: unsupported platform $(uname -s) $(uname -m)" >&2; exit 1 ;;
+  *)
+    echo "light: unsupported platform $(uname -s) $(uname -m)" >&2; exit 1
+    ;;
 esac
 
 tmp=$(mktemp -d)

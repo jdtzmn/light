@@ -18,18 +18,35 @@ async function setup(t, env) {
   t.after(() => host.dispose());
   const start = async (label, extra = {}) => {
     const slot = sandbox.session(label);
-    const tty = await host.spawn(label, { ...slot, args: [...slot.args, '--extension', crash], env: { ...slot.env, ...extra } });
+    const tty = await host.spawn(label, {
+      ...slot,
+      args: [...slot.args, '--extension', crash],
+      env: { ...slot.env, ...extra },
+    });
     t.after(() => tty.dispose());
     await tty.waitForScreen(`${label} ready`, screen => has(screen, 'FIXTURE-READY'), { ms: 15000 });
-    await eventually(`${label} awake`, async () => (await tty.request('status')).renderer === 'awake' || undefined, { ms: 10000 });
+    await eventually(`${label} awake`, async () => (await tty.request('status')).renderer === 'awake' || undefined, {
+      ms: 10000,
+    });
     return Object.assign(tty, { slot });
   };
   return { sandbox, host, start };
 }
 
-const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const alive = pid => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
 
-for (const [mode, expected] of [['exit', 7], ['throw', 1], ['oom', 1]]) {
+for (const [mode, expected] of [
+  ['exit', 7],
+  ['throw', 1],
+  ['oom', 1],
+]) {
   test(`worker: /crash ${mode} ends only that session with code ${expected}`, { timeout: 60000 }, async t => {
     const { host, start } = await setup(t, { LIGHT_WORKER_HEAP_MB: '256' });
     const victim = await start('victim');
@@ -73,7 +90,16 @@ test('worker: wait reports a relaunch argv that resumes the session file', { tim
   const [line] = await once(createInterface({ input: socket }), 'line');
   const { relaunch } = JSON.parse(line);
   assert.equal(relaunch.session, tty.slot.historyPath);
-  assert.deepEqual(relaunch.args.slice(-8), ['--provider', 'light-fixture', '--model', 'synthetic-v1', '--thinking', 'off', '--session', tty.slot.historyPath]);
+  assert.deepEqual(relaunch.args.slice(-8), [
+    '--provider',
+    'light-fixture',
+    '--model',
+    'synthetic-v1',
+    '--thinking',
+    'off',
+    '--session',
+    tty.slot.historyPath,
+  ]);
   assert.equal(relaunch.args.filter(arg => arg === '--session').length, 1);
 });
 
@@ -83,6 +109,9 @@ test('worker: SIGTERM shuts every session down through Pi', { timeout: 30000 }, 
   process.kill(host.pid, 'SIGTERM');
   await eventually('host exit', () => !alive(host.pid) || undefined, { ms: 10000 });
   for (const tty of sessions) {
-    assert.ok(tty.slot.events().some(event => event.type === 'shutdown'), `${tty.slot.cwd} saw no session_shutdown`);
+    assert.ok(
+      tty.slot.events().some(event => event.type === 'shutdown'),
+      `${tty.slot.cwd} saw no session_shutdown`,
+    );
   }
 });

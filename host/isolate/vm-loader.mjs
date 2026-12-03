@@ -31,7 +31,9 @@ let sharedRoots = [];
 let infoOf = () => undefined;
 export function configure({ aliasTable, shared, info }) {
   aliases = Object.entries(aliasTable).sort((a, b) => b[0].length - a[0].length);
-  sharedRoots = shared.flatMap(root => [...new Set([root, fs.realpathSync(root)])]).map(root => `${root.replace(/\/$/, '')}/`);
+  sharedRoots = shared
+    .flatMap(root => [...new Set([root, fs.realpathSync(root)])])
+    .map(root => `${root.replace(/\/$/, '')}/`);
   if (info) infoOf = info;
 }
 
@@ -39,7 +41,10 @@ export function configure({ aliasTable, shared, info }) {
 // hands a TypeScript extension that Pi's own loader evaluates.
 export async function captureAliases(loadExtensions, dir) {
   const probe = path.join(dir, 'light-alias-probe.ts');
-  fs.writeFileSync(probe, 'export default function (pi: unknown) { (globalThis as any).__lightAliases = (require as any).options?.alias; }\n');
+  fs.writeFileSync(
+    probe,
+    'export default function (pi: unknown) { (globalThis as any).__lightAliases = (require as any).options?.alias; }\n',
+  );
   const loaded = await loadExtensions([probe], dir);
   fs.rmSync(probe, { force: true });
   const table = globalThis.__lightAliases;
@@ -57,7 +62,7 @@ function subpathImport(spec, parent) {
     if (!exists(pj)) continue;
     const imports = JSON.parse(fs.readFileSync(pj, 'utf8')).imports ?? {};
     for (const [key, target] of Object.entries(imports)) {
-      const t = typeof target === 'string' ? target : target?.import ?? target?.node ?? target?.default;
+      const t = typeof target === 'string' ? target : (target?.import ?? target?.node ?? target?.default);
       if (typeof t !== 'string') continue;
       const star = key.indexOf('*');
       if (star < 0 ? spec === key : spec.startsWith(key.slice(0, star)) && spec.endsWith(key.slice(star + 1)))
@@ -70,13 +75,23 @@ function tolerant(spec, parent) {
   if (spec.startsWith('#')) spec = subpathImport(spec, parent);
   if (!spec || (!spec.startsWith('.') && !path.isAbsolute(spec))) return undefined;
   const base = path.resolve(path.dirname(parent), spec);
-  const candidates = [base, ...TRY_EXTENSIONS.map(e => base + e), ...TRY_EXTENSIONS.map(e => path.join(base, `index${e}`))];
+  const candidates = [
+    base,
+    ...TRY_EXTENSIONS.map(e => base + e),
+    ...TRY_EXTENSIONS.map(e => path.join(base, `index${e}`)),
+  ];
   // jiti and TypeScript: './x.js' may name './x.ts'.
   const js = /\.(c|m)?js$/.exec(base);
   if (js) candidates.push(...['.ts', '.tsx', '.mts', '.cts'].map(e => base.slice(0, -js[0].length) + e));
   return candidates.find(c => fs.existsSync(c) && fs.statSync(c).isFile());
 }
-const exists = file => { try { return fs.statSync(file).isFile(); } catch { return false; } };
+const exists = file => {
+  try {
+    return fs.statSync(file).isFile();
+  } catch {
+    return false;
+  }
+};
 const resolutions = new Map();
 // -> { kind: 'builtin', name } | { kind: 'shared', target } | { kind: 'file', file }
 export function resolve(spec, parent, mode) {
@@ -94,15 +109,29 @@ function resolveUncached(spec, parent, mode) {
   if (spec.startsWith('file:')) spec = fileURLToPath(spec);
   // Relative paths: stat candidates first; Node's resolver reads process.cwd() for every miss (error message).
   let file = spec.startsWith('.') || path.isAbsolute(spec) ? tolerant(spec, parent) : undefined;
-  const viaImport = () => { const u = import.meta.resolve(spec, pathToFileURL(parent).href); return u.startsWith('file:') ? fileURLToPath(u) : undefined; };
+  const viaImport = () => {
+    const u = import.meta.resolve(spec, pathToFileURL(parent).href);
+    return u.startsWith('file:') ? fileURLToPath(u) : undefined;
+  };
   const viaRequire = () => createRequire(parent).resolve(spec);
-  if (!file) for (const attempt of mode === 'import' ? [viaImport, viaRequire] : [viaRequire, viaImport]) {
-    try { file = attempt(); if (file && exists(file)) break; file = undefined; } catch { file = undefined; }
-  }
+  if (!file)
+    for (const attempt of mode === 'import' ? [viaImport, viaRequire] : [viaRequire, viaImport]) {
+      try {
+        file = attempt();
+        if (file && exists(file)) break;
+        file = undefined;
+      } catch {
+        file = undefined;
+      }
+    }
   file ??= tolerant(spec, parent);
-  if (!file) throw Object.assign(new Error(`Cannot find module '${spec}' imported from ${parent}`), { code: 'ERR_MODULE_NOT_FOUND' });
+  if (!file)
+    throw Object.assign(new Error(`Cannot find module '${spec}' imported from ${parent}`), {
+      code: 'ERR_MODULE_NOT_FOUND',
+    });
   file = fs.realpathSync(file);
-  if (file.endsWith('.node') || sharedRoots.some(root => file.startsWith(root))) return { kind: 'shared', target: file };
+  if (file.endsWith('.node') || sharedRoots.some(root => file.startsWith(root)))
+    return { kind: 'shared', target: file };
   return { kind: 'file', file };
 }
 
@@ -137,11 +166,15 @@ const realFs = process.getBuiltinModule('fs');
 const realFsPromises = process.getBuiltinModule('fs/promises');
 const SKIP = new Set(['length', 'name', 'prototype', 'arguments', 'caller']);
 function bound(sid, pkg, fn) {
-  const wrapped = function (...args) { return withSid(sid, pkg, () => (new.target ? Reflect.construct(fn, args) : fn.apply(this, args))); };
-  for (const key of Reflect.ownKeys(fn)) if (!SKIP.has(key)) Object.defineProperty(wrapped, key, Reflect.getOwnPropertyDescriptor(fn, key));
+  const wrapped = function (...args) {
+    return withSid(sid, pkg, () => (new.target ? Reflect.construct(fn, args) : fn.apply(this, args)));
+  };
+  for (const key of Reflect.ownKeys(fn))
+    if (!SKIP.has(key)) Object.defineProperty(wrapped, key, Reflect.getOwnPropertyDescriptor(fn, key));
   return wrapped;
 }
-const pick = (mod, names, wrap) => Object.fromEntries(names.filter(n => typeof mod[n] === 'function').map(n => [n, wrap(mod[n])]));
+const pick = (mod, names, wrap) =>
+  Object.fromEntries(names.filter(n => typeof mod[n] === 'function').map(n => [n, wrap(mod[n])]));
 function builtinFor(S, pkg, name) {
   const key = `${pkg}\0${name}`;
   if (S.builtins.has(key)) return S.builtins.get(key);
@@ -149,30 +182,67 @@ function builtinFor(S, pkg, name) {
   const wrap = fn => bound(S.sid, pkg, fn);
   let value;
   switch (name) {
-    case 'process': value = b.process; break;
-    case 'console': value = b.console; break;
-    case 'timers': value = { ...realTimers, setTimeout: b.setTimeout, setInterval: b.setInterval, setImmediate: b.setImmediate }; break;
-    case 'timers/promises': value = { ...realTimersPromises, ...pick(realTimersPromises, ['setTimeout', 'setInterval', 'setImmediate'], wrap) }; break;
-    case 'child_process': value = { ...realChild, ...pick(realChild, Object.keys(realChild).filter(k => /^(spawn|exec|fork)/.test(k)), wrap) }; break;
-    case 'fs/promises': value = { ...realFsPromises, watch: wrap(realFsPromises.watch) }; break;
-    case 'fs': value = { ...realFs, ...pick(realFs, ['watch', 'watchFile', 'unwatchFile'], wrap), promises: builtinFor(S, pkg, 'fs/promises') }; break;
+    case 'process':
+      value = b.process;
+      break;
+    case 'console':
+      value = b.console;
+      break;
+    case 'timers':
+      value = { ...realTimers, setTimeout: b.setTimeout, setInterval: b.setInterval, setImmediate: b.setImmediate };
+      break;
+    case 'timers/promises':
+      value = {
+        ...realTimersPromises,
+        ...pick(realTimersPromises, ['setTimeout', 'setInterval', 'setImmediate'], wrap),
+      };
+      break;
+    case 'child_process':
+      value = {
+        ...realChild,
+        ...pick(
+          realChild,
+          Object.keys(realChild).filter(k => /^(spawn|exec|fork)/.test(k)),
+          wrap,
+        ),
+      };
+      break;
+    case 'fs/promises':
+      value = { ...realFsPromises, watch: wrap(realFsPromises.watch) };
+      break;
+    case 'fs':
+      value = {
+        ...realFs,
+        ...pick(realFs, ['watch', 'watchFile', 'unwatchFile'], wrap),
+        promises: builtinFor(S, pkg, 'fs/promises'),
+      };
+      break;
     // The constructor stays callable (new module.constructor(), Module._nodeModulePaths); createRequire is the session's.
-    case 'module': value = new Proxy(Module, { get: (target, k) => (k === 'createRequire' ? from => makeRequire(S, toPath(from)) : Reflect.get(target, k)) }); break;
+    case 'module':
+      value = new Proxy(Module, {
+        get: (target, k) => (k === 'createRequire' ? from => makeRequire(S, toPath(from)) : Reflect.get(target, k)),
+      });
+      break;
     // node: prefix: some built-ins (sqlite, test, sea) only exist under it.
-    default: value = process.getBuiltinModule(`node:${name}`);
+    default:
+      value = process.getBuiltinModule(`node:${name}`);
   }
-  if (value === undefined) throw Object.assign(new Error(`No such built-in module: ${name}`), { code: 'ERR_UNKNOWN_BUILTIN_MODULE' });
+  if (value === undefined)
+    throw Object.assign(new Error(`No such built-in module: ${name}`), { code: 'ERR_UNKNOWN_BUILTIN_MODULE' });
   S.builtins.set(key, value);
   return value;
 }
-const toPath = from => (from instanceof URL || String(from).startsWith('file:') ? fileURLToPath(from) : path.resolve(String(from)));
+const toPath = from =>
+  from instanceof URL || String(from).startsWith('file:') ? fileURLToPath(from) : path.resolve(String(from));
 // import of a built-in: Node's namespace shape (default plus named), seen through babel's __esModule.
 function builtinNamespace(S, pkg, name) {
   const key = `ns\0${pkg}\0${name}`;
   if (S.builtins.has(key)) return S.builtins.get(key);
   const value = builtinFor(S, pkg, name);
   const ns = { __proto__: null };
-  for (const k of Reflect.ownKeys(value)) if (typeof k === 'string' && k !== 'default') Object.defineProperty(ns, k, { enumerable: true, get: () => value[k] });
+  for (const k of Reflect.ownKeys(value))
+    if (typeof k === 'string' && k !== 'default')
+      Object.defineProperty(ns, k, { enumerable: true, get: () => value[k] });
   Object.defineProperty(ns, 'default', { enumerable: true, value });
   Object.defineProperty(ns, '__esModule', { value: true });
   S.builtins.set(key, ns);
@@ -183,13 +253,26 @@ function builtinNamespace(S, pkg, name) {
 const sessions = new Map(); // sid -> registry
 export function registry(sid) {
   let S = sessions.get(sid);
-  if (!S) sessions.set(sid, S = { sid, records: new Map(), evaluated: new Set(), requireCache: { __proto__: null }, builtins: new Map(), factories: new Map() });
+  if (!S) {
+    S = {
+      sid,
+      records: new Map(),
+      evaluated: new Set(),
+      requireCache: { __proto__: null },
+      builtins: new Map(),
+      factories: new Map(),
+    };
+    sessions.set(sid, S);
+  }
   return S;
 }
 // clearExtensionCache() in this session (its /reload): the next cached loads evaluate the extensions again.
 export function clearFactories(sid) {
   const S = sessions.get(sid);
-  if (S) { S.factories.clear(); S.cacheCwd = undefined; }
+  if (S) {
+    S.factories.clear();
+    S.cacheCwd = undefined;
+  }
 }
 export function close(sid) {
   const S = sessions.get(sid);
@@ -223,7 +306,16 @@ function newRecord(S, file, parent, records) {
 function run(S, rec, mode) {
   const m = rec.module;
   const fn = compile(rec.file, mode)(...bindings(S.sid, rec.pkg).list);
-  return fn.call(rec.format === 'cjs' ? m.exports : undefined, m.exports, m.require, m, rec.file, path.dirname(rec.file), specifier => importFrom(S, rec, specifier), specifier => resolveUrl(rec.file, specifier));
+  return fn.call(
+    rec.format === 'cjs' ? m.exports : undefined,
+    m.exports,
+    m.require,
+    m,
+    rec.file,
+    path.dirname(rec.file),
+    specifier => importFrom(S, rec, specifier),
+    specifier => resolveUrl(rec.file, specifier),
+  );
 }
 function resolveUrl(parent, specifier) {
   const r = resolve(specifier, parent, 'import');
@@ -231,7 +323,10 @@ function resolveUrl(parent, specifier) {
 }
 const finish = (rec, error) => {
   rec.module.loaded = true;
-  if (error) { rec.status = 'error'; rec.error = error; } else rec.status = 'done';
+  if (error) {
+    rec.status = 'error';
+    rec.error = error;
+  } else rec.status = 'done';
 };
 
 // require: synchronous; ESM-format files evaluate in sync mode (no top-level await, like Node's require(esm)).
@@ -247,7 +342,12 @@ function requireFile(S, file, parent) {
     if (rec.format === 'json') rec.module.exports = jsonFor(file);
     else run(S, rec, rec.format === 'cjs' ? 'cjs' : 'sync');
     finish(rec);
-  } catch (error) { finish(rec, error); records.delete(file); delete S.requireCache[file]; throw error; }
+  } catch (error) {
+    finish(rec, error);
+    records.delete(file);
+    delete S.requireCache[file];
+    throw error;
+  }
   return rec.module.exports;
 }
 function makeRequire(S, parentFile, rec) {
@@ -271,7 +371,10 @@ function makeRequire(S, parentFile, rec) {
 
 // import: asynchronous; a module still loading that is an ancestor of the importer is a cycle and yields its
 // partial exports (as babel/jiti do), otherwise the importer waits for it.
-const isAncestor = (rec, of) => { for (let r = of; r; r = r.parent) if (r === rec) return true; return false; };
+const isAncestor = (rec, of) => {
+  for (let r = of; r; r = r.parent) if (r === rec) return true;
+  return false;
+};
 async function importFile(S, file, parent, scope = parent?.scope) {
   const records = scopeOf(S, file, scope);
   let rec = records.get(file);
@@ -287,9 +390,18 @@ async function importFile(S, file, parent, scope = parent?.scope) {
   try {
     if (rec.format === 'json') rec.module.exports = jsonFor(file);
     else if (rec.format === 'cjs') run(S, rec, 'cjs');
-    else { rec.promise = run(S, rec, 'async'); await rec.promise; rec.promise = undefined; }
+    else {
+      rec.promise = run(S, rec, 'async');
+      await rec.promise;
+      rec.promise = undefined;
+    }
     finish(rec);
-  } catch (error) { finish(rec, error); records.delete(file); delete S.requireCache[file]; throw error; }
+  } catch (error) {
+    finish(rec, error);
+    records.delete(file);
+    delete S.requireCache[file];
+    throw error;
+  }
   return rec;
 }
 // What an importer sees of a module record.
@@ -300,7 +412,8 @@ function exportsFor(rec, importer) {
   if (rec.nodeView?.source === exports) return rec.nodeView.view;
   const view = { __proto__: null };
   if (rec.format === 'cjs' && exports && (typeof exports === 'object' || typeof exports === 'function')) {
-    for (const key of Object.keys(exports)) if (key !== 'default') Object.defineProperty(view, key, { enumerable: true, get: () => exports[key] });
+    for (const key of Object.keys(exports))
+      if (key !== 'default') Object.defineProperty(view, key, { enumerable: true, get: () => exports[key] });
   }
   Object.defineProperty(view, 'default', { enumerable: true, value: exports });
   Object.defineProperty(view, '__esModule', { value: true });
@@ -324,8 +437,16 @@ setDynamicImport(async (file, specifier) => {
   const value = await importFrom(S, { ...importer, native: true }, specifier);
   const names = Object.keys(value).filter(k => k !== '__esModule');
   if (!names.includes('default')) names.push('default');
-  const synthetic = new vm.SyntheticModule(names, function () { for (const n of names) this.setExport(n, n === 'default' && !('default' in value) ? value : value[n]); }, { identifier: `light:${specifier}` });
-  await synthetic.link(() => { throw new Error('unreachable'); });
+  const synthetic = new vm.SyntheticModule(
+    names,
+    function () {
+      for (const n of names) this.setExport(n, n === 'default' && !('default' in value) ? value : value[n]);
+    },
+    { identifier: `light:${specifier}` },
+  );
+  await synthetic.link(() => {
+    throw new Error('unreachable');
+  });
   await synthetic.evaluate();
   return synthetic;
 });
@@ -334,14 +455,21 @@ setDynamicImport(async (file, specifier) => {
 // with Pi's factory cache kept per session: cached loads (a cacheToken) hit until the session clears it or its cwd changes.
 export async function loadFactory(sid, extensionPath, cacheToken) {
   const S = registry(sid);
-  if (cacheToken && S.cacheCwd !== cacheToken.cwd) { S.factories.clear(); S.cacheCwd = cacheToken.cwd; }
+  if (cacheToken && S.cacheCwd !== cacheToken.cwd) {
+    S.factories.clear();
+    S.cacheCwd = cacheToken.cwd;
+  }
   const cached = cacheToken && S.factories.get(extensionPath);
   if (cached) return cached;
   const file = fs.realpathSync(extensionPath);
   const rec = await importFile(S, file, undefined, new Map());
   const exports = rec.module.exports;
-  const factory = exports?.__esModule || (exports && typeof exports === 'object' && 'default' in exports) ? exports.default ?? exports : exports;
-  if (typeof factory !== 'function') throw new Error(`Extension does not export a valid factory function: ${extensionPath}`);
+  const factory =
+    exports?.__esModule || (exports && typeof exports === 'object' && 'default' in exports)
+      ? (exports.default ?? exports)
+      : exports;
+  if (typeof factory !== 'function')
+    throw new Error(`Extension does not export a valid factory function: ${extensionPath}`);
   if (cacheToken) S.factories.set(extensionPath, factory);
   return factory;
 }

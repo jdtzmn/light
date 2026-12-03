@@ -1,5 +1,12 @@
 // Registers one of everything the differential test compares.
-const tool = name => ({ name, description: name, parameters: { type: 'object', properties: {} }, async execute() { return { content: [] }; } });
+const tool = name => ({
+  name,
+  description: name,
+  parameters: { type: 'object', properties: {} },
+  async execute() {
+    return { content: [] };
+  },
+});
 
 export default function (pi) {
   pi.registerTool(tool('alpha'));

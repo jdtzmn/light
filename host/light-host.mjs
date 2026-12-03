@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Per-session entry the broker runs on a PTY: stock Pi plus a control socket on LIGHT_HOST_CONTROL.
-const bundle = new URL('./', import.meta.resolve('@earendil-works/pi-coding-agent')).href + 'bundle/';
+const bundle = `${new URL('./', import.meta.resolve('@earendil-works/pi-coding-agent')).href}bundle/`;
 const control = process.env.LIGHT_HOST_CONTROL;
 const storage = process.env.LIGHT_STORAGE_ROOT;
 

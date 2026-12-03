@@ -16,12 +16,17 @@ test('harness rejects misrouted cells and duplicate submits', () => {
   ];
   const request = { type: 'request', marker: 'Marker', afterTool: false };
   assertTurn(history, [request], 'fast', 'Marker');
-  assert.throws(() => assertTurn(history, [request, request], 'fast', 'Marker'), /duplicate or missing provider submit/);
+  assert.throws(
+    () => assertTurn(history, [request, request], 'fast', 'Marker'),
+    /duplicate or missing provider submit/,
+  );
   assert.throws(() => assertTurn([...history, history[0]], [request], 'fast', 'Marker'), /deep-equal/);
 });
 
 for (const profile of profiles) {
   for (const scenario of Object.keys(scenarios)) {
-    test(`${target}/${profile}/${scenario}`, async () => { await replay(scenario, target, seed, profile); });
+    test(`${target}/${profile}/${scenario}`, async () => {
+      await replay(scenario, target, seed, profile);
+    });
   }
 }

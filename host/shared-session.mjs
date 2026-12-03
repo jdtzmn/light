@@ -32,7 +32,11 @@ export default async function setup(als) {
       for (const session of live) {
         const mode = session.controller.mode;
         if (session.controller.renderer !== 'awake') continue;
-        als.run(session, () => { mode.ui.invalidate(); mode.updateEditorBorderColor(); mode.ui.requestRender(); });
+        als.run(session, () => {
+          mode.ui.invalidate();
+          mode.updateEditorBorderColor();
+          mode.ui.requestRender();
+        });
       }
     });
   };
@@ -56,7 +60,10 @@ export default async function setup(als) {
   for (const name of ['appendModelChange', 'appendThinkingLevelChange']) {
     const append = SessionManager.prototype[name];
     // The session sets the new value around the append; report once that call has finished.
-    SessionManager.prototype[name] = function (...args) { setImmediate(reportRelaunch); return append.apply(this, args); };
+    SessionManager.prototype[name] = function (...args) {
+      setImmediate(reportRelaunch);
+      return append.apply(this, args);
+    };
   }
 
   return state => {
@@ -64,11 +71,16 @@ export default async function setup(als) {
     live.add(state);
     setupCli();
     // main() returns only for one-shot modes (print, --help); interactive sessions leave via process.exit.
-    main([...state.args]).then(() => process.exit(), error => {
-      if (error?.name === 'SessionExit') return;
-      process.stderr.write(`${error?.stack ?? error}\n`);
-      process.exit(1);
-    }).catch(() => {});
+    main([...state.args])
+      .then(
+        () => process.exit(),
+        error => {
+          if (error?.name === 'SessionExit') return;
+          process.stderr.write(`${error?.stack ?? error}\n`);
+          process.exit(1);
+        },
+      )
+      .catch(() => {});
     return {
       dispatch: op => state.controller.dispatch(op),
       // Forced end: stop the terminal and the agent without Pi's shutdown (no session_shutdown).

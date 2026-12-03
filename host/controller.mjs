@@ -21,14 +21,19 @@ export class HostController {
     this.mode = mode;
     const set = mode.setExtensionWidget.bind(mode);
     const clear = mode.clearExtensionWidgets.bind(mode);
-    this.showWidgets = () => { for (const [key, args] of this.widgets) set(key, ...args); };
+    this.showWidgets = () => {
+      for (const [key, args] of this.widgets) set(key, ...args);
+    };
     this.hideWidgets = clear;
     mode.setExtensionWidget = (key, content, options) => {
       if (content === undefined) this.widgets.delete(key);
       else this.widgets.set(key, [content, options]);
       if (this.renderer !== 'napped') set(key, content, options);
     };
-    mode.clearExtensionWidgets = () => { this.widgets.clear(); clear(); };
+    mode.clearExtensionWidgets = () => {
+      this.widgets.clear();
+      clear();
+    };
     // Launch notices (managed tool warnings, scope notices) sit above the transcript and are not in the session.
     const renderInitial = mode.renderInitialMessages.bind(mode);
     mode.renderInitialMessages = () => {
@@ -48,7 +53,9 @@ export class HostController {
     return { ok: true, renderer: this.renderer, activity, ...(reason ? { reason } : {}) };
   }
 
-  refuse(reason) { return { ...this.status(), ok: false, reason }; }
+  refuse(reason) {
+    return { ...this.status(), ok: false, reason };
+  }
 
   nap() {
     const mode = this.mode;
@@ -184,19 +191,27 @@ export class HostController {
       this.restoreInput();
       this.restoreOutput();
     }
-    setImmediate(() => this.mode ? void this.mode.shutdown() : process.exit(0));
+    setImmediate(() => (this.mode ? void this.mode.shutdown() : process.exit(0)));
     return result;
   }
 
   dispatch(op) {
     const run = () => {
       switch (op) {
-        case 'status': return this.status();
-        case 'redraw': this.reattach(); return this.status();
-        case 'nap': return this.nap();
-        case 'wake': case 'focus': return this.wake();
-        case 'quit': return this.quit();
-        default: return this.refuse(`unknown op ${op}`);
+        case 'status':
+          return this.status();
+        case 'redraw':
+          this.reattach();
+          return this.status();
+        case 'nap':
+          return this.nap();
+        case 'wake':
+        case 'focus':
+          return this.wake();
+        case 'quit':
+          return this.quit();
+        default:
+          return this.refuse(`unknown op ${op}`);
       }
     };
     const result = this.serial.then(run);

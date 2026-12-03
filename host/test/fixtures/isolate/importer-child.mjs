@@ -7,18 +7,31 @@ import { installExtensionImporter, IMPORTER_SYMBOL, loaderFileUrl } from '../../
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'light-importer-'));
 const file = path.join(dir, 'ext.mjs');
-const tool = name => ({ name, description: name, parameters: { type: 'object', properties: {} }, async execute() { return { content: [] }; } });
+const tool = name => ({
+  name,
+  description: name,
+  parameters: { type: 'object', properties: {} },
+  async execute() {
+    return { content: [] };
+  },
+});
 fs.writeFileSync(file, `export default pi => pi.registerTool(${JSON.stringify(tool('from_file'))});`);
 
 const calls = [];
 const fromImporter = pi => pi.registerTool(tool('from_importer'));
-let current = async resolvedPath => { calls.push(resolvedPath); return fromImporter; };
+let current = async resolvedPath => {
+  calls.push(resolvedPath);
+  return fromImporter;
+};
 installExtensionImporter((...args) => current(...args));
 
 const { loadExtensionsCached } = await import(loaderFileUrl());
 
 const load = async () => {
-  const { extensions: [ext], errors } = await loadExtensionsCached([file], dir);
+  const {
+    extensions: [ext],
+    errors,
+  } = await loadExtensionsCached([file], dir);
   if (!ext) return { errors };
   return { path: ext.path, resolvedPath: ext.resolvedPath, tools: [...ext.tools.keys()] };
 };

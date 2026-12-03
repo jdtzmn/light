@@ -1,11 +1,17 @@
 //! A shard process running several sessions: one Node worker each (host/worker-host.mjs), or all on
 //! one thread (host/shared-host.mjs). Both speak the same control protocol.
-use super::{host::{self, Host, Model, Prepared}, private};
+use super::{
+    host::{self, Host, Model, Prepared},
+    private,
+};
 use serde_json::{Value, json};
 use std::{
     fs,
     io::{self, BufRead, BufReader, Read, Write},
-    os::unix::{net::{SocketAddr, UnixStream}, process::CommandExt},
+    os::unix::{
+        net::{SocketAddr, UnixStream},
+        process::CommandExt,
+    },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::mpsc::{self, Receiver, TryRecvError},
@@ -30,20 +36,41 @@ impl Shard {
         let mut command = Command::new(&host.node);
         // The shared host's extension isolation (host/isolate/index.mjs) needs these Node flags.
         if host.model == Model::Shared {
-            command.args(["--experimental-vm-modules", "--experimental-import-meta-resolve", "--no-warnings=ExperimentalWarning"]);
+            command.args([
+                "--experimental-vm-modules",
+                "--experimental-import-meta-resolve",
+                "--no-warnings=ExperimentalWarning",
+            ]);
         }
         // Its own process group: a terminal signal aimed at lightd does not reach the sessions.
-        command.arg(&host.script).env_clear().env("LIGHT_HOST_CONTROL", &control).process_group(0)
-            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::inherit());
-        if let Some(limit) = std::env::var_os("LIGHT_WORKER_HEAP_MB") { command.env("LIGHT_WORKER_HEAP_MB", limit); }
+        command
+            .arg(&host.script)
+            .env_clear()
+            .env("LIGHT_HOST_CONTROL", &control)
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit());
+        if let Some(limit) = std::env::var_os("LIGHT_WORKER_HEAP_MB") {
+            command.env("LIGHT_WORKER_HEAP_MB", limit);
+        }
         // Not waited for here: the shared host loads Pi before it listens, seconds the broker keeps serving through.
-        Ok(Self { child: command.spawn()?, control, ready: false, deadline: Instant::now() + START_TIMEOUT })
+        Ok(Self {
+            child: command.spawn()?,
+            control,
+            ready: false,
+            deadline: Instant::now() + START_TIMEOUT,
+        })
     }
 
     /// Whether the shard listens yet; an error once it has missed its start deadline.
     pub fn poll(&mut self) -> io::Result<bool> {
-        if !self.ready && UnixStream::connect(&self.control).is_ok() { self.ready = true; }
-        if !self.ready && Instant::now() >= self.deadline { return Err(io::Error::other("worker host did not start")); }
+        if !self.ready && UnixStream::connect(&self.control).is_ok() {
+            self.ready = true;
+        }
+        if !self.ready && Instant::now() >= self.deadline {
+            return Err(io::Error::other("worker host did not start"));
+        }
         Ok(self.ready)
     }
 
@@ -67,9 +94,19 @@ impl Shard {
 
     /// Starts a session in this shard and connects its terminal and exit reports.
     pub fn spawn(&self, id: &str, launch: &Prepared, argv: &[String]) -> io::Result<Remote> {
-        let reply = host::exchange(&self.control, &json!({"op":"spawn", "session":id, "args":argv, "cwd":launch.cwd,
-            "env":launch.env, "columns":launch.size.cols, "rows":launch.size.rows, "storage":launch.storage}))?;
-        if reply["ok"] != true { return Err(io::Error::other(reply["reason"].as_str().unwrap_or("worker host refused spawn").to_owned())); }
+        let reply = host::exchange(
+            &self.control,
+            &json!({"op":"spawn", "session":id, "args":argv, "cwd":launch.cwd,
+            "env":launch.env, "columns":launch.size.cols, "rows":launch.size.rows, "storage":launch.storage}),
+        )?;
+        if reply["ok"] != true {
+            return Err(io::Error::other(
+                reply["reason"]
+                    .as_str()
+                    .unwrap_or("worker host refused spawn")
+                    .to_owned(),
+            ));
+        }
         // Ask for the exit report before attaching: the host has the wait request before any input that ends the
         // session, which would otherwise race it and leave the wait for an unknown session.
         let wait = self.connect(&json!({"op":"wait", "session":id}))?;
@@ -79,7 +116,9 @@ impl Shard {
         let mut line = Vec::new();
         let mut byte = [0];
         while byte[0] != b'\n' {
-            if (&stream).read(&mut byte)? == 0 || line.len() > 4096 { return Err(io::ErrorKind::UnexpectedEof.into()); }
+            if (&stream).read(&mut byte)? == 0 || line.len() > 4096 {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
             line.push(byte[0]);
         }
         if serde_json::from_slice::<Value>(&line).map_err(io::Error::other)?["ok"] != true {
@@ -90,25 +129,41 @@ impl Shard {
         let (sender, events) = mpsc::channel();
         thread::Builder::new().name("light-shard-wait".into()).spawn(move || {
             for line in BufReader::new(wait).lines() {
-                let Ok(value) = line.and_then(|line| serde_json::from_str::<Value>(&line).map_err(io::Error::other)) else { break };
+                let Ok(value) = line.and_then(|line| serde_json::from_str::<Value>(&line).map_err(io::Error::other))
+                else {
+                    break;
+                };
                 let event = match (&value["relaunch"], value["exitCode"].as_i64()) {
-                    (Value::Object(relaunch), _) => match (relaunch.get("session").and_then(Value::as_str), serde_json::from_value(relaunch["args"].clone())) {
+                    (Value::Object(relaunch), _) => match (
+                        relaunch.get("session").and_then(Value::as_str),
+                        serde_json::from_value(relaunch["args"].clone()),
+                    ) {
                         (Some(session), Ok(args)) => Event::Relaunch(session.into(), args),
                         _ => continue,
                     },
                     (_, Some(code)) => Event::Exit(code as i32),
                     _ => Event::Exit(1),
                 };
-                if sender.send(event).is_err() { break; }
+                if sender.send(event).is_err() {
+                    break;
+                }
             }
         })?;
-        Ok(Remote { stream, events, relaunch: None, exit: None })
+        Ok(Remote {
+            stream,
+            events,
+            relaunch: None,
+            exit: None,
+        })
     }
 
     fn connect(&self, request: &Value) -> io::Result<UnixStream> {
         let mut stream = UnixStream::connect(&self.control)?;
         if !private::own_peer(&stream) {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "invalid host socket peer"));
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "invalid host socket peer",
+            ));
         }
         stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
         stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT))?;
@@ -157,6 +212,9 @@ impl Remote {
     /// The relaunch argv, if the session has a file on disk to resume from.
     pub fn resumable(&mut self) -> Option<&[String]> {
         self.exit_code();
-        self.relaunch.as_ref().filter(|(session, _)| Path::new(session).is_file()).map(|(_, args)| args.as_slice())
+        self.relaunch
+            .as_ref()
+            .filter(|(session, _)| Path::new(session).is_file())
+            .map(|(_, args)| args.as_slice())
     }
 }

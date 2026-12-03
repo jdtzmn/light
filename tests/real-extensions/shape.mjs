@@ -18,9 +18,13 @@ export function compare(reference, actual) {
   const diffs = [];
   for (let i = 0; i < Math.max(reference.length, actual.length); i++) {
     const [a, b] = [reference[i], actual[i]];
-    if (!a || !b || a.path !== b.path) { diffs.push({ index: i, reference: a?.path, actual: b?.path }); continue; }
+    if (!a || !b || a.path !== b.path) {
+      diffs.push({ index: i, reference: a?.path, actual: b?.path });
+      continue;
+    }
     for (const field of FIELDS) {
-      if (JSON.stringify(a[field]) !== JSON.stringify(b[field])) diffs.push({ path: a.path, field, reference: a[field], actual: b[field] });
+      if (JSON.stringify(a[field]) !== JSON.stringify(b[field]))
+        diffs.push({ path: a.path, field, reference: a[field], actual: b[field] });
     }
   }
   return diffs;

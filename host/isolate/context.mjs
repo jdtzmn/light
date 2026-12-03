@@ -6,4 +6,6 @@ export const als = new AsyncLocalStorage();
 
 let current = () => als.getStore()?.session;
 export const sessionOf = () => current();
-export function setSessionOf(fn) { current = fn; }
+export function setSessionOf(fn) {
+  current = fn;
+}

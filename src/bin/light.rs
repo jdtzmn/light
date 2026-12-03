@@ -53,11 +53,17 @@ fn run() -> io::Result<u8> {
         None
     };
 
-    let expected = match op.as_deref() { Some("new" | "attach") => "grant", Some("list") => "list", _ => "ok" };
+    let expected = match op.as_deref() {
+        Some("new" | "attach") => "grant",
+        Some("list") => "list",
+        _ => "ok",
+    };
     let (socket, response) = exchange(&request, expected)?;
     if let Some((tty, size, id_fd)) = attachment {
         let grant = response;
-        let id = grant["id"].as_str().filter(|id| !id.is_empty() && !id.chars().any(char::is_control))
+        let id = grant["id"]
+            .as_str()
+            .filter(|id| !id.is_empty() && !id.chars().any(char::is_control))
             .ok_or_else(|| protocol("invalid attachment ID in grant"))?;
         if op.as_deref() == Some("attach") && Some(id) != request["id"].as_str() {
             return Err(protocol("unexpected attachment ID in grant"));
@@ -71,7 +77,9 @@ fn run() -> io::Result<u8> {
 
     if op.as_deref() == Some("list") {
         let valid = response["sessions"].as_array().is_some_and(|sessions| {
-            sessions.iter().all(|session| session["id"].as_str().is_some_and(|id| !id.is_empty()))
+            sessions
+                .iter()
+                .all(|session| session["id"].as_str().is_some_and(|id| !id.is_empty()))
         });
         if !valid {
             return Err(protocol("invalid sessions in list response"));
@@ -87,7 +95,10 @@ fn run() -> io::Result<u8> {
 fn launch(args: impl Iterator<Item = OsString>) -> io::Result<Value> {
     fn utf8(value: OsString) -> io::Result<String> {
         value.into_string().map_err(|_| {
-            io::Error::new(io::ErrorKind::InvalidInput, "launch cwd, arguments and environment must be UTF-8")
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "launch cwd, arguments and environment must be UTF-8",
+            )
         })
     }
 
@@ -103,15 +114,24 @@ fn launch(args: impl Iterator<Item = OsString>) -> io::Result<Value> {
 }
 
 fn id_fd() -> io::Result<Option<fs::File>> {
-    let Some(value) = env::var_os("LIGHT_ID_FD") else { return Ok(None) };
-    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "LIGHT_ID_FD must name an open, writable, non-terminal fd >= 3");
-    let fd: RawFd = value.to_str().filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
-        .and_then(|s| s.parse().ok()).filter(|&fd| fd >= 3).ok_or_else(invalid)?;
+    let Some(value) = env::var_os("LIGHT_ID_FD") else {
+        return Ok(None);
+    };
+    let invalid = || {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "LIGHT_ID_FD must name an open, writable, non-terminal fd >= 3",
+        )
+    };
+    let fd: RawFd = value
+        .to_str()
+        .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|s| s.parse().ok())
+        .filter(|&fd| fd >= 3)
+        .ok_or_else(invalid)?;
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
     let access = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-    if flags == -1 || access == -1 || access & libc::O_ACCMODE == libc::O_RDONLY
-        || unsafe { libc::isatty(fd) } == 1
-    {
+    if flags == -1 || access == -1 || access & libc::O_ACCMODE == libc::O_RDONLY || unsafe { libc::isatty(fd) } == 1 {
         return Err(invalid());
     }
     if unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) } == -1 {
@@ -146,14 +166,24 @@ fn connect() -> io::Result<UnixStream> {
     let directory = fs::symlink_metadata(path.parent().expect("validated socket parent"))?;
     let node = fs::symlink_metadata(&path)?;
     let uid = unsafe { libc::geteuid() };
-    if !directory.is_dir() || directory.uid() != uid || directory.mode() & 0o077 != 0
-        || !node.file_type().is_socket() || node.uid() != uid || node.mode() & 0o077 != 0
+    if !directory.is_dir()
+        || directory.uid() != uid
+        || directory.mode() & 0o077 != 0
+        || !node.file_type().is_socket()
+        || node.uid() != uid
+        || node.mode() & 0o077 != 0
     {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "light requires a same-user socket in a private directory"));
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "light requires a same-user socket in a private directory",
+        ));
     }
     let socket = UnixStream::connect(&path)?;
     if peer_uid(&socket)? != uid {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "light broker is not running as the current user"));
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "light broker is not running as the current user",
+        ));
     }
     let timeout = Some(Duration::from_secs(5));
     socket.set_read_timeout(timeout)?;
@@ -161,7 +191,13 @@ fn connect() -> io::Result<UnixStream> {
     Ok(socket)
 }
 
-#[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
 fn peer_uid(socket: &UnixStream) -> io::Result<libc::uid_t> {
     let (mut uid, mut gid) = (0, 0);
     if unsafe { libc::getpeereid(socket.as_raw_fd(), &mut uid, &mut gid) } == -1 {
@@ -174,7 +210,16 @@ fn peer_uid(socket: &UnixStream) -> io::Result<libc::uid_t> {
 fn peer_uid(socket: &UnixStream) -> io::Result<libc::uid_t> {
     let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
     let mut len = std::mem::size_of_val(&cred) as libc::socklen_t;
-    if unsafe { libc::getsockopt(socket.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&mut cred as *mut libc::ucred).cast(), &mut len) } == -1 {
+    if unsafe {
+        libc::getsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut cred as *mut libc::ucred).cast(),
+            &mut len,
+        )
+    } == -1
+    {
         return Err(io::Error::last_os_error());
     }
     if len as usize != std::mem::size_of_val(&cred) {
@@ -183,13 +228,26 @@ fn peer_uid(socket: &UnixStream) -> io::Result<libc::uid_t> {
     Ok(cred.uid)
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly")))]
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+)))]
 fn peer_uid(_: &UnixStream) -> io::Result<libc::uid_t> {
-    Err(io::Error::new(io::ErrorKind::Unsupported, "cannot authenticate a local broker on this platform"))
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "cannot authenticate a local broker on this platform",
+    ))
 }
 
 fn response(socket: &mut UnixStream, expected: &str) -> io::Result<Value> {
-    expect(wire::read_frame(socket)?.ok_or_else(|| protocol("broker disconnected"))?, expected)
+    expect(
+        wire::read_frame(socket)?.ok_or_else(|| protocol("broker disconnected"))?,
+        expected,
+    )
 }
 
 fn expect(frame: Value, expected: &str) -> io::Result<Value> {

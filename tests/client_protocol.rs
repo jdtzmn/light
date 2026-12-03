@@ -34,8 +34,14 @@ impl Broker {
 
     fn client(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_light"));
-        command.env_clear().env("LIGHT_SOCKET", self.dir.join("s")).current_dir(&self.dir)
-            .args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        command
+            .env_clear()
+            .env("LIGHT_SOCKET", self.dir.join("s"))
+            .current_dir(&self.dir)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         command
     }
 
@@ -99,7 +105,18 @@ impl Pty {
     fn open() -> Self {
         let (mut master, mut slave) = (-1, -1);
         let mut size = window(84, 26);
-        assert_eq!(unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), &mut size) }, 0);
+        assert_eq!(
+            unsafe {
+                libc::openpty(
+                    &mut master,
+                    &mut slave,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    &raw mut size,
+                )
+            },
+            0
+        );
         for fd in [master, slave] {
             assert_ne!(unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) }, -1);
         }
@@ -113,11 +130,16 @@ impl Pty {
                 sink.lock().unwrap().extend(&buf[..count]);
             }
         });
-        Self { master, slave: unsafe { File::from_raw_fd(slave) }, output }
+        Self {
+            master,
+            slave: unsafe { File::from_raw_fd(slave) },
+            output,
+        }
     }
 
     fn spawn(&self, cmd: &mut Command, notification: Option<RawFd>) -> Client {
-        cmd.stdin(self.slave.try_clone().unwrap()).stdout(self.slave.try_clone().unwrap());
+        cmd.stdin(self.slave.try_clone().unwrap())
+            .stdout(self.slave.try_clone().unwrap());
         if notification.is_some() {
             cmd.env("LIGHT_ID_FD", NOTIFY_FD.to_string());
         }
@@ -126,7 +148,9 @@ impl Pty {
                 if libc::setsid() == -1 || libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY as libc::c_ulong, 0) == -1 {
                     return Err(io::Error::last_os_error());
                 }
-                if let Some(fd) = notification && libc::dup2(fd, NOTIFY_FD) == -1 {
+                if let Some(fd) = notification
+                    && libc::dup2(fd, NOTIFY_FD) == -1
+                {
                     return Err(io::Error::last_os_error());
                 }
                 Ok(())
@@ -149,12 +173,29 @@ impl Pty {
     fn assert_restored(&self, saved: libc::termios) {
         let mode = self.mode();
         // The kernel sets PENDIN when canonical mode is restored; it is not part of the saved mode.
-        assert_eq!((mode.c_iflag, mode.c_oflag, mode.c_cflag, mode.c_lflag & !libc::PENDIN, mode.c_cc),
-            (saved.c_iflag, saved.c_oflag, saved.c_cflag, saved.c_lflag & !libc::PENDIN, saved.c_cc));
+        assert_eq!(
+            (
+                mode.c_iflag,
+                mode.c_oflag,
+                mode.c_cflag,
+                mode.c_lflag & !libc::PENDIN,
+                mode.c_cc
+            ),
+            (
+                saved.c_iflag,
+                saved.c_oflag,
+                saved.c_cflag,
+                saved.c_lflag & !libc::PENDIN,
+                saved.c_cc
+            )
+        );
     }
 
     fn resize(&self, cols: u16, rows: u16) {
-        assert_eq!(unsafe { libc::ioctl(self.slave.as_raw_fd(), libc::TIOCSWINSZ, &window(cols, rows)) }, 0);
+        assert_eq!(
+            unsafe { libc::ioctl(self.slave.as_raw_fd(), libc::TIOCSWINSZ, &window(cols, rows)) },
+            0
+        );
     }
 
     fn output_through(&mut self, token: &[u8]) -> Vec<u8> {
@@ -172,12 +213,21 @@ impl Pty {
 }
 
 fn window(cols: u16, rows: u16) -> libc::winsize {
-    libc::winsize { ws_col: cols, ws_row: rows, ws_xpixel: 0, ws_ypixel: 0 }
+    libc::winsize {
+        ws_col: cols,
+        ws_row: rows,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    }
 }
 
 fn ready(fd: RawFd, events: libc::c_short) {
     let mut fd = libc::pollfd { fd, events, revents: 0 };
-    assert_eq!(unsafe { libc::poll(&mut fd, 1, WAIT.as_millis() as i32) }, 1, "fixture I/O deadline");
+    assert_eq!(
+        unsafe { libc::poll(&mut fd, 1, WAIT.as_millis() as i32) },
+        1,
+        "fixture I/O deadline"
+    );
 }
 
 fn until(mut predicate: impl FnMut() -> bool) {
@@ -201,7 +251,12 @@ fn grant(socket: &mut UnixStream) {
 }
 
 fn code(output: Output, expected: i32) {
-    assert_eq!(output.status.code(), Some(expected), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(
+        output.status.code(),
+        Some(expected),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[test]
@@ -209,9 +264,17 @@ fn list_and_every_control_keep_broker_json() {
     let broker = Broker::fixture();
     for op in ["list", "status", "detach", "kill", "nap", "wake"] {
         let (args, request, reply) = if op == "list" {
-            (vec![op], json!({"op":op}), json!({"op":"list", "sessions":[{"id":"slot-A", "state":"detached"}]}))
+            (
+                vec![op],
+                json!({"op":op}),
+                json!({"op":"list", "sessions":[{"id":"slot-A", "state":"detached"}]}),
+            )
         } else {
-            (vec![op, "slot-A"], json!({"op":op, "id":"slot-A"}), json!({"op":"ok", "id":"slot-A", "detail":"retained"}))
+            (
+                vec![op, "slot-A"],
+                json!({"op":op, "id":"slot-A"}),
+                json!({"op":"ok", "id":"slot-A", "detail":"retained"}),
+            )
         };
         let client = Client::spawn(&mut broker.client(&args));
         let (mut socket, received) = broker.request();
@@ -289,14 +352,18 @@ fn new_keeps_argv_and_bytes_sizes_and_id_notification_separate() {
     let (mut id_reader, id_writer) = UnixStream::pair().unwrap();
     id_reader.set_read_timeout(Some(WAIT)).unwrap();
     let mut cmd = broker.client(&["new", "--", "--model", "fixture model", "", "--", "@one"]);
-    cmd.env("OSC7577_TOKEN", "synthetic-local-only").env("SYNTHETIC_ENV", "launch value");
+    cmd.env("OSC7577_TOKEN", "synthetic-local-only")
+        .env("SYNTHETIC_ENV", "launch value");
     let client = pty.spawn(&mut cmd, Some(id_writer.as_raw_fd()));
     drop(id_writer);
     let (mut socket, request) = broker.request();
     assert_eq!(request["op"], "create");
     assert_eq!(request["cwd"], broker.dir.canonicalize().unwrap().to_str().unwrap());
     assert_eq!(request["argv"], json!(["--model", "fixture model", "", "--", "@one"]));
-    assert_eq!((request["cols"].as_u64(), request["rows"].as_u64()), (Some(84), Some(26)));
+    assert_eq!(
+        (request["cols"].as_u64(), request["rows"].as_u64()),
+        (Some(84), Some(26))
+    );
     let env = request["env"].as_object().unwrap();
     assert_eq!(env["SYNTHETIC_ENV"], "launch value");
     assert!(!env.contains_key("OSC7577_TOKEN"));
@@ -309,9 +376,15 @@ fn new_keeps_argv_and_bytes_sizes_and_id_notification_separate() {
     id_reader.read_to_string(&mut id).unwrap();
     assert_eq!(id, "slot-A\n");
     pty.raw();
-    assert_eq!(receive(&mut socket), json!({"op":"resize", "epoch":42, "cols":96, "rows":31}));
+    assert_eq!(
+        receive(&mut socket),
+        json!({"op":"resize", "epoch":42, "cols":96, "rows":31})
+    );
     pty.resize(101, 32);
-    assert_eq!(receive(&mut socket), json!({"op":"resize", "epoch":42, "cols":101, "rows":32}));
+    assert_eq!(
+        receive(&mut socket),
+        json!({"op":"resize", "epoch":42, "cols":101, "rows":32})
+    );
 
     let input = b"\x1bx\x03\x1a\x13\x00\xff\r\x1b[200~p\n\x1b[201~";
     pty.master.write_all(input).unwrap();
@@ -354,7 +427,10 @@ fn attach_restores_on_revoke_bad_epoch_eof_and_term() {
                 0
             }
             "stale" => {
-                send(&mut socket, json!({"op":"output", "epoch":41, "data":STANDARD.encode(b"stale")}));
+                send(
+                    &mut socket,
+                    json!({"op":"output", "epoch":41, "data":STANDARD.encode(b"stale")}),
+                );
                 1
             }
             "eof" => {

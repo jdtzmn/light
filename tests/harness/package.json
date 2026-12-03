@@ -2,7 +2,9 @@
   "name": "light-pi-validation",
   "private": true,
   "type": "module",
-  "engines": { "node": "24.16.0" },
+  "engines": {
+    "node": "24.16.0"
+  },
   "scripts": {
     "postinstall": "node prepare-pty.mjs",
     "test": "node --test --test-concurrency=1 validation.test.mjs",

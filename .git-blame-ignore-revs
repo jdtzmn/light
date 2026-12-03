@@ -1,0 +1,11 @@
+# Mechanical formatting passes; have git blame skip them with:
+#   git config blame.ignoreRevsFile .git-blame-ignore-revs
+
+# Format Rust with rustfmt
+7bd7ebe30c2cd80404fedb4bb998842154747283
+# Format JavaScript and JSON with Biome
+44478325578c91fdcd88bbaa00e4681854a4f1fd
+# Format shell scripts with shfmt
+8f9c0f0114e989873f4a623d094a3923ed933560
+# Format Python with Ruff
+a574c35b7c230f5ac7cbf1bac97439bf5de96051
