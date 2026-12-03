@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::fs::{self, DirBuilder, File};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -879,11 +879,15 @@ fn light_starts_lightd_and_numbering_restarts_with_it(model: &str) {
         .unwrap();
     assert!(String::from_utf8_lossy(&output.stderr).contains("lightd is not running"));
     assert!(!daemon.socket().exists(), "only a new session starts lightd");
+    let log = daemon.dir.join("lightd.log");
     for _ in 0..2 {
+        fs::write(&log, "lightd: stale\n").unwrap();
         let mut pty = Pty::open();
         let client = pty.spawn(&daemon, &[], None);
         pty.wait_for("ready size 77x22");
         let pid = daemon.pid().unwrap();
+        // The lightd that owns the socket starts its log afresh.
+        assert_eq!(fs::read_to_string(&log).unwrap(), "");
         pty.type_keys(b"\x1cd");
         let output = finish(client);
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
@@ -894,6 +898,35 @@ fn light_starts_lightd_and_numbering_restarts_with_it(model: &str) {
         until("lightd to exit", || !alive(pid as u64));
         assert!(!daemon.socket().exists());
     }
+}
+
+#[test]
+fn a_light_whose_lightd_loses_the_race_keeps_the_winners_log() {
+    let daemon = Daemon::absent("dedicated");
+    let log = daemon.dir.join("lightd.log");
+    fs::write(&log, "lightd: the winner's error\n").unwrap();
+    // Another lightd owns the socket but has not bound it yet.
+    let lock = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .open(daemon.dir.join("s.lock"))
+        .unwrap();
+    assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) }, 0);
+    let mut pty = Pty::open();
+    let client = pty.spawn(&daemon, &[], None);
+    until("a lightd to lose", || {
+        fs::read_to_string(&log)
+            .unwrap()
+            .contains("another lightd holds the light socket")
+    });
+    let text = fs::read_to_string(&log).unwrap();
+    assert!(text.starts_with("lightd: the winner's error\n"), "{text}");
+    drop(lock);
+    pty.wait_for("ready size 77x22");
+    pty.type_keys(b"exit 0\r");
+    let output = finish(client);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
 }
 
 #[test]

@@ -15,10 +15,10 @@ use std::{
     fs,
     io::{self, Read, Write},
     os::{
-        fd::{AsRawFd, RawFd},
-        unix::net::UnixStream,
+        fd::{AsFd, AsRawFd, RawFd},
+        unix::{fs::MetadataExt, net::UnixStream},
     },
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicUsize, Ordering},
         mpsc::{Receiver, TryRecvError},
@@ -336,6 +336,7 @@ pub fn run() -> io::Result<()> {
     // Configuration errors come before the socket appears, so a `light` starting lightd sees it exit.
     let host = Host::resolve(&private::directory(path.parent().expect("validated socket path"))?)?;
     let socket = private::Socket::bind(&path)?;
+    restart_log(&path.with_file_name("lightd.log"));
     let runtime = private::Workspace::create(socket.parent())?;
     let mut broker = Broker {
         sessions: BTreeMap::new(),
@@ -354,6 +355,19 @@ pub fn run() -> io::Result<()> {
         broker.start_spare();
     }
     broker.event_loop()
+}
+
+/// Empties the log `light` sends lightd's stderr to, once this lightd owns the socket: every starter
+/// appends, so one that loses a race to start cannot wipe the winner's lines.
+fn restart_log(log: &Path) {
+    let Ok(stderr) = io::stderr().as_fd().try_clone_to_owned().map(fs::File::from) else {
+        return;
+    };
+    if let (Ok(ours), Ok(log)) = (stderr.metadata(), fs::metadata(log))
+        && (ours.dev(), ours.ino()) == (log.dev(), log.ino())
+    {
+        let _ = stderr.set_len(0);
+    }
 }
 
 #[derive(Clone, Copy)]

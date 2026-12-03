@@ -295,7 +295,7 @@ fn start_or_connect() -> io::Result<UnixStream> {
 }
 
 /// Starts lightd beside this binary, detached from this terminal so it outlives the client, with its
-/// stderr in a log beside the socket that each start truncates.
+/// stderr appended to a log beside the socket, which the lightd that wins the socket empties.
 fn spawn_daemon(log: &Path) -> io::Result<Child> {
     let parent = log.parent().expect("validated socket parent");
     match fs::DirBuilder::new().mode(0o700).create(parent) {
@@ -307,11 +307,10 @@ fn spawn_daemon(log: &Path) -> io::Result<Child> {
     }
     // Appending keeps the lines of lightds racing to start whole.
     let stderr = fs::OpenOptions::new()
-        .write(true)
+        .append(true)
         .create(true)
-        .truncate(true)
         .mode(0o600)
-        .custom_flags(libc::O_APPEND | libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NOFOLLOW)
         .open(log)?;
     let path = env::current_exe()?.with_file_name("lightd");
     let mut command = Command::new(&path);
