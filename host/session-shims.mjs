@@ -10,6 +10,7 @@
 import childProcess from 'node:child_process';
 import { closeSync } from 'node:fs';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
+import os from 'node:os';
 import tty from 'node:tty';
 
 export function installSessionShims(current) {
@@ -18,6 +19,17 @@ export function installSessionShims(current) {
   process.exit = code => {
     const session = current();
     return session ? session.exit(code ?? process.exitCode) : exit.call(process, code);
+  };
+
+  // Node answers these from the process's own environment, not from process.env, which a shared host
+  // replaces with the session's: premind would look for its daemon in the host's TMPDIR, and extensions
+  // would write under the host's HOME. Same rules as Node's, applied to the session's process.env.
+  const { homedir, tmpdir } = os;
+  os.homedir = () => (current() && process.env.HOME) || homedir();
+  os.tmpdir = () => {
+    if (!current()) return tmpdir();
+    const path = process.env.TMPDIR || process.env.TMP || process.env.TEMP || '/tmp';
+    return path.length > 1 && path.endsWith('/') ? path.slice(0, -1) : path;
   };
 
   // A session may signal its own children, never the host: Pi's Ctrl+Z sends SIGTSTP to group 0.

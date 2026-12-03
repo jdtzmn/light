@@ -52,6 +52,17 @@ test('process.kill refuses the host, its group and every-process targets', async
   assert.deepEqual(result, { refused: ['EPERM', 'EPERM', 'EPERM', 'EPERM', 'EPERM'], probe: true, winch: true, child: 'SIGTERM' });
 });
 
+test("os.homedir() and os.tmpdir() follow the session's environment, like process.env", async () => {
+  // Node reads both from the process's own environment; a shared host replaces process.env with the session's.
+  const { result } = await inSession('/', `
+    const os = await import('node:os');
+    const { homedir, tmpdir } = os;
+    process.env = { ...process.env, HOME: '/session-home', TMPDIR: '/session-tmp/' };
+    return { homedir: os.homedir(), tmpdir: os.tmpdir(), named: [homedir(), tmpdir()] };
+  `);
+  assert.deepEqual(result, { homedir: '/session-home', tmpdir: '/session-tmp', named: ['/session-home', '/session-tmp'] });
+});
+
 test('process.exit goes to the session instead of the host', async () => {
   const { result } = await inSession('/', `
     try { process.exit(7); } catch (error) { return error.message; }
