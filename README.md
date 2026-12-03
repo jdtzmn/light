@@ -128,23 +128,19 @@ its first session has come and gone.
 
 ## Memory
 
-Whole-process-tree physical footprint, real extension set, 10 sessions
-([children-footprint](docs/benchmarks/children-footprint-2026-12-02.md)):
+![Memory with N Pi sessions open: stock Pi, Light dedicated and Light shared](https://github.com/jdtzmn/light/raw/benchmarks/memory.svg)
 
-| | 10 sessions |
-|---|---|
-| Stock Pi, 10 `pi` processes | 3041 MiB |
-| One shared isolate (prototype, no extension isolation) | 1240 MiB (1077 after GC) |
+Every session loads the same 20 public Pi extensions, and memory is the macOS physical footprint of the whole
+process tree, including the child processes extensions spawn. Stock Pi and Light's default `dedicated` host run one
+Pi process per session, so they grow at about the same rate. The `shared` host runs every session in one Node
+process and gives each session its own extension instances, so each extra session costs a fraction of a process.
+Child processes that extensions start cost the same with or without Light.
 
-About 770 MiB of that is child processes that extensions spawn, mostly one MCP server pair per session, and a shared
-host does not remove them. The prototype above let extensions leak state across sessions. The shared host now
-gives each session its own extension instances, which costs about 29 MiB of heap and 35 MiB of footprint per extra
-session, against about 225 MiB for a stock process
-([vm-loader](docs/benchmarks/shared-isolate-vm-loader-2026-12-02.md)). End-to-end numbers for `lightd` with
-`LIGHT_HOST_MODEL=shared` are not measured yet.
-
-Napping a dedicated session saves only 2 to 7% with real extensions
-([host bake-off](docs/benchmarks/host-bakeoff-extensions-2026-12-01.md)).
+The chart comes from the CI run for the latest release (5, 10 and 15 sessions on a GitHub `macos-15` runner) and
+lives on the [`benchmarks`](https://github.com/jdtzmn/light/tree/benchmarks) branch with the raw data.
+[`benchmarks/`](benchmarks/README.md) explains the method and how to run it yourself, including with your own
+extensions. Startup time, memory kept after sessions close, and typing latency are in the latest local
+[report](docs/benchmarks/), with each gate from the [server plan](docs/plans/pi-server-plan-2026-12-02.md) marked.
 
 ## Development
 
