@@ -117,14 +117,14 @@ test('shared: nap, wake, status and redraw act on one session', { timeout: 60000
   await a.waitForScreen('redrawn', screen => has(screen, 'P-complete'));
 });
 
-test('shared: an extension sees its own session\'s cwd, in process.cwd() and in children', { timeout: 60000 }, async t => {
+test('shared: an extension sees its own session\'s cwd, in process.cwd() and in children, and its own module state', { timeout: 60000 }, async t => {
   const { start } = await setup(t);
   for (const tty of [await start('a'), await start('b')]) {
     await typeAndSubmit(tty, '/where');
     const file = join(tty.slot.control, 'where.json');
     await eventually(`${tty.id} where`, () => existsSync(file) || undefined);
     const cwd = realpathSync(tty.slot.cwd);
-    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { cwd: tty.slot.cwd, pwdSync: cwd, pwd: cwd, control: tty.slot.control });
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { cwd: tty.slot.cwd, pwdSync: cwd, pwd: cwd, control: tty.slot.control, calls: 1 });
   }
 });
 
