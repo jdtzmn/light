@@ -7,15 +7,16 @@ import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { createSandbox, eventually } from '../../tests/harness/sandbox.mjs';
 import { has, typeAndSubmit } from './helpers.mjs';
-import { startWorkerHost } from './worker-helpers.mjs';
+import { cleanup, startWorkerHost } from './worker-helpers.mjs';
 
 const crash = new URL('./fixtures/crash.mjs', import.meta.url).pathname;
 
 async function setup(t, env) {
+  const after = cleanup(t);
   const sandbox = createSandbox();
-  t.after(() => sandbox.dispose());
+  after(() => sandbox.dispose());
   const host = await startWorkerHost({ env });
-  t.after(() => host.dispose());
+  after(() => host.dispose());
   const start = async (label, extra = {}) => {
     const slot = sandbox.session(label);
     const tty = await host.spawn(label, {
@@ -23,7 +24,7 @@ async function setup(t, env) {
       args: [...slot.args, '--extension', crash],
       env: { ...slot.env, ...extra },
     });
-    t.after(() => tty.dispose());
+    after(() => tty.dispose());
     await tty.waitForScreen(`${label} ready`, screen => has(screen, 'FIXTURE-READY'), { ms: 15000 });
     await eventually(`${label} awake`, async () => (await tty.request('status')).renderer === 'awake' || undefined, {
       ms: 10000,

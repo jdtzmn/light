@@ -8,6 +8,25 @@ import { eventually } from '../../tests/harness/sandbox.mjs';
 
 export const workerHost = fileURLToPath(new URL('../worker-host.mjs', import.meta.url));
 
+// Registers cleanups that run newest first, each even if an earlier one throws. Plain t.after hooks run oldest
+// first and stop at the first throw, so a sandbox removed before its worker host died would leak the host.
+export function cleanup(t) {
+  const steps = [];
+  t.after(async () => {
+    const errors = [];
+    for (const step of steps.reverse()) {
+      try {
+        await step();
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    if (errors.length > 1) throw new AggregateError(errors, 'cleanup failed');
+    if (errors.length) throw errors[0];
+  });
+  return step => steps.push(step);
+}
+
 // One NDJSON request per connection, as the broker would send it; resolves with the last reply line.
 export function call(path, request) {
   return new Promise((resolve, reject) => {
