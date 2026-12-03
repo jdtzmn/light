@@ -936,6 +936,51 @@ fn cli_new_detach_key_and_attach(model: &str) {
     assert!(find(&daemon.list(), &id).is_none());
 }
 
+#[test]
+fn attach_without_a_session_picks_one() {
+    let daemon = Daemon::start("dedicated");
+    let mut ids = Vec::new();
+    for name in ["first", "second"] {
+        let (_, id, _) = daemon.create(&["-n", name], json!({}), 80, 24);
+        ids.push(id);
+    }
+    // Without a terminal, light lists the sessions and asks for one.
+    let output = Command::new(env!("CARGO_BIN_EXE_light"))
+        .env_clear()
+        .env("LIGHT_SOCKET", daemon.socket())
+        .arg("attach")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stdout.contains("1 first") && stdout.contains("2 second"), "{stdout}");
+    assert!(stderr.contains("light attach SESSION"), "{stderr}");
+
+    // In a terminal, the arrow keys pick one.
+    let mut pty = Pty::open();
+    let client = pty.spawn(&daemon, &["attach"], None);
+    pty.wait_for("second");
+    pty.type_keys(b"\x1b[B\r");
+    pty.wait_for("[redraw 1] size 77x22");
+    pty.type_keys(b"exit 3\r");
+    assert_eq!(finish(client).status.code(), Some(3));
+    let sessions = daemon.list();
+    assert!(find(&sessions, &ids[0]).is_some() && find(&sessions, &ids[1]).is_none());
+
+    // Escape picks nothing.
+    let (_, third, _) = daemon.create(&[], json!({}), 80, 24);
+    let mut pty = Pty::open();
+    let client = pty.spawn(&daemon, &["attach"], None);
+    pty.wait_for("first");
+    pty.type_keys(b"\x1b");
+    assert_eq!(finish(client).status.code(), Some(1));
+    assert_eq!(find(&daemon.list(), &third).unwrap()["attached"], false);
+}
+
 fn grant_of(conn: &mut Conn, id: &str) -> u64 {
     let grant = conn.next_control();
     assert_eq!(

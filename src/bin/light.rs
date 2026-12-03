@@ -1,5 +1,7 @@
 #[path = "../client_cli.rs"]
 mod client_cli;
+#[path = "../client_picker.rs"]
+mod client_picker;
 #[path = "../client_table.rs"]
 mod client_table;
 #[path = "../client_terminal.rs"]
@@ -11,7 +13,7 @@ use serde_json::{Map, Value, json};
 use std::env;
 use std::ffi::OsString;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
@@ -49,17 +51,16 @@ fn run() -> io::Result<u8> {
         Route::Verb(Verb::Attach { session }) => {
             let id = match session {
                 Some(session) => session,
-                None => only_session()?,
+                None => match pick_session()? {
+                    Some(id) => id,
+                    None => return Ok(1),
+                },
             };
             return attach(json!({"op":"attach", "id":id}));
         }
         Route::Verb(Verb::Ls { json: true }) => return print_json(&sessions()?),
         Route::Verb(Verb::Ls { json: false }) => {
-            let list = sessions()?;
-            let home = env::var("HOME").ok();
-            for line in client_table::lines(list["sessions"].as_array().unwrap(), home.as_deref()) {
-                println!("{line}");
-            }
+            print_table(sessions()?["sessions"].as_array().unwrap());
             return Ok(0);
         }
         Route::Verb(Verb::Kill { session }) => ("kill", session),
@@ -99,15 +100,29 @@ fn sessions() -> io::Result<Value> {
     Ok(response)
 }
 
-fn only_session() -> io::Result<String> {
+/// The session a bare `light attach` means: the only one, or the one picked in a terminal.
+fn pick_session() -> io::Result<Option<String>> {
     let list = sessions()?;
-    match list["sessions"].as_array().map(Vec::as_slice) {
-        Some([session]) => Ok(session["id"].as_str().unwrap_or_default().to_owned()),
-        Some([]) => Err(io::Error::new(io::ErrorKind::NotFound, "no sessions to attach")),
-        _ => Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "several sessions; name one: light attach SESSION",
-        )),
+    let sessions = list["sessions"].as_array().unwrap();
+    match sessions.as_slice() {
+        [] => Err(io::Error::new(io::ErrorKind::NotFound, "no sessions to attach")),
+        [session] => Ok(Some(session["id"].as_str().unwrap().to_owned())),
+        _ if io::stdin().is_terminal() && io::stdout().is_terminal() => {
+            client_picker::pick(sessions, env::var("HOME").ok().as_deref())
+        }
+        _ => {
+            print_table(sessions);
+            Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "several sessions; name one: light attach SESSION",
+            ))
+        }
+    }
+}
+
+fn print_table(sessions: &[Value]) {
+    for line in client_table::lines(sessions, env::var("HOME").ok().as_deref()) {
+        println!("{line}");
     }
 }
 
