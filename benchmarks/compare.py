@@ -7,12 +7,9 @@ sandbox HOME with the fixture provider (no network) on a dedicated tmux socket (
 """
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import shlex
 import shutil
@@ -22,7 +19,9 @@ import subprocess as sp
 import sys
 import tempfile
 import time
-
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 FIXTURE = REPO / "tests/fixtures/provider.mjs"
@@ -53,8 +52,7 @@ def command(argv, env=None, cwd=None, check=True, timeout=15):
         check=check,
         timeout=timeout,
         text=True,
-        stdout=sp.PIPE,
-        stderr=sp.PIPE,
+        capture_output=True,
     )
 
 
@@ -106,10 +104,10 @@ def footprints(pids):
     for pid in pids:
         argv += ["--pid", str(pid)]
     result = command(argv, check=False, timeout=30)
-    parts = re.split(r"^[^\n]+ \[(\d+)\]: [^\n]+$", result.stdout, flags=re.M)
+    parts = re.split(r"^[^\n]+ \[(\d+)\]: [^\n]+$", result.stdout, flags=re.MULTILINE)
     values = {}
     for pid, block in zip(parts[1::2], parts[2::2]):
-        match = re.search(r"^\s*phys_footprint:\s+(\d+) B$", block, re.M)
+        match = re.search(r"^\s*phys_footprint:\s+(\d+) B$", block, re.MULTILINE)
         if match:
             values[int(pid)] = int(match[1])
     if values.keys() != set(pids):
@@ -470,7 +468,7 @@ class Cohort:
         try:
             row[name] = func()
             return True
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 -- any phase failure is recorded, not fatal
             row.setdefault("errors", []).append({"phase": name, "error": f"{type(error).__name__}: {error}"[:1500]})
             return False
 
@@ -694,9 +692,11 @@ def report(rows, meta, path):
             if (meta.get("pi_host_path") or "").endswith("stub-host.mjs")
             else []
         ),
-        "Medians over repetitions (`n` = repetitions that completed the phase). Whole process trees: "
-        "stock = N `pi` Node processes; light = `lightd` + N host Node processes (+ N `light` attach clients when attached). "
-        "The tmux server is excluded from every config.",
+        (
+            "Medians over repetitions (`n` = repetitions that completed the phase). Whole process trees: "
+            "stock = N `pi` Node processes; light = `lightd` + N host Node processes (+ N `light` attach clients when attached). "
+            "The tmux server is excluded from every config."
+        ),
         "",
     ]
     out += table("Total RSS, MiB", rss) + table("Total phys_footprint, MiB (macOS `footprint`)", fp)
@@ -738,9 +738,9 @@ def report(rows, meta, path):
                     for k, v in sums.items():
                         per_role[k].append(v)
             if per_role["broker"]:
-                f = lambda k: fmt(median(per_role[k]))
+                f = {k: fmt(median(per_role[k])) for k in ("broker", "client", "other")}
                 out.append(
-                    f"| {CONFIG_NAMES[key]} | {f('broker')} | {fmt(median([a + b for a, b in zip(per_role['host'], per_role['pi'])]))} | {f('client')} | {f('other')} |"
+                    f"| {CONFIG_NAMES[key]} | {f['broker']} | {fmt(median([a + b for a, b in zip(per_role['host'], per_role['pi'])]))} | {f['client']} | {f['other']} |"
                 )
         out.append("")
 
@@ -755,15 +755,19 @@ def report(rows, meta, path):
     loads = [r["loadavg_before"][0] for r in samples if r.get("loadavg_before")]
     if loads:
         out += [
-            f"Machine load average (1 min) before each cohort: median {fmt(median(loads))}, max {fmt(max(loads))} "
-            f"on {meta['host'].get('logical_cpus')} logical CPUs; a busy machine inflates latency, not memory.",
+            (
+                f"Machine load average (1 min) before each cohort: median {fmt(median(loads))}, max {fmt(max(loads))} "
+                f"on {meta['host'].get('logical_cpus')} logical CPUs; a busy machine inflates latency, not memory."
+            ),
             "",
         ]
     out += [
         "### Latency, ms (samples pooled across sessions and repetitions)",
         "",
-        "Key-to-paint = `tmux send-keys` process start until `tmux capture-pane` shows the character; the "
-        "`cat` row is the floor of this probe (tmux + PTY echo, no Pi), so subtract it to estimate Pi's own share.",
+        (
+            "Key-to-paint = `tmux send-keys` process start until `tmux capture-pane` shows the character; the "
+            "`cat` row is the floor of this probe (tmux + PTY echo, no Pi), so subtract it to estimate Pi's own share."
+        ),
         "",
         "| metric | N | median | p95 | samples |",
         "|---|---:|---:|---:|---:|",
@@ -806,23 +810,37 @@ def report(rows, meta, path):
     out += [
         "## Method",
         "",
-        f"- Pi {meta['pi']}, Node {meta['node']} (`{meta['node_path']}`), tmux `{meta['terminal']['tmux']}` on dedicated socket "
-        f"`-L {meta['terminal']['tmux_socket']}`, terminal {meta['terminal']['cols']}x{meta['terminal']['rows']} xterm-256color, "
-        f"git `{meta['git_head']}`.",
-        f"- Host: {meta['host'].get('hw.model')}, {meta['host'].get('machdep.cpu.brand_string')}, macOS {meta['host'].get('macos')}, "
-        f"{int(meta['host'].get('hw.memsize', 0)) // 2**30} GiB.",
-        "- Fixture provider (`tests/fixtures/provider.mjs`, no network); synthetic sandbox HOME/agent/session dirs under /tmp; "
-        "one distinct cwd per session; identical Pi args in every mode "
-        "(`--offline --agent-dir D --session-dir S --no-extensions --no-skills --no-themes --no-context-files --no-prompt-templates "
-        f"--extension tests/fixtures/provider.mjs --provider light-fixture --model {MODEL} --tools fixture_dialog`).",
-        "- Workload per session: type `fixture long mNN`, Enter, wait for `mNN-complete` on screen and the fixture's `agent_settled` event; "
-        f"then settle {meta['settle_s']} s before each memory sample.",
-        "- Memory: `ps` process tree below the roots (stock: pane processes; light: `lightd` + attached `light` clients, "
-        "hosts are broker children) summed for RSS and `/usr/bin/footprint --format bytes --noCategories` `phys_footprint`.",
-        "- Phase order per light cohort: awake attached -> key-to-paint -> detach all (awake-detached) -> re-attach -> nap all -> "
-        "napped (attached) -> `light wake` -> woken -> key-to-paint -> nap + detach (napped-detached).",
-        "- Wake/re-attach latency requires the marker text to be re-emitted into the pane after the command (raw `pipe-pane` stream, ANSI stripped) "
-        "as well as visible in `capture-pane`, so a stale screen cannot satisfy it. Resolution ~ the capture-pane poll cost (see the probe floor).",
+        (
+            f"- Pi {meta['pi']}, Node {meta['node']} (`{meta['node_path']}`), tmux `{meta['terminal']['tmux']}` on dedicated socket "
+            f"`-L {meta['terminal']['tmux_socket']}`, terminal {meta['terminal']['cols']}x{meta['terminal']['rows']} xterm-256color, "
+            f"git `{meta['git_head']}`."
+        ),
+        (
+            f"- Host: {meta['host'].get('hw.model')}, {meta['host'].get('machdep.cpu.brand_string')}, macOS {meta['host'].get('macos')}, "
+            f"{int(meta['host'].get('hw.memsize', 0)) // 2**30} GiB."
+        ),
+        (
+            "- Fixture provider (`tests/fixtures/provider.mjs`, no network); synthetic sandbox HOME/agent/session dirs under /tmp; "
+            "one distinct cwd per session; identical Pi args in every mode "
+            "(`--offline --agent-dir D --session-dir S --no-extensions --no-skills --no-themes --no-context-files --no-prompt-templates "
+            f"--extension tests/fixtures/provider.mjs --provider light-fixture --model {MODEL} --tools fixture_dialog`)."
+        ),
+        (
+            "- Workload per session: type `fixture long mNN`, Enter, wait for `mNN-complete` on screen and the fixture's `agent_settled` event; "
+            f"then settle {meta['settle_s']} s before each memory sample."
+        ),
+        (
+            "- Memory: `ps` process tree below the roots (stock: pane processes; light: `lightd` + attached `light` clients, "
+            "hosts are broker children) summed for RSS and `/usr/bin/footprint --format bytes --noCategories` `phys_footprint`."
+        ),
+        (
+            "- Phase order per light cohort: awake attached -> key-to-paint -> detach all (awake-detached) -> re-attach -> nap all -> "
+            "napped (attached) -> `light wake` -> woken -> key-to-paint -> nap + detach (napped-detached)."
+        ),
+        (
+            "- Wake/re-attach latency requires the marker text to be re-emitted into the pane after the command (raw `pipe-pane` stream, ANSI stripped) "
+            "as well as visible in `capture-pane`, so a stale screen cannot satisfy it. Resolution ~ the capture-pane poll cost (see the probe floor)."
+        ),
         "",
         "Raw data: `" + path.with_suffix(".jsonl").name + "`.",
         "",
@@ -941,7 +959,7 @@ def main():
                         print(f"rep {rep}/{args.reps}: {mode} N={count}", flush=True)
                         try:
                             row.update(cohort.sample())
-                        except Exception as error:
+                        except Exception as error:  # noqa: BLE001 -- a failed cohort is recorded and the run continues
                             row["error"] = f"{type(error).__name__}: {error}"[:1500]
                         finally:
                             cohort.close()
