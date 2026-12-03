@@ -220,7 +220,8 @@ impl Conn {
         self.send(json!({"op":"input", "epoch":epoch, "data":STANDARD.encode(text)}));
     }
 
-    /// Collects output for this epoch until `token` appears; any other frame fails the test.
+    /// Collects output for this epoch until `token` appears; any other frame fails the test. Output after the
+    /// token in the same frame is dropped, so a following call cannot find it.
     fn output_until(&mut self, token: &[u8]) -> Vec<u8> {
         let (mut output, mut searched) = (Vec::new(), 0);
         while !output[searched..].windows(token.len()).any(|bytes| bytes == token) {
@@ -761,8 +762,11 @@ fn broker_serves_while_a_shard_starts() {
     assert_eq!(daemon.light(&["status", id])["activity"], "unknown");
     conn.input("early\r");
     assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
-    conn.output_until(b"ready ");
-    conn.output_until(b"echo:early");
+    // One read: a slow broker can relay the start and the echo in a single frame.
+    let output = conn.output_until(b"echo:early");
+    let output = String::from_utf8_lossy(&output);
+    let ready = output.find("ready ").expect(&output);
+    assert!(ready < output.find("echo:early").unwrap(), "{output}");
 }
 
 #[test]
