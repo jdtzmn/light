@@ -1,0 +1,74 @@
+// Differential test of extension isolation: each fixture loaded by Pi itself (no session) and by Light's
+// per-session loader (sessions A and B) must register the same things, while module state, process.env writes
+// and timers stay with the session that made them.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { PREIMAGE, loaderFileUrl } from '../isolate/extension-importer.mjs';
+import { REQUIRED_NODE_FLAGS } from '../isolate/index.mjs';
+
+const child = fileURLToPath(new URL('./fixtures/isolate/differential-child.mjs', import.meta.url));
+const runChild = (flags, ...args) => JSON.parse(execFileSync(process.execPath, [...flags, '--no-warnings', child, ...args], { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' } }));
+const out = runChild(REQUIRED_NODE_FLAGS);
+const FIXTURES = ['counter.mjs', 'typed.ts', 'common.cjs', 'full.mjs'];
+
+test('every fixture loads without errors in Pi and in both sessions', () => {
+  assert.deepEqual(out.errors, {});
+  for (const name of FIXTURES) for (const who of ['pi', 'A', 'B']) assert.ok(out.shapes[name][who], `${name} ${who}`);
+});
+
+test('isolated registrations match Pi’s own load', () => {
+  for (const name of FIXTURES) {
+    assert.deepEqual(out.shapes[name].A, out.shapes[name].pi, name);
+    assert.deepEqual(out.shapes[name].B, out.shapes[name].pi, name);
+  }
+  assert.deepEqual(out.shapes['full.mjs'].pi, {
+    tools: ['alpha', 'beta'],
+    commands: ['full-a', 'full-b'],
+    handlers: ['session_startx2', 'tool_callx1'],
+    messageRenderers: ['full-message'],
+    entryRenderers: ['full-entry'],
+    flags: ['full-flag'],
+    shortcuts: ['ctrl+shift+f'],
+  });
+  assert.deepEqual(out.shapes['common.cjs'].pi.commands, ['cjs-hello']);
+});
+
+test('session loads go through the per-session registry', () => {
+  for (const sid of ['A', 'B']) {
+    for (const file of [...FIXTURES, 'lib/describe.cjs', 'lib/word.mjs']) assert.ok(out.registryFiles[sid].includes(file), `${sid} ${file}`);
+  }
+});
+
+test('sessions do not share module state or process.env', () => {
+  assert.equal(out.counter.a1.count, 1);
+  assert.equal(out.counter.a2.count, 2);
+  assert.equal(out.counter.b1.count, 1);
+  assert.equal(out.counter.pi.count, 1);
+  assert.deepEqual(out.typed, { a: { n: 5 }, b: { n: 1 } });
+  // Pi's own load wrote the real env; each session wrote only its overlay.
+  assert.equal(out.realEnv, '1');
+  assert.equal(out.counter.a1.env, '2');
+  assert.equal(out.counter.b1.env, '2');
+});
+
+test('closing a session drains its resources and drops its registry', () => {
+  assert.ok(out.closeA.resources.byKind.interval >= 1, JSON.stringify(out.closeA));
+  assert.deepEqual(out.closeA.errors, []);
+  assert.ok(out.closeA.modules >= 6);
+  assert.equal(out.closeA.exitListeners, 1);
+  // Only A's 'exit' listener ran, with A's env; Pi's own (real) listener waits for the real exit.
+  assert.deepEqual(out.afterCloseA, { liveSessions: ['B'], tickerA: true, tickerB: false, tickerPi: false, exitLog: 'exit 0 env=2\n' });
+  assert.deepEqual(out.afterCloseB, { liveSessions: [], tickerB: true, exitLog: 'exit 0 env=2\nexit 0 env=2\n' });
+});
+
+test('installed Pi still matches the patch preimage', () => {
+  assert.ok(fs.readFileSync(new URL(loaderFileUrl()), 'utf8').includes(PREIMAGE));
+});
+
+test('installing without the required Node flags fails clearly', () => {
+  const { error } = runChild([], 'install-only');
+  assert.match(error, /--experimental-vm-modules --experimental-import-meta-resolve/);
+});
