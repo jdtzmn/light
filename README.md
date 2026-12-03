@@ -26,9 +26,18 @@ Pi's TUI, unchanged, and parity tests compare it cell by cell against plain `pi`
 
 ## Install
 
-Light builds from source for now. It needs Rust and Node 24 (tested with 24.16.0).
+Light needs Node 24 at runtime (tested with 24.16.0), on `PATH` or set in `LIGHT_NODE`.
 
-<!-- release-install -->
+**From a release** (macOS arm64/x86_64, Linux x86_64/arm64), installed into `~/.local` (override with `PREFIX`):
+
+```sh
+gh api repos/jdtzmn/light/contents/scripts/install.sh -H 'Accept: application/vnd.github.raw' | sh
+```
+
+Or download `light-<version>-<target>.tar.gz` from [Releases](https://github.com/jdtzmn/light/releases) and
+unpack it anywhere: `lightd` finds its host in `share/light/host` next to `bin/`.
+
+**From source** (needs Rust):
 
 ```sh
 git clone git@github.com:jdtzmn/light.git && cd light
@@ -36,8 +45,8 @@ cargo build --release
 (cd host && npm ci)     # pins @earendil-works/pi-coding-agent 1.7.0
 ```
 
-The binaries are `target/release/light` and `target/release/lightd`. `lightd` finds its host scripts in this
-checkout, so keep the checkout in place or point `LIGHT_PI_HOST` at `host/light-host.mjs`.
+The binaries are `target/release/light` and `target/release/lightd`; they find the host scripts in this checkout.
+`scripts/dist.sh` packages the same archive the releases ship.
 
 ## Quick start
 
