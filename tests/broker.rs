@@ -162,7 +162,7 @@ impl Daemon {
         stream.set_read_timeout(Some(WAIT)).unwrap();
         wire::write_frame(&mut stream, &json!({"op":"hello", "version":1})).unwrap();
         let mut conn = Conn { stream, epoch: 0 };
-        assert_eq!(conn.next(), json!({"op":"hello", "version":1}));
+        assert_eq!(conn.next(), json!({"op":"hello", "version":1, "model":self.model}));
         conn
     }
 
@@ -864,6 +864,35 @@ fn concurrent_lights_share_the_lightd_one_of_them_starts() {
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     }
     until("lightd to exit", || !daemon.socket().exists());
+}
+
+#[test]
+fn light_reports_why_lightd_did_not_start() {
+    let daemon = Daemon::absent("bogus");
+    let pty = Pty::open();
+    let output = finish(pty.spawn(&daemon, &[], None));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(stderr.contains("lightd exited"), "{stderr}");
+    assert!(stderr.contains("lightd.log"), "{stderr}");
+    assert!(stderr.contains("LIGHT_HOST_MODEL must be"), "{stderr}");
+}
+
+#[test]
+fn light_warns_when_lightd_runs_another_host_model() {
+    let mut daemon = Daemon::start("dedicated");
+    daemon.model = "shared".into();
+    let mut pty = Pty::open();
+    let client = pty.spawn(&daemon, &[], None);
+    pty.wait_for("ready size 77x22");
+    pty.type_keys(b"exit 0\r");
+    let output = finish(client);
+    assert!(output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("lightd is running dedicated hosts; LIGHT_HOST_MODEL=shared"),
+        "{stderr}"
+    );
 }
 
 fn cli_new_detach_key_and_attach(model: &str) {

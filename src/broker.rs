@@ -332,8 +332,10 @@ pub fn run() -> io::Result<()> {
             return Err(io::Error::last_os_error());
         }
     }
-    let socket = private::Socket::bind(&crate::socket_path()?)?;
-    let host = Host::resolve(socket.parent())?;
+    let path = crate::socket_path()?;
+    // Configuration errors come before the socket appears, so a `light` starting lightd sees it exit.
+    let host = Host::resolve(&private::directory(path.parent().expect("validated socket path"))?)?;
+    let socket = private::Socket::bind(&path)?;
     let runtime = private::Workspace::create(socket.parent())?;
     let mut broker = Broker {
         sessions: BTreeMap::new(),
@@ -562,11 +564,12 @@ impl Broker {
 
     fn handle(&mut self, client: ClientId, frame: Value) {
         let op = frame["op"].as_str().unwrap();
+        let model = self.host.model.name();
         let peer = self.clients.get_mut(&client).unwrap();
         if !peer.hello {
             if op == "hello" && frame["version"].as_u64() == Some(wire::VERSION) {
                 peer.hello = true;
-                peer.send(json!({"op":"hello","version":wire::VERSION}), None);
+                peer.send(json!({"op":"hello","version":wire::VERSION,"model":model}), None);
                 self.used = true;
             } else {
                 peer.send(json!({"op":"error","message":"expected hello version 1"}), None);

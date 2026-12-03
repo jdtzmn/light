@@ -11,9 +11,10 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
-use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
@@ -195,6 +196,15 @@ fn exchange(request: &Value, expected: &str, start: bool) -> io::Result<(UnixStr
         if hello["version"].as_u64() != Some(wire::VERSION) {
             return Err(protocol("unsupported broker protocol version"));
         }
+        // lightd takes its settings from whichever `light` started it.
+        if start
+            && let (Some(running), Ok(wanted)) = (hello["model"].as_str(), env::var("LIGHT_HOST_MODEL"))
+            && running != wanted
+        {
+            eprintln!(
+                "light: lightd is running {running} hosts; LIGHT_HOST_MODEL={wanted} and other lightd settings apply when it next starts"
+            );
+        }
         wire::write_frame(&mut socket, request)?;
         let reply = wire::read_frame(&mut socket)?.ok_or_else(disconnected)?;
         if reply["op"] == "error" && reply["message"] == wire::BUSY && Instant::now() < deadline {
@@ -208,6 +218,7 @@ fn exchange(request: &Value, expected: &str, start: bool) -> io::Result<(UnixStr
 /// Connects to lightd, starting it when none is running; of several starting at once, one wins the socket.
 fn start_or_connect() -> io::Result<UnixStream> {
     let deadline = Instant::now() + START_TIMEOUT;
+    let log = socket_path()?.with_file_name("lightd.log");
     let mut daemon: Option<Child> = None;
     loop {
         match connect() {
@@ -217,25 +228,48 @@ fn start_or_connect() -> io::Result<UnixStream> {
         let starting = match daemon.as_mut().map(Child::try_wait).transpose()? {
             Some(None) => true,
             Some(Some(status)) if status.code() != Some(light::ALREADY_RUNNING) => {
-                return Err(io::Error::other(format!(
-                    "lightd exited ({status}) before accepting connections; run `lightd` to see why"
-                )));
+                return Err(start_failed(
+                    io::ErrorKind::Other,
+                    format!("lightd exited ({status}) before accepting connections"),
+                    &log,
+                ));
             }
             // None started yet, or another lightd held the socket and may since have exited.
             _ => false,
         };
         if Instant::now() >= deadline {
-            return Err(io::Error::new(io::ErrorKind::TimedOut, "lightd did not start in time"));
+            return Err(start_failed(
+                io::ErrorKind::TimedOut,
+                "lightd did not start in time".into(),
+                &log,
+            ));
         }
         if !starting {
-            daemon = Some(spawn_daemon()?);
+            daemon = Some(spawn_daemon(&log)?);
         }
         std::thread::sleep(Duration::from_millis(20));
     }
 }
 
-/// Starts lightd beside this binary, detached from this terminal so it outlives the client.
-fn spawn_daemon() -> io::Result<Child> {
+/// Starts lightd beside this binary, detached from this terminal so it outlives the client, with its
+/// stderr in a log beside the socket that each start truncates.
+fn spawn_daemon(log: &Path) -> io::Result<Child> {
+    let parent = log.parent().expect("validated socket parent");
+    match fs::DirBuilder::new().mode(0o700).create(parent) {
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
+        _ => {}
+    }
+    if !private(&fs::symlink_metadata(parent)?) {
+        return Err(insecure());
+    }
+    // Appending keeps the lines of lightds racing to start whole.
+    let stderr = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .custom_flags(libc::O_APPEND | libc::O_NOFOLLOW)
+        .open(log)?;
     let path = env::current_exe()?.with_file_name("lightd");
     let mut command = Command::new(&path);
     command
@@ -244,7 +278,7 @@ fn spawn_daemon() -> io::Result<Child> {
         .env_remove("LIGHT_ID_FD")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(stderr);
     unsafe {
         command.pre_exec(|| {
             if libc::setsid() == -1 {
@@ -258,6 +292,30 @@ fn spawn_daemon() -> io::Result<Child> {
         .map_err(|error| io::Error::new(error.kind(), format!("could not start {}: {error}", path.display())))
 }
 
+/// A start failure, with the end of lightd's log when it said why.
+fn start_failed(kind: io::ErrorKind, message: String, log: &Path) -> io::Error {
+    let text = fs::read_to_string(log).unwrap_or_default();
+    let lines: Vec<&str> = text.lines().collect();
+    let tail = lines[lines.len().saturating_sub(10)..].join("\n");
+    if tail.is_empty() {
+        io::Error::new(kind, message)
+    } else {
+        io::Error::new(kind, format!("{message}; {}:\n{tail}", log.display()))
+    }
+}
+
+/// Owned by this user and closed to everyone else.
+fn private(metadata: &fs::Metadata) -> bool {
+    metadata.uid() == unsafe { libc::geteuid() } && metadata.mode() & 0o077 == 0
+}
+
+fn insecure() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "light requires a same-user socket in a private directory",
+    )
+}
+
 fn connect() -> io::Result<UnixStream> {
     let not_running = |error: io::Error| match error.kind() {
         io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => {
@@ -268,21 +326,11 @@ fn connect() -> io::Result<UnixStream> {
     let path = socket_path()?;
     let directory = fs::symlink_metadata(path.parent().expect("validated socket parent")).map_err(not_running)?;
     let node = fs::symlink_metadata(&path).map_err(not_running)?;
-    let uid = unsafe { libc::geteuid() };
-    if !directory.is_dir()
-        || directory.uid() != uid
-        || directory.mode() & 0o077 != 0
-        || !node.file_type().is_socket()
-        || node.uid() != uid
-        || node.mode() & 0o077 != 0
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "light requires a same-user socket in a private directory",
-        ));
+    if !directory.is_dir() || !private(&directory) || !node.file_type().is_socket() || !private(&node) {
+        return Err(insecure());
     }
     let socket = UnixStream::connect(&path).map_err(not_running)?;
-    if peer_uid(&socket)? != uid {
+    if peer_uid(&socket)? != unsafe { libc::geteuid() } {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "light broker is not running as the current user",
