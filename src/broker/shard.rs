@@ -70,6 +70,10 @@ impl Shard {
         let reply = host::exchange(&self.control, &json!({"op":"spawn", "session":id, "args":argv, "cwd":launch.cwd,
             "env":launch.env, "columns":launch.size.cols, "rows":launch.size.rows, "storage":launch.storage}))?;
         if reply["ok"] != true { return Err(io::Error::other(reply["reason"].as_str().unwrap_or("worker host refused spawn").to_owned())); }
+        // Ask for the exit report before attaching: the host has the wait request before any input that ends the
+        // session, which would otherwise race it and leave the wait for an unknown session.
+        let wait = self.connect(&json!({"op":"wait", "session":id}))?;
+        wait.set_read_timeout(None)?;
         let stream = self.connect(&json!({"op":"attach", "session":id}))?;
         // The reply is one line; read it a byte at a time so terminal bytes after it stay in the socket.
         let mut line = Vec::new();
@@ -83,8 +87,6 @@ impl Shard {
         }
         stream.set_read_timeout(None)?;
         stream.set_nonblocking(true)?;
-        let wait = self.connect(&json!({"op":"wait", "session":id}))?;
-        wait.set_read_timeout(None)?;
         let (sender, events) = mpsc::channel();
         thread::Builder::new().name("light-shard-wait".into()).spawn(move || {
             for line in BufReader::new(wait).lines() {
