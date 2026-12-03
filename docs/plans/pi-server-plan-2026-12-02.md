@@ -122,9 +122,17 @@ Each phase gets its own tests and a commit. A phase starts only when the previou
 
 - **Startup.** The first session takes 3–5 s with a warm transform cache and 31 s cold. Later sessions take ~0.5 s.
   Options: warm the cache at install or Pi bump, and don't block other sessions' input while transforming.
-- **`/reload` must reset module state.** Pi calls `loadExtensionModule` again on reload, but a per-session
-  registry that stays cached would hand back the same module instances. The importer should start a fresh
-  registry generation on reload, and drain the old one. Needs a test.
+- **`/reload` (resolved).** Stock Pi only partly resets module state. `/reload` calls `clearExtensionCache()`
+  (`core/resource-loader.js:372-376`, `core/extensions/loader.js:94-98`). jiti (`moduleCache: false`) then
+  re-evaluates the files it transforms (TS, ESM-syntax `.js`). Node keeps the files it loads natively (`.mjs`,
+  CommonJS, `type: module` `.js`, `node_modules` packages) for the life of the process, so their state survives.
+  Stock also never stops the old generation's timers or listeners. Light used to keep every module for the whole
+  session, so `.ts` state survived `/reload`. Now the session registry keeps native-format files for the
+  session's lifetime. Transformed files are scoped to one extension load. Pi's factory cache is kept per session,
+  and `clearExtensionCache` is patched to clear only the reloading session's cache. Old-generation resources stay
+  alive as in stock, and the ledger releases them when the session ends. `host/test/isolate-reload.test.mjs` runs
+  the same `/reload` scenario in stock Pi and in a shared-host session and asserts the results match. It also
+  checks that another session is unaffected.
 - **Synchronous work blocks every session.** `spawnSync`, large sync fs and CPU-heavy extensions stall the whole
   isolate. Not measured with real extensions yet. This is the main argument left for dedicated or worker fallback.
 - **`process.chdir`, `/dev/tty`, process-group signals** can't be routed per session. Decide whether to ignore them
