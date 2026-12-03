@@ -167,7 +167,7 @@ impl Session {
     }
 
     fn start(&mut self, client: Option<ClientId>, action: Action, op: &'static str) -> io::Result<()> {
-        if self.work.is_some() { return Err(io::Error::other("host control is busy; retry")); }
+        if self.work.is_some() { return Err(io::Error::other(wire::BUSY)); }
         self.work = Some(Work { client, action, result: self.control.request(op)? });
         Ok(())
     }

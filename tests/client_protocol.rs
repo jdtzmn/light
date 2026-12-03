@@ -267,6 +267,21 @@ fn rejects_wrong_version_oversize_or_broker_error() {
 }
 
 #[test]
+fn busy_host_control_is_retried() {
+    let broker = Broker::fixture();
+    let client = Client::spawn(&mut broker.client(&["status", "slot-A"]));
+    let (mut socket, _) = broker.request();
+    send(&mut socket, json!({"op":"error", "message":wire::BUSY}));
+    let (mut socket, request) = broker.request();
+    assert_eq!(request, json!({"op":"status", "id":"slot-A"}));
+    let reply = json!({"op":"ok", "id":"slot-A"});
+    send(&mut socket, reply.clone());
+    let output = client.finish();
+    assert_eq!(serde_json::from_slice::<Value>(&output.stdout).unwrap(), reply);
+    code(output, 0);
+}
+
+#[test]
 fn new_keeps_argv_and_bytes_sizes_and_id_notification_separate() {
     let broker = Broker::fixture();
     let mut pty = Pty::open();

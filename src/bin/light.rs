@@ -11,7 +11,7 @@ use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::net::UnixStream;
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const USAGE: &str = "usage: light new -- [pi args...] | light attach ID | light list | light {status,detach,kill,nap,wake} ID\n\
     while attached, press Ctrl-\\ then d to detach (Ctrl-\\ twice sends one Ctrl-\\)";
@@ -53,15 +53,10 @@ fn run() -> io::Result<u8> {
         None
     };
 
-    let mut socket = connect()?;
-    wire::write_frame(&mut socket, &json!({"op":"hello", "version":wire::VERSION}))?;
-    let hello = response(&mut socket, "hello")?;
-    if hello["version"].as_u64() != Some(wire::VERSION) {
-        return Err(protocol("unsupported broker protocol version"));
-    }
-    wire::write_frame(&mut socket, &request)?;
+    let expected = match op.as_deref() { Some("new" | "attach") => "grant", Some("list") => "list", _ => "ok" };
+    let (socket, response) = exchange(&request, expected)?;
     if let Some((tty, size, id_fd)) = attachment {
-        let grant = response(&mut socket, "grant")?;
+        let grant = response;
         let id = grant["id"].as_str().filter(|id| !id.is_empty() && !id.chars().any(char::is_control))
             .ok_or_else(|| protocol("invalid attachment ID in grant"))?;
         if op.as_deref() == Some("attach") && Some(id) != request["id"].as_str() {
@@ -74,18 +69,14 @@ fn run() -> io::Result<u8> {
         return client_terminal::run(tty, size, socket, epoch);
     }
 
-    let response = if op.as_deref() == Some("list") {
-        let response = response(&mut socket, "list")?;
+    if op.as_deref() == Some("list") {
         let valid = response["sessions"].as_array().is_some_and(|sessions| {
             sessions.iter().all(|session| session["id"].as_str().is_some_and(|id| !id.is_empty()))
         });
         if !valid {
             return Err(protocol("invalid sessions in list response"));
         }
-        response
-    } else {
-        response(&mut socket, "ok")?
-    };
+    }
     let mut stdout = io::stdout().lock();
     serde_json::to_writer(&mut stdout, &response)?;
     stdout.write_all(b"\n")?;
@@ -129,6 +120,27 @@ fn id_fd() -> io::Result<Option<fs::File>> {
     // The caller dedicates this inherited descriptor to one grant notification.
     Ok(Some(unsafe { fs::File::from_raw_fd(fd) }))
 }
+
+/// Sends one request and returns its first reply, retrying while another control holds the session.
+fn exchange(request: &Value, expected: &str) -> io::Result<(UnixStream, Value)> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let mut socket = connect()?;
+        wire::write_frame(&mut socket, &json!({"op":"hello", "version":wire::VERSION}))?;
+        let hello = response(&mut socket, "hello")?;
+        if hello["version"].as_u64() != Some(wire::VERSION) {
+            return Err(protocol("unsupported broker protocol version"));
+        }
+        wire::write_frame(&mut socket, request)?;
+        let reply = wire::read_frame(&mut socket)?.ok_or_else(|| protocol("broker disconnected"))?;
+        if reply["op"] == "error" && reply["message"] == wire::BUSY && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+            continue;
+        }
+        return Ok((socket, expect(reply, expected)?));
+    }
+}
+
 fn connect() -> io::Result<UnixStream> {
     let path = socket_path()?;
     let directory = fs::symlink_metadata(path.parent().expect("validated socket parent"))?;
@@ -177,7 +189,10 @@ fn peer_uid(_: &UnixStream) -> io::Result<libc::uid_t> {
 }
 
 fn response(socket: &mut UnixStream, expected: &str) -> io::Result<Value> {
-    let frame = wire::read_frame(socket)?.ok_or_else(|| protocol("broker disconnected"))?;
+    expect(wire::read_frame(socket)?.ok_or_else(|| protocol("broker disconnected"))?, expected)
+}
+
+fn expect(frame: Value, expected: &str) -> io::Result<Value> {
     match frame["op"].as_str() {
         Some(op) if op == expected => Ok(frame),
         Some("error") => Err(broker_error(&frame)),

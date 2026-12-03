@@ -3,6 +3,8 @@ use std::io::{self, Read, Write};
 
 pub const MAX_FRAME: usize = 1024 * 1024;
 pub const VERSION: u64 = 1;
+/// The broker runs one host control per session at a time and refuses the rest with this message.
+pub const BUSY: &str = "host control is busy; retry";
 
 fn invalid(reason: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason)
