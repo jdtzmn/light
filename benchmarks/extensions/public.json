@@ -1,0 +1,26 @@
+{
+  "description": "Public Pi extensions, most downloaded first. An N-extension run loads the first N. Selection rule and date: benchmarks/README.md.",
+  "root": "node_modules",
+  "packages": [
+    "billion-context",
+    "pi-mcp-adapter",
+    "pi-web-access",
+    "pi-subagents",
+    "pi-sleep-agent",
+    "openwiki",
+    "context-mode",
+    "pi-deltabox",
+    "@dietrichgebert/ponytail",
+    "cc-safety-net",
+    "@juicesharp/rpiv-ask-user-question",
+    "@tintinweb/pi-subagents",
+    "pi-rtk-optimizer",
+    "pi-lens",
+    "pi-advisor-flow",
+    "@opengsd/gsd-core",
+    "pi-simplify",
+    "@getpipher/vision",
+    "@plannotator/pi-extension",
+    "@juicesharp/rpiv-todo"
+  ]
+}
