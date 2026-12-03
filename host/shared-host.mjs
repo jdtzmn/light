@@ -8,22 +8,20 @@
 // process.cwd/exit/kill and children (session-shims.mjs), fs.writeSync(1|2), tty.isatty, and
 // process listeners. Code that runs outside any store (the host itself) sees the real ones.
 import { AsyncLocalStorage } from 'node:async_hooks';
-import fs, { existsSync, rmSync } from 'node:fs';
+import fs, { rmSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { createServer } from 'node:net';
 import { Readable, Writable } from 'node:stream';
 import tty from 'node:tty';
 import { pathToFileURL } from 'node:url';
 import { acquireSlotLease } from '../storage/lease.mjs';
+import { installExtensionIsolation } from './isolate/index.mjs';
 import { installSessionShims } from './session-shims.mjs';
 
 const als = new AsyncLocalStorage();
 const current = () => als.getStore();
-// Extension isolation (stream A) hooks Pi's unbundled extension loader, so it must be installed before
-// anything imports Pi. Guarded until host/isolate/index.mjs lands; without it extensions share modules.
-const isolation = existsSync(new URL('./isolate/index.mjs', import.meta.url))
-  ? await (await import('./isolate/index.mjs')).installExtensionIsolation({ sessionOf: () => current()?.id })
-  : undefined;
+// Extension isolation hooks Pi's unbundled extension loader, so it must be installed before anything imports Pi.
+const isolation = await installExtensionIsolation({ sessionOf: () => current()?.id });
 
 // LIGHT_SHARED_SESSION swaps in another per-session program (the broker tests' stub).
 const entry = process.env.LIGHT_SHARED_SESSION ? pathToFileURL(process.env.LIGHT_SHARED_SESSION) : new URL('./shared-session.mjs', import.meta.url);
@@ -233,7 +231,7 @@ function finish(state, code) {
   state.listeners = [];
   state.stdin.push(null);
   try { als.run(state, () => state.handle?.end?.()); } catch {}
-  void Promise.resolve().then(() => isolation?.closeSession(state.id)).catch(() => {});
+  void Promise.resolve().then(() => isolation.closeSession(state.id)).catch(() => {});
   state.lease?.db.close();
   state.client?.end();
   for (const socket of state.waiters) socket.end(`${JSON.stringify({ ok: true, exitCode: code })}\n`);
