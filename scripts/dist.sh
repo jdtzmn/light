@@ -31,8 +31,8 @@ Install by copying \`bin/\` and \`share/\` into a prefix, keeping them side by s
     tar -xzf $name.tar.gz --strip-components=1 -C ~/.local $name/bin $name/share
 
 lightd finds its host at <prefix>/share/light/host; LIGHT_PI_HOST, LIGHT_WORKER_HOST and
-LIGHT_SHARED_HOST still override it. Start the broker with \`lightd\`, then run \`light new -- [pi args]\`,
-\`light list\`, or \`light attach ID\`. LIGHT_SOCKET selects the broker socket.
+LIGHT_SHARED_HOST still override it. Run \`light [pi args]\` to start a session (the first one starts lightd),
+then \`light ls\` and \`light attach [SESSION]\`. LIGHT_SOCKET selects the broker socket.
 EOF
 
 # COPYFILE_DISABLE keeps macOS tar from adding ._ resource-fork files.

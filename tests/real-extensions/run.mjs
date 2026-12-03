@@ -232,7 +232,7 @@ if (isLight) {
 const light = async (...args) =>
   (await exec(lightBin, args, { env: daemonEnv, cwd: root, timeout: 30_000 })).stdout.trim();
 const list = async () => {
-  const value = JSON.parse(await light('list'));
+  const value = JSON.parse(await light('ls', '--json'));
   return Array.isArray(value) ? value : value.sessions;
 };
 const status = async s => JSON.parse(await light('status', s.id));
@@ -268,10 +268,10 @@ const opened = await step(
         },
         SLOW,
       );
-      // One `light new` at a time so each new id maps to its session; their Pi startups overlap.
+      // One new session at a time so each new id maps to its session; their Pi startups overlap.
       for (const s of [A, B, C]) {
         const before = new Set((await list()).map(item => item.id));
-        open(s, lightBin, ['new', '--', ...extensionArgs]);
+        open(s, lightBin, extensionArgs);
         const item = await eventually(
           `${s.name}: new slot`,
           async () => (await list()).find(entry => !before.has(entry.id)),
