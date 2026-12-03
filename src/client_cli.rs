@@ -37,7 +37,7 @@ struct Cli {
 
 const AFTER_HELP: &str = "\
 SESSION is a session number, a Pi session name (-n), a folder name or an ID prefix.
-A number wins over a name or folder that looks like one.
+They are tried in that order, and the first kind that matches any session decides.
 
 Every other argument goes to Pi: `light --continue` starts a session running `pi --continue`.
 Pi's commands (install, remove, uninstall, update, list, config, auth, mcp) and its

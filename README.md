@@ -81,15 +81,18 @@ SESSION       FOLDER                   MODEL      STATE  ACTIVITY  ATTACHED  AGE
 | `light nap SESSION` | Drop the session's renderer. The agent keeps running |
 | `light wake SESSION` | Rebuild the renderer |
 | `light kill SESSION` | Quit the session (forced after 5 s) |
-| `light -- [pi args]` | Run Pi directly, without a session |
+| `light -- [pi args]` | The same as `light [pi args]`, with every argument going to Pi, even `attach` or `--help` |
 
 SESSION is the session's number from `light ls`, its Pi session name (`-n`), its folder name, or a prefix of its
-ID. A number wins over a name or folder that looks like one, and a reference that matches several sessions is an
-error that lists them. Numbers count up from 1 for each run of `lightd` and are not reused while it runs.
+ID, tried in that order. The first of these that matches any session decides, so a number wins over a name that
+looks like one, and a reference that matches several sessions of that kind is an error that lists them. Numbers
+count up from 1 for each run of `lightd` and are not reused while it runs.
 
-Pi's commands (`install`, `remove`, `uninstall`, `update`, `list`, `config`, `auth`, `mcp`) and its
-non-interactive modes (`-p`, `--mode json|rpc`, `--export`, `--list-models`) run Pi directly, as does anything
-after `light --`. `light --help` shows Light's help; `light -- --help` shows Pi's.
+Pi's commands (`install`, `remove`, `uninstall`, `update`, `list`, `config`, `auth`, `mcp`), its non-interactive
+modes (`-p`, `--mode json|rpc`, `--export`, `--list-models`) and any run whose stdin or stdout is not a terminal
+(where Pi prints instead of starting its TUI) run Pi directly, without a session. `light --help` shows Light's
+help; `light -- --help` shows Pi's. Pi run from inside a session gets your own `PI_CODING_AGENT_SESSION_DIR` back,
+not the session's.
 
 While attached, press **Ctrl-\ then d** to detach. Press Ctrl-\ twice to send one Ctrl-\. One broker holds up to
 32 sessions.

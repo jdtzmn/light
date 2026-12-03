@@ -29,15 +29,18 @@ The default host is **one dedicated Pi Node process per session, on its own PTY,
   `ok`, `error{message}`, `revoke{epoch,reason}`, `exit{code}`.
 - Sessions: `number` counts from 1 per `lightd` run and is never reused while it runs; `name` is the Pi `-n`/`--name`
   from argv (or null); `age` is seconds since create. The `id` of `attach`, `status`, `detach`, `nap`, `wake` and `kill`
-  is a reference: an exact id, else a number, else the one session whose name, cwd basename or id prefix matches.
-  Several matches are an error naming them.
+  is a reference, matched as an exact id, then a number, a name, a cwd basename and a non-empty id prefix: the first
+  kind with any match decides, and several matches of that kind are an error naming them.
 - CLI: `light [pi args]` creates a session; `light attach [SESSION]` (no SESSION: the only session, a picker on a
-  terminal, else the table and exit 1); `light ls [--json]`; `light status|detach|kill|nap|wake SESSION`. Pi's commands,
-  its non-interactive modes and `light -- [args]` exec Pi directly (`node $LIGHT_PI_HOST`) without the broker.
+  terminal, else the table and exit 1); `light ls [--json]`; `light status|detach|kill|nap|wake SESSION`. `light --
+  [args]` skips Light's verbs and flags. Pi's commands, its non-interactive modes and any run without a terminal on
+  stdin and stdout (Pi prints then) exec Pi directly (`node $LIGHT_PI_HOST`) without the broker. A create's host env
+  gets `LIGHT_USER_SESSION_DIR` (the client's `PI_CODING_AGENT_SESSION_DIR`, empty if unset); `light` started with
+  it restores that value (unset if empty) so Pi run inside a session does not write into the session's storage.
   `LIGHT_ID_FD=<fd≥3>` makes a new session or attach write the granted id to that fd (for scripts/tests).
-- Daemon lifecycle: a create with no broker listening starts `lightd` (setsid, cwd `/`, stderr truncated into
-  `lightd.log` beside the socket). Concurrent starters race on the socket's lock; losers exit 3 and their clients
-  connect to the winner. Once it has had a create, `lightd` exits `IDLE_EXIT` (3 s) after it last had no sessions and
+- Daemon lifecycle: a create with no broker listening starts `lightd` (setsid, cwd `/`, stderr appended to
+  `lightd.log` beside the socket, which the lightd that wins the socket lock empties). Concurrent starters race on
+  the socket's lock; losers exit 3 and their clients connect to the winner. Once it has had a create, `lightd` exits `IDLE_EXIT` (3 s) after it last had no sessions and
   no clients, stopping the spare shard.
 - Attach semantics: a new attach redraws for the new client **before** revoking the old writer (old client gets `revoke`).
   Detach leaves the host running. Exactly one writer at a time.
