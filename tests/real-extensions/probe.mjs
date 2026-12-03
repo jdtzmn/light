@@ -8,13 +8,13 @@ import { join } from 'node:path';
 const record = (event, ctx) =>
   appendFileSync(
     join(process.env.PI_TEST_CONTROL, 'probe.jsonl'),
-    JSON.stringify({
+    `${JSON.stringify({
       event,
       tag: process.env.PROBE_TAG,
       control: process.env.PI_TEST_CONTROL,
       ctxCwd: ctx.cwd,
       processCwd: process.cwd(),
-    }) + '\n',
+    })}\n`,
   );
 
 export default function probe(pi) {

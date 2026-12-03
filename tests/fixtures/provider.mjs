@@ -16,7 +16,7 @@ export default function fixture(pi) {
   const dialogMs = Number(process.env.PI_TEST_DIALOG_MS ?? process.env.LIGHT_TEST_DIALOG_MS);
   if (!dir) throw new Error('Fixture requires PI_TEST_CONTROL');
   const record = (type, details = {}) =>
-    appendFileSync(join(dir, 'events.jsonl'), JSON.stringify({ type, ...details }) + '\n');
+    appendFileSync(join(dir, 'events.jsonl'), `${JSON.stringify({ type, ...details })}\n`);
   const wait = async (gate, signal) => {
     while (!existsSync(join(dir, gate))) await setTimeout(10, undefined, { signal });
     signal?.throwIfAborted();

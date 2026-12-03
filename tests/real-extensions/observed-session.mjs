@@ -27,7 +27,7 @@ function host() {
 const write = (state, record) =>
   fs.appendFileSync(
     path.join(state.env.PI_TEST_CONTROL, 'observer.jsonl'),
-    JSON.stringify({ at: Date.now(), ...record }) + '\n',
+    `${JSON.stringify({ at: Date.now(), ...record })}\n`,
   );
 
 export default async function observed(als) {

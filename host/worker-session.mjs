@@ -10,7 +10,7 @@ import { parentPort, workerData } from 'node:worker_threads';
 import { relaunchArgs } from './relaunch.mjs';
 import { disableSuspend, installSessionShims } from './session-shims.mjs';
 
-const bundle = new URL('./', import.meta.resolve('@earendil-works/pi-coding-agent')).href + 'bundle/';
+const bundle = `${new URL('./', import.meta.resolve('@earendil-works/pi-coding-agent')).href}bundle/`;
 const { cwd, columns, rows } = workerData;
 
 // The worker's own stdio already flows to the host thread (worker.stdin/stdout/stderr there); it

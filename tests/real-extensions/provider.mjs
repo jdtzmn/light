@@ -20,7 +20,7 @@ export default function fixture(pi) {
   if (!dir) throw new Error('Fixture requires PI_TEST_CONTROL');
   // Real-extensions copy: records carry a timestamp, to compare when turns settle with stock Pi.
   const record = (type, details = {}) =>
-    appendFileSync(join(dir, 'events.jsonl'), JSON.stringify({ type, at: Date.now(), ...details }) + '\n');
+    appendFileSync(join(dir, 'events.jsonl'), `${JSON.stringify({ type, at: Date.now(), ...details })}\n`);
   const wait = async (gate, signal) => {
     while (!existsSync(join(dir, gate))) await setTimeout(10, undefined, { signal });
     signal?.throwIfAborted();

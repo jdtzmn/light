@@ -44,7 +44,7 @@ export default function setup() {
           const mode = (fs.statSync(process.env.LIGHT_STORAGE_ROOT).mode & 0o777).toString(8);
           say(`env ${JSON.stringify({ env, storageMode: mode, cwd: process.cwd() })}`);
         } else if (command === 'size') say(size());
-        else if (command === 'flood') say('x'.repeat(Number(arg)) + '<flood-end>');
+        else if (command === 'flood') say(`${'x'.repeat(Number(arg))}<flood-end>`);
         else {
           const text = `${command}${arg === undefined ? '' : ` ${arg}`}`;
           fs.appendFileSync(transcript, `${text}\n`);

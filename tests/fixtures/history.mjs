@@ -47,6 +47,6 @@ export function writeSyntheticHistory(path, { cwd, id, bytes }) {
       `Synthetic answer ${'sample text. '.repeat(Math.ceil(Math.min(4096, Math.max(0, bytes - size)) / 13))}`,
     );
   }
-  writeFileSync(path, lines.join('\n') + '\n', { flag: 'wx', mode: 0o600 });
+  writeFileSync(path, `${lines.join('\n')}\n`, { flag: 'wx', mode: 0o600 });
   return size;
 }

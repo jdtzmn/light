@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { answerScreen, cellLine, typeAndSubmit } from '../harness/terminal.mjs';
+import { answerScreen, typeAndSubmit } from '../harness/terminal.mjs';
 
 export const event = (slot, type, marker) =>
   slot.waitForProviderEvent(
