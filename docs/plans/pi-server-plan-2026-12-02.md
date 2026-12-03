@@ -111,13 +111,17 @@ Each phase gets its own tests and a commit. A phase starts only when the previou
    `docs/benchmarks/real-extensions-shared-2026-12-02.md`.
 4. **Benchmark against dedicated and stock**, whole-tree `phys_footprint` including children, N = 1/5/10 (the
    machine can't take 50+ yet), awake and after close/churn. Report startup times (cold and warm transform cache)
-   and other sessions' key-to-paint while one session starts.
-5. **Nap on the shared host.** Same contract as the dedicated host: the renderer is dropped, the agent keeps running.
+   and other sessions' key-to-paint while one session starts. Tracked in #13.
+5. **Nap on the shared host.** Same contract as the dedicated host: the renderer is dropped, the agent keeps running. Tracked in #14.
 6. **Hardening before it becomes the default:** a Pi upgrade gate (preimage check + differential test + screen
    parity on every Pi bump), crash blast radius (a shared-host crash relaunches its sessions via `--session`, as
-   the worker host does), and the open questions below.
+   the worker host does), and the open questions below. The Pi upgrade gate is #15.
 
 ## Gates for making `shared` the default
+
+Everything that must land first is in the
+[Shared default milestone](https://github.com/jdtzmn/light/milestone/2). Other follow-ups are
+[open issues](https://github.com/jdtzmn/light/issues). The switch itself is #17.
 
 - Parity: same pass rate as the dedicated host on the behaviour and screen suites.
 - Isolation: zero cross-talk findings with the user's real extensions; the differential test passes on the pinned
@@ -143,12 +147,13 @@ Each phase gets its own tests and a commit. A phase starts only when the previou
   the same `/reload` scenario in stock Pi and in a shared-host session and asserts the results match. It also
   checks that another session is unaffected.
 - **Synchronous work blocks every session.** `spawnSync`, large sync fs and CPU-heavy extensions stall the whole
-  isolate. Not measured with real extensions yet. This is the main argument left for dedicated or worker fallback.
+  isolate. Not measured with real extensions yet. This is the main argument left for dedicated or worker fallback (#9).
 - **`process.chdir`, `/dev/tty`, process-group signals** can't be routed per session. Decide whether to ignore them
-  with a per-session warning, or move the session to a dedicated host. A list-based block is off the table.
+  with a per-session warning, or move the session to a dedicated host. A list-based block is off the table
+  (#8, #24).
 - **Two context-injection misses** in the eager set came from Pi's `before_agent_start` queueing window
-  (`core/agent-session.js:1490-1494`), not from cross-talk. They need a repro against stock Pi.
+  (`core/agent-session.js:1490-1494`), not from cross-talk. They need a repro against stock Pi (#12).
 - **Per-session `browse` MCP** (~60 MiB per session) is now the biggest per-session cost. Sharing it needs isolated
-  credentials, browser state and cancellation (m-c in the implementation plan). It is not in scope yet.
-- **`--share` list**: each stateless library proposed for sharing needs its own check. It is off by default.
-- **Residual bytecode growth**: 0.4 MiB per session, probably `new Function` code (ajv validators). Not verified.
+  credentials, browser state and cancellation (m-c in the implementation plan). It is not in scope yet (#21).
+- **`--share` list**: each stateless library proposed for sharing needs its own check. It is off by default (#22).
+- **Residual bytecode growth**: 0.4 MiB per session, probably `new Function` code (ajv validators). Not verified (#23).
