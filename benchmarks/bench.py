@@ -578,7 +578,7 @@ def fill(args, matrix, sandbox, host, top, cell):
                     latency["wake"] += samples
             cell["latency"] = latency
         if "churn" in phases:
-            cell["churn"] = churn(cohort, matrix["churnRounds"], cell["memory"][-1])
+            cell["churn"] = churn(cohort, matrix["churnRounds"])
     finally:
         if typist:
             typist.finish()
@@ -599,21 +599,26 @@ def slope(points):
     return b, (residual / (n - 2) / sxx) ** 0.5
 
 
-def churn(cohort, rounds, before):
-    """`rounds` times: close the oldest session, open a new one and run its turn, then sample. Retained memory
-    per closed session is the slope of footprint over sessions closed so far, so one noisy sample cannot decide
-    it. Then close half the sessions and sample again."""
-    totals = [(0, before["footprint_bytes"])]
+def churn(cohort, rounds):
+    """Open one extra session and sample, then `rounds` times close that session, open a fresh one in its place,
+    run its turn and sample. Closing the session just opened keeps the replacement like for like: the oldest
+    session (the latency typist) is larger, and idle sessions shrink as V8 trims their heaps. Retained memory per
+    closed session is the slope of footprint over sessions closed so far, so one noisy sample cannot decide it.
+    Then close half the sessions and sample again."""
+    slot = cohort.open()
+    cohort.turn(slot)
+    totals = [(0, cohort.measure("churn-base")["footprint_bytes"])]
     after = None
     for i in range(1, rounds + 1):
-        cohort.close(cohort.live()[0])
-        cohort.turn(cohort.open())
+        cohort.close(slot)
+        slot = cohort.open()
+        cohort.turn(slot)
         after = cohort.measure("churned")
         totals.append((i, after["footprint_bytes"]))
     per_closed, stderr = slope(totals)
     live = cohort.live()
-    for slot in live[: len(live) // 2]:
-        cohort.close(slot)
+    for closing in live[: len(live) // 2]:
+        cohort.close(closing)
     return {
         "rounds": rounds,
         "totals_bytes": [t for _, t in totals],

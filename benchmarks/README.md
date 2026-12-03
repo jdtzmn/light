@@ -52,10 +52,13 @@ Phases, in the order a cell runs them:
    (`fixture long`), so it has a transcript and has rendered streaming output. At each count in `sessions` the
    runner waits `settleSeconds`, then takes three whole-tree samples a second apart and keeps the median; V8 GC
    timing moves a single sample by tens of MiB. The startup time of each further session is recorded too.
-3. **churn**: `churnRounds` times, close the oldest session (`/quit`), open a new one and run its turn, then
-   sample. *Retained per closed session* is the least-squares slope of footprint over sessions closed so far,
-   with its standard error, so one noisy sample cannot decide it. Then half the sessions close and memory is
-   sampled again.
+3. **churn**: one more session opens and runs its turn, and memory is sampled. Then `churnRounds` times, that
+   session closes (`/quit`) and a fresh one opens in its place and runs its turn, and memory is sampled again.
+   Replacing the newest session keeps each round like for like: the first session (typed into for latency) is
+   larger, and idle sessions shrink as V8 trims their heaps, which once showed up as hundreds of MiB of negative
+   "retention" when the oldest session was the one closed. *Retained per closed session* is the least-squares
+   slope of footprint over sessions closed so far, with its standard error, so one noisy sample cannot decide
+   it. Then half the sessions close and memory is sampled again.
 4. **latency** (local only): while sessions 2..N start, the runner types into session 1 and times each key from
    `tmux send-keys` until the character is painted (polling `capture-pane` every 2 ms). For Light it also naps
    and wakes `wakes` sessions while typing. Typing pauses for memory samples. This needs a quiet machine; CI
