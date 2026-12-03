@@ -45,7 +45,8 @@ impl Pty {
                 &mut slave,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
-                &mut size,
+                // A raw pointer fits both signatures: macOS takes `*mut winsize`, glibc `*const winsize`.
+                &raw mut size,
             )
         })?;
         let (master, slave) = unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) };
