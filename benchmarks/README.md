@@ -47,11 +47,16 @@ Phases, in the order a cell runs them:
 1. **startup**: time from launching a session to its first painted frame (the fixture's ready marker is on
    screen). *Cold* is the first session in a sandbox with an empty Pi module cache (`TMPDIR`) and an empty
    shared-host transform cache (`LIGHT_VM_CACHE`), with the broker freshly started. *Warm* starts a fresh broker
-   again but keeps those caches; it runs `startupRuns` times and the report shows the median.
-2. **memory**: sessions open one at a time up to the largest count in `sessions`. Each runs one fixture turn
-   (`fixture long`), so it has a transcript and has rendered streaming output. At each count in `sessions` the
-   runner waits `settleSeconds`, then takes three whole-tree samples a second apart and keeps the median; V8 GC
-   timing moves a single sample by tens of MiB. The startup time of each further session is recorded too.
+   again but keeps those caches; it runs `startupRuns` times and the report shows the median. The cold start's
+   whole-tree footprint is recorded too: filling the shared host's transform cache for a large bundle (the 7 MB
+   `billion-context`) leaves its heap well over 1 GB larger, which a warm start never pays
+   ([#41](https://github.com/jdtzmn/light/issues/41)).
+2. **memory**: sessions open one at a time up to the largest count in `sessions`, with the caches a first start
+   wrote (the cell runs one unrecorded cold start first if `startup` is not among its phases). Each runs one
+   fixture turn (`fixture long`), so it has a transcript and has rendered streaming output. At each count in
+   `sessions` the runner waits `settleSeconds`, then takes three whole-tree samples a second apart and keeps the
+   median; V8 GC timing moves a single sample by tens of MiB. The startup time of each further session is recorded
+   too.
 3. **churn**: one more session opens and runs its turn, and memory is sampled. Then `churnRounds` times, that
    session closes (`/quit`) and a fresh one opens in its place and runs its turn, and memory is sampled again.
    Replacing the newest session keeps each round like for like: the first session (typed into for latency) is

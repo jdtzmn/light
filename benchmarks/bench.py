@@ -515,6 +515,8 @@ def run_cell(args, matrix, host, count, packages):
         if "startup" in phases:
             cell["startup"] = startup(args, sandbox, host, matrix["startupRuns"])
         if {"memory", "churn", "latency"} & set(phases):
+            if "startup" not in phases:
+                startup(args, sandbox, host, 0)  # memory is measured with warm caches, as after any first start
             fill(args, matrix, sandbox, host, top, cell)
     except Exception as error:  # noqa: BLE001 -- a failed cell is recorded, the matrix continues
         cell["errors"].append(f"{type(error).__name__}: {error}"[:2000])
@@ -528,8 +530,9 @@ def run_cell(args, matrix, host, count, packages):
 
 
 def startup(args, sandbox, host, runs):
-    """Cold: empty caches, fresh broker and host. Warm: same, with the caches the previous start wrote."""
-    out = {"cold_ms": None, "warm_ms": []}
+    """Cold: empty caches, fresh broker and host. Warm: same, with the caches the previous start wrote. The cold
+    start's footprint is kept too: filling the shared host's transform cache can leave its heap far larger."""
+    out = {"cold_ms": None, "cold_footprint_bytes": None, "warm_ms": []}
     sandbox.clear_caches()
     for run in range(runs + 1):
         cohort = Cohort(args, sandbox, host, f"start{run}")
@@ -538,6 +541,7 @@ def startup(args, sandbox, host, runs):
             slot = cohort.open()
             if run == 0:
                 out["cold_ms"] = slot["start_ms"]
+                out["cold_footprint_bytes"] = cohort.measure("cold")["footprint_bytes"]
             else:
                 out["warm_ms"].append(slot["start_ms"])
         finally:
@@ -849,8 +853,8 @@ def report(result):
         "",
         "## Startup, ms from launch to the first painted frame",
         "",
-        "| extensions | host | cold | warm (median) | warm runs | next sessions (median) |",
-        "|---:|---|---:|---:|---:|---:|",
+        "| extensions | host | cold | warm (median) | warm runs | next sessions (median) | cold footprint, MiB |",
+        "|---:|---|---:|---:|---:|---:|---:|",
     ]
     for count in counts:
         for host in hosts:
@@ -859,7 +863,7 @@ def report(result):
             later = [r["start_ms"] for r in cell.get("fill", [])[1:]]
             out.append(
                 f"| {count} | {names[host]} | {fmt(st.get('cold_ms'))} | {fmt(median(st.get('warm_ms', [])))} | "
-                f"{len(st.get('warm_ms', []))} | {fmt(median(later))} |"
+                f"{len(st.get('warm_ms', []))} | {fmt(median(later))} | {mib(st.get('cold_footprint_bytes'))} |"
             )
     out += [
         "",
