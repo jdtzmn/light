@@ -39,12 +39,48 @@ fn until(what: &str, mut predicate: impl FnMut() -> bool) {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn peer_pid(stream: &UnixStream) -> libc::pid_t {
+    let mut pid: libc::pid_t = 0;
+    let mut len = std::mem::size_of_val(&pid) as libc::socklen_t;
+    let result = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_LOCAL,
+            libc::LOCAL_PEERPID,
+            (&raw mut pid).cast(),
+            &mut len,
+        )
+    };
+    assert_eq!(result, 0);
+    pid
+}
+
+#[cfg(target_os = "linux")]
+fn peer_pid(stream: &UnixStream) -> libc::pid_t {
+    let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
+    let mut len = std::mem::size_of_val(&cred) as libc::socklen_t;
+    let result = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&raw mut cred).cast(),
+            &mut len,
+        )
+    };
+    assert_eq!(result, 0);
+    cred.pid
+}
+
 fn alive(pid: u64) -> bool {
     unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
 }
 
 struct Daemon {
     dir: PathBuf,
+    model: String,
+    /// The lightd this test started; `None` when `light` starts its own.
     child: Option<Child>,
 }
 
@@ -64,8 +100,17 @@ impl Daemon {
     /// lightd hosting the stub as `model`: "dedicated" (stub-host.mjs on a PTY), "worker" (stub-shard.mjs)
     /// or "shared" (stub-shared.mjs).
     fn command(dir: &Path, model: &str) -> Command {
-        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
         let mut command = Command::new(env!("CARGO_BIN_EXE_lightd"));
+        Self::environment(&mut command, dir, model)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        command
+    }
+
+    /// A clean environment configuring lightd, whether a test or `light` starts it.
+    fn environment<'a>(command: &'a mut Command, dir: &Path, model: &str) -> &'a mut Command {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
         command
             .env_clear()
             .env("LIGHT_SOCKET", dir.join("s"))
@@ -75,10 +120,20 @@ impl Daemon {
             .env("LIGHT_WORKER_HOST", fixtures.join("stub-shard.mjs"))
             .env("LIGHT_SHARED_HOST", fixtures.join("stub-shared.mjs"))
             .env("PATH", "/usr/bin:/bin")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped());
-        command
+    }
+
+    /// No lightd yet: the first `light` that needs one starts it.
+    fn absent(model: &str) -> Self {
+        Self {
+            dir: Self::dir(0o700),
+            model: model.to_owned(),
+            child: None,
+        }
+    }
+
+    /// The pid of whichever lightd serves the socket, if one does.
+    fn pid(&self) -> Option<libc::pid_t> {
+        UnixStream::connect(self.socket()).ok().map(|stream| peer_pid(&stream))
     }
 
     fn start(model: &str) -> Self {
@@ -90,6 +145,7 @@ impl Daemon {
         let child = Self::command(&dir, model).envs(env.iter().copied()).spawn().unwrap();
         let daemon = Self {
             dir,
+            model: model.to_owned(),
             child: Some(child),
         };
         // The socket file appears at bind(), slightly before listen() accepts connections.
@@ -206,6 +262,12 @@ impl Drop for Daemon {
                 let mut captured = Vec::new();
                 let _ = stderr.read_to_end(&mut captured);
                 eprintln!("lightd stderr:\n{}", String::from_utf8_lossy(&captured));
+            }
+        } else if let Some(pid) = self.pid() {
+            unsafe { libc::kill(pid, libc::SIGTERM) };
+            let deadline = Instant::now() + WAIT;
+            while self.socket().exists() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
             }
         }
         let _ = fs::remove_dir_all(&self.dir);
@@ -575,7 +637,8 @@ all_hosts!(
     sigterm_quits_hosts_and_removes_socket,
     cli_new_detach_key_and_attach,
     sessions_are_numbered_and_resolved_by_reference,
-    lightd_exits_after_its_last_session
+    lightd_exits_after_its_last_session,
+    light_starts_lightd_and_numbering_restarts_with_it
 );
 
 #[test]
@@ -646,9 +709,9 @@ fn lightd_exits_after_its_last_session(model: &str) {
     let killed = daemon.light(&["kill", "1"]);
     assert_eq!(killed["op"], "ok", "{killed}");
     drop(conn);
-    let mut child = daemon.child.take().unwrap();
+    let child = daemon.child.as_mut().unwrap();
     until("lightd to exit", || child.try_wait().unwrap().is_some());
-    let output = child.wait_with_output().unwrap();
+    let output = daemon.child.take().unwrap().wait_with_output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     assert!(!daemon.socket().exists());
     for pid in hosts {
@@ -715,9 +778,7 @@ impl Pty {
 
     fn spawn(&self, daemon: &Daemon, args: &[&str], id_fd: Option<RawFd>) -> Child {
         let mut command = Command::new(env!("CARGO_BIN_EXE_light"));
-        command
-            .env_clear()
-            .env("LIGHT_SOCKET", daemon.socket())
+        Daemon::environment(&mut command, &daemon.dir, &daemon.model)
             .current_dir(&daemon.dir)
             .args(args)
             .stdin(self.slave.try_clone().unwrap())
@@ -754,6 +815,55 @@ impl Pty {
 fn finish(mut child: Child) -> Output {
     until("light client exit", || child.try_wait().unwrap().is_some());
     child.wait_with_output().unwrap()
+}
+
+fn light_starts_lightd_and_numbering_restarts_with_it(model: &str) {
+    let daemon = Daemon::absent(model);
+    assert_eq!(daemon.list(), Vec::<Value>::new());
+    let output = Command::new(env!("CARGO_BIN_EXE_light"))
+        .env_clear()
+        .env("LIGHT_SOCKET", daemon.socket())
+        .args(["kill", "1"])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&output.stderr).contains("lightd is not running"));
+    assert!(!daemon.socket().exists(), "only a new session starts lightd");
+    for _ in 0..2 {
+        let mut pty = Pty::open();
+        let client = pty.spawn(&daemon, &[], None);
+        pty.wait_for("ready size 77x22");
+        let pid = daemon.pid().unwrap();
+        pty.type_keys(b"\x1cd");
+        let output = finish(client);
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let sessions = daemon.list();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0]["number"], 1);
+        assert_eq!(daemon.light(&["kill", "1"])["op"], "ok");
+        until("lightd to exit", || !alive(pid as u64));
+        assert!(!daemon.socket().exists());
+    }
+}
+
+#[test]
+fn concurrent_lights_share_the_lightd_one_of_them_starts() {
+    let daemon = Daemon::absent("dedicated");
+    let mut ptys: Vec<Pty> = (0..4).map(|_| Pty::open()).collect();
+    let clients: Vec<Child> = ptys.iter().map(|pty| pty.spawn(&daemon, &[], None)).collect();
+    for pty in &ptys {
+        pty.wait_for("ready size 77x22");
+    }
+    let mut numbers: Vec<_> = daemon.list().iter().map(|session| session["number"].as_u64()).collect();
+    numbers.sort();
+    assert_eq!(numbers, [Some(1), Some(2), Some(3), Some(4)]);
+    for pty in &mut ptys {
+        pty.type_keys(b"exit 0\r");
+    }
+    for client in clients {
+        let output = finish(client);
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    }
+    until("lightd to exit", || !daemon.socket().exists());
 }
 
 fn cli_new_detach_key_and_attach(model: &str) {

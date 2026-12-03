@@ -14,8 +14,11 @@ use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
-use std::process::ExitCode;
+use std::process::{Child, Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
+
+/// How long `light` waits for a lightd it started to accept connections.
+const START_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn main() -> ExitCode {
     match run() {
@@ -56,7 +59,7 @@ fn run() -> io::Result<u8> {
         Route::Verb(Verb::Wake { session }) => ("wake", session),
         Route::Verb(Verb::Status { session }) => ("status", session),
     };
-    let (_, response) = exchange(&json!({"op":op, "id":session}), "ok")?;
+    let (_, response) = exchange(&json!({"op":op, "id":session}), "ok", false)?;
     print_json(&response)
 }
 
@@ -72,7 +75,10 @@ fn version() -> io::Result<u8> {
 
 /// The broker's session list, checked to name every session.
 fn sessions() -> io::Result<Value> {
-    let (_, response) = exchange(&json!({"op":"list"}), "list")?;
+    let (_, response) = match exchange(&json!({"op":"list"}), "list", false) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(json!({"op":"list", "sessions":[]})),
+        exchanged => exchanged?,
+    };
     let valid = response["sessions"].as_array().is_some_and(|sessions| {
         sessions
             .iter()
@@ -111,7 +117,8 @@ fn attach(mut request: Value) -> io::Result<u8> {
     let size @ (cols, rows) = tty.size()?;
     request["cols"] = json!(cols);
     request["rows"] = json!(rows);
-    let (socket, grant) = exchange(&request, "grant")?;
+    // Only a new session starts lightd; there is nothing to attach to without one.
+    let (socket, grant) = exchange(&request, "grant", request["op"] == "create")?;
     let id = grant["id"]
         .as_str()
         .filter(|id| !id.is_empty() && !id.chars().any(char::is_control))
@@ -173,17 +180,23 @@ fn id_fd() -> io::Result<Option<fs::File>> {
 }
 
 /// Sends one request and returns its first reply, retrying while another control holds the session.
-fn exchange(request: &Value, expected: &str) -> io::Result<(UnixStream, Value)> {
+/// With `start`, a missing lightd is started first.
+fn exchange(request: &Value, expected: &str, start: bool) -> io::Result<(UnixStream, Value)> {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        let mut socket = connect()?;
-        wire::write_frame(&mut socket, &json!({"op":"hello", "version":wire::VERSION}))?;
-        let hello = response(&mut socket, "hello")?;
+        let mut socket = if start { start_or_connect()? } else { connect()? };
+        let greeting = wire::write_frame(&mut socket, &json!({"op":"hello", "version":wire::VERSION}))
+            .and_then(|()| response(&mut socket, "hello"));
+        let hello = match greeting {
+            // A lightd exiting idle closes connections it never answered; the next try starts another.
+            Err(error) if start && gone(&error) && Instant::now() < deadline => continue,
+            greeting => greeting?,
+        };
         if hello["version"].as_u64() != Some(wire::VERSION) {
             return Err(protocol("unsupported broker protocol version"));
         }
         wire::write_frame(&mut socket, request)?;
-        let reply = wire::read_frame(&mut socket)?.ok_or_else(|| protocol("broker disconnected"))?;
+        let reply = wire::read_frame(&mut socket)?.ok_or_else(disconnected)?;
         if reply["op"] == "error" && reply["message"] == wire::BUSY && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
             continue;
@@ -192,10 +205,69 @@ fn exchange(request: &Value, expected: &str) -> io::Result<(UnixStream, Value)> 
     }
 }
 
+/// Connects to lightd, starting it when none is running; of several starting at once, one wins the socket.
+fn start_or_connect() -> io::Result<UnixStream> {
+    let deadline = Instant::now() + START_TIMEOUT;
+    let mut daemon: Option<Child> = None;
+    loop {
+        match connect() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            connected => return connected,
+        }
+        let starting = match daemon.as_mut().map(Child::try_wait).transpose()? {
+            Some(None) => true,
+            Some(Some(status)) if status.code() != Some(light::ALREADY_RUNNING) => {
+                return Err(io::Error::other(format!(
+                    "lightd exited ({status}) before accepting connections; run `lightd` to see why"
+                )));
+            }
+            // None started yet, or another lightd held the socket and may since have exited.
+            _ => false,
+        };
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "lightd did not start in time"));
+        }
+        if !starting {
+            daemon = Some(spawn_daemon()?);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Starts lightd beside this binary, detached from this terminal so it outlives the client.
+fn spawn_daemon() -> io::Result<Child> {
+    let path = env::current_exe()?.with_file_name("lightd");
+    let mut command = Command::new(&path);
+    command
+        .current_dir("/")
+        .env_remove("OSC7577_TOKEN")
+        .env_remove("LIGHT_ID_FD")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    command
+        .spawn()
+        .map_err(|error| io::Error::new(error.kind(), format!("could not start {}: {error}", path.display())))
+}
+
 fn connect() -> io::Result<UnixStream> {
+    let not_running = |error: io::Error| match error.kind() {
+        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => {
+            io::Error::new(io::ErrorKind::NotFound, "lightd is not running")
+        }
+        _ => error,
+    };
     let path = socket_path()?;
-    let directory = fs::symlink_metadata(path.parent().expect("validated socket parent"))?;
-    let node = fs::symlink_metadata(&path)?;
+    let directory = fs::symlink_metadata(path.parent().expect("validated socket parent")).map_err(not_running)?;
+    let node = fs::symlink_metadata(&path).map_err(not_running)?;
     let uid = unsafe { libc::geteuid() };
     if !directory.is_dir()
         || directory.uid() != uid
@@ -209,7 +281,7 @@ fn connect() -> io::Result<UnixStream> {
             "light requires a same-user socket in a private directory",
         ));
     }
-    let socket = UnixStream::connect(&path)?;
+    let socket = UnixStream::connect(&path).map_err(not_running)?;
     if peer_uid(&socket)? != uid {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -275,10 +347,7 @@ fn peer_uid(_: &UnixStream) -> io::Result<libc::uid_t> {
 }
 
 fn response(socket: &mut UnixStream, expected: &str) -> io::Result<Value> {
-    expect(
-        wire::read_frame(socket)?.ok_or_else(|| protocol("broker disconnected"))?,
-        expected,
-    )
+    expect(wire::read_frame(socket)?.ok_or_else(disconnected)?, expected)
 }
 
 fn expect(frame: Value, expected: &str) -> io::Result<Value> {
@@ -294,6 +363,17 @@ fn broker_error(frame: &Value) -> io::Error {
         Some(message) => io::Error::other(format!("broker error: {message:?}")),
         None => protocol("invalid broker error"),
     }
+}
+
+fn disconnected() -> io::Error {
+    io::Error::new(io::ErrorKind::ConnectionAborted, "broker disconnected")
+}
+
+fn gone(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::ConnectionAborted | io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe
+    )
 }
 
 fn protocol(message: &'static str) -> io::Error {
