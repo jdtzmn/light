@@ -21,7 +21,7 @@ cp -R host/isolate "$share/host/"
 cp storage/lease.mjs "$share/storage/"
 npm ci --prefix "$share/host" --omit=dev --no-audit --no-fund
 
-cat > "$stage/INSTALL.md" <<EOF
+cat >"$stage/INSTALL.md" <<EOF
 # Light $version ($target)
 
 Requires Node.js 24 (>= 24.8). lightd runs \`node\` from PATH, or set LIGHT_NODE to an absolute path.
@@ -37,5 +37,5 @@ EOF
 
 # COPYFILE_DISABLE keeps macOS tar from adding ._ resource-fork files.
 COPYFILE_DISABLE=1 tar -czf "dist/$name.tar.gz" -C dist "$name"
-(cd dist && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
+(cd dist && shasum -a 256 "$name.tar.gz" >"$name.tar.gz.sha256")
 echo "dist/$name.tar.gz"
