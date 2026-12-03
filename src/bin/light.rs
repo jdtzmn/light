@@ -313,7 +313,8 @@ fn spawn_daemon(log: &Path) -> io::Result<Child> {
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW)
         .open(log)?;
-    let path = env::current_exe()?.with_file_name("lightd");
+    // Beside the real binary, so a `light` symlinked onto PATH still finds it.
+    let path = fs::canonicalize(env::current_exe()?)?.with_file_name("lightd");
     let mut command = Command::new(&path);
     command
         .current_dir("/")

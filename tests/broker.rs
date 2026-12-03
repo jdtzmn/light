@@ -831,7 +831,11 @@ impl Pty {
     }
 
     fn spawn(&self, daemon: &Daemon, args: &[&str], id_fd: Option<RawFd>) -> Child {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_light"));
+        self.spawn_light(Path::new(env!("CARGO_BIN_EXE_light")), daemon, args, id_fd)
+    }
+
+    fn spawn_light(&self, light: &Path, daemon: &Daemon, args: &[&str], id_fd: Option<RawFd>) -> Child {
+        let mut command = Command::new(light);
         Daemon::environment(&mut command, &daemon.dir, &daemon.model)
             .current_dir(&daemon.dir)
             .args(args)
@@ -927,6 +931,19 @@ fn a_light_whose_lightd_loses_the_race_keeps_the_winners_log() {
     let text = fs::read_to_string(&log).unwrap();
     assert!(text.starts_with("lightd: the winner's error\n"), "{text}");
     drop(lock);
+    pty.wait_for("ready size 77x22");
+    pty.type_keys(b"exit 0\r");
+    let output = finish(client);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}
+
+#[test]
+fn a_symlinked_light_starts_the_lightd_beside_its_target() {
+    let daemon = Daemon::absent("dedicated");
+    let link = daemon.dir.join("light");
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_light"), &link).unwrap();
+    let mut pty = Pty::open();
+    let client = pty.spawn_light(&link, &daemon, &[], None);
     pty.wait_for("ready size 77x22");
     pty.type_keys(b"exit 0\r");
     let output = finish(client);
