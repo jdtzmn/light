@@ -73,7 +73,7 @@ impl Host {
             Model::Shared => ("LIGHT_SHARED_HOST", "host/shared-host.mjs"),
         };
         let script = checked_path(&env::var_os(variable).map(PathBuf::from)
-            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join(default)), false)?;
+            .unwrap_or_else(|| default_script(env::current_exe().and_then(fs::canonicalize).ok(), default)), false)?;
         let storage = private::directory(&env::var_os("LIGHT_STORAGE_ROOT").map(PathBuf::from)
             .unwrap_or_else(|| parent.join("storage")))?;
         Ok(Self { node, script, storage, model, per_shard })
@@ -104,6 +104,13 @@ impl Host {
             .env("LIGHT_HOST_CONTROL", control);
         Ok(command)
     }
+}
+
+/// The host installed beside the binary (<prefix>/bin/lightd → <prefix>/share/light/host), else this checkout's.
+fn default_script(exe: Option<PathBuf>, default: &str) -> PathBuf {
+    exe.and_then(|exe| Some(exe.parent()?.parent()?.join("share/light").join(default)))
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join(default))
 }
 
 fn checked_path(path: &Path, executable: bool) -> io::Result<PathBuf> {
@@ -197,5 +204,23 @@ pub(super) fn exchange(path: &Path, request: &Value) -> io::Result<Value> {
         if line_end.is_some() {
             return serde_json::from_slice(&response).map_err(io::Error::other);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_script_prefers_the_host_installed_beside_the_binary() {
+        let prefix = env::temp_dir().join(format!("light-host-test-{}", std::process::id()));
+        fs::create_dir_all(prefix.join("share/light/host")).unwrap();
+        let exe = prefix.join("bin/lightd");
+        let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("host/light-host.mjs");
+        assert_eq!(default_script(Some(exe.clone()), "host/light-host.mjs"), checkout);
+        fs::write(prefix.join("share/light/host/light-host.mjs"), "").unwrap();
+        assert_eq!(default_script(Some(exe), "host/light-host.mjs"), prefix.join("share/light/host/light-host.mjs"));
+        assert_eq!(default_script(None, "host/light-host.mjs"), checkout);
+        fs::remove_dir_all(prefix).unwrap();
     }
 }
