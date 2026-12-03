@@ -29,28 +29,27 @@ let aliases = []; // [key, target] longest first
 let sharedRoots = [];
 // info(file) -> { pkg }: labels a module's ledger entries.
 let infoOf = () => undefined;
-export function configure({ aliasTable, shared, info }) {
-  aliases = Object.entries(aliasTable).sort((a, b) => b[0].length - a[0].length);
+let piJiti; // the jiti Pi's loader hands an extension: resolves extension entries exactly as Pi does
+export function configure({ jiti, shared, info }) {
+  piJiti = jiti;
+  aliases = Object.entries(jiti.options.alias ?? {}).sort((a, b) => b[0].length - a[0].length);
   sharedRoots = shared
     .flatMap(root => [...new Set([root, fs.realpathSync(root)])])
     .map(root => `${root.replace(/\/$/, '')}/`);
   if (info) infoOf = info;
 }
 
-// Pi's jiti alias table (core/extensions/loader.js getAliases(), module-private): read it from the `require` jiti
-// hands a TypeScript extension that Pi's own loader evaluates.
-export async function captureAliases(loadExtensions, dir) {
-  const probe = path.join(dir, 'light-alias-probe.ts');
-  fs.writeFileSync(
-    probe,
-    'export default function (pi: unknown) { (globalThis as any).__lightAliases = (require as any).options?.alias; }\n',
-  );
+// Pi's jiti (core/extensions/loader.js; its alias table from getAliases() is module-private): the `require` jiti
+// hands a TypeScript extension that Pi's own loader evaluates is a jiti instance with Pi's options.
+export async function capturePiJiti(loadExtensions, dir) {
+  const probe = path.join(dir, 'light-jiti-probe.ts');
+  fs.writeFileSync(probe, 'export default function (pi: unknown) { (globalThis as any).__lightJiti = require; }\n');
   const loaded = await loadExtensions([probe], dir);
   fs.rmSync(probe, { force: true });
-  const table = globalThis.__lightAliases;
-  delete globalThis.__lightAliases;
-  if (!table) throw new Error(`could not capture Pi's alias table: ${JSON.stringify(loaded.errors)}`);
-  return table;
+  const jiti = globalThis.__lightJiti;
+  delete globalThis.__lightJiti;
+  if (!jiti?.options?.alias) throw new Error(`could not capture Pi's jiti: ${JSON.stringify(loaded.errors)}`);
+  return jiti;
 }
 
 // --- resolution (session independent, cached) ---
@@ -461,7 +460,8 @@ export async function loadFactory(sid, extensionPath, cacheToken) {
   }
   const cached = cacheToken && S.factories.get(extensionPath);
   if (cached) return cached;
-  const file = fs.realpathSync(extensionPath);
+  // Pi's jiti.import(path) resolves the path first: a package directory ("extensions": ["./"]) means its index.
+  const file = fs.realpathSync(fileURLToPath(piJiti.esmResolve(extensionPath)));
   const rec = await importFile(S, file, undefined, new Map());
   const exports = rec.module.exports;
   const factory =

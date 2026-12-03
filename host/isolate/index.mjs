@@ -49,19 +49,19 @@ export async function installExtensionIsolation({ sessionOf, shared = [] } = {})
   ledger.install();
   sessionGlobals.install();
 
-  // Pi's alias table comes from Pi's own loader, so the hook must be in place before loader.js is first imported.
+  // Pi's jiti comes from Pi's own loader, so the hook must be in place before loader.js is first imported.
   installExtensionImporter(() => undefined);
   const loaderUrl = loaderFileUrl();
   const { loadExtensions } = await import(loaderUrl);
   const probeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'light-alias-'));
-  let aliasTable;
+  let jiti;
   try {
-    aliasTable = await vmLoader.captureAliases(loadExtensions, probeDir);
+    jiti = await vmLoader.capturePiJiti(loadExtensions, probeDir);
   } finally {
     fs.rmSync(probeDir, { recursive: true, force: true });
   }
   const piPackages = fileURLToPath(new URL('../../../../', loaderUrl)); // .../@earendil-works/
-  vmLoader.configure({ aliasTable, shared: [piPackages, ...shared], info });
+  vmLoader.configure({ jiti, shared: [piPackages, ...shared], info });
 
   installExtensionImporter(
     (resolvedPath, cacheToken) => {

@@ -7,12 +7,15 @@
 // The wrapper takes the session's shadowed globals (session-globals.mjs NAMES) as an outer function's parameters, so
 // declarations in the module body may still shadow them.
 // vm.SourceTextModule is not used for code: V8 does not share module bytecode across module instances, while
-// vm.Script functions share it (docs/benchmarks/shared-isolate-vm-loader-2026-12-02.md).
+// vm.Script functions share it (docs/benchmarks/shared-isolate-vm-loader-2026-12-02.md). The one exception mirrors
+// jiti: transformed code the transform leaves module syntax in (`import.meta.main`) is a SyntaxError in a script, so
+// jiti evaluates `export default <wrapper>` as a module instead; here that module is evaluated once per process and
+// its wrapper shared like a script's.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import vm from 'node:vm';
 import { NAMES } from './session-globals.mjs';
 
@@ -126,23 +129,45 @@ export function compile(file, mode) {
   if (mode !== 'cjs') code = transform(file, code, mode === 'async');
   if (code.startsWith('#!')) code = `//${code}`;
   const source = `(function (${NAMES.join(', ')}) { return ${mode === 'async' ? 'async ' : ''}function (exports, require, module, __filename, __dirname, jitiImport, jitiESMResolve) {${code}\n}; })`;
+  // Raw CommonJS may still use import(): the session comes from the caller (vm-loader.mjs).
+  const importModuleDynamically = (specifier, _script, attributes) => dynamicImport(file, specifier, attributes);
   let script;
   try {
-    // Raw CommonJS may still use import(): the session comes from the caller (vm-loader.mjs).
-    script = new vm.Script(source, {
-      filename: file,
-      importModuleDynamically: (specifier, _script, attributes) => dynamicImport(file, specifier, attributes),
-    });
+    script = new vm.Script(source, { filename: file, importModuleDynamically });
   } catch (error) {
     if (mode === 'sync' && /await is only valid/.test(error.message))
       throw Object.assign(new Error(`require() of ES module with top-level await: ${file}`), {
         code: 'ERR_REQUIRE_ASYNC_MODULE',
       });
-    throw error;
+    if (mode !== 'async' || error.name !== 'SyntaxError') throw error;
+    outer = moduleWrapper(file, source, importModuleDynamically);
   }
-  outer = script.runInThisContext();
+  outer ??= script.runInThisContext();
   compiled.set(key, outer);
   // The script keeps its source for Function.prototype.toString; JSON text stays for per-session parses.
   sources.delete(file);
   return outer;
+}
+
+// jiti's fallback for a SyntaxError in async mode (jiti.cjs evalModule): import `export default <wrapper>` as a
+// module. Its import.meta is what Node gives the file itself, with main false: an extension is never the entry point.
+function moduleWrapper(file, source, importModuleDynamically) {
+  const url = pathToFileURL(file).href;
+  const wrapper = new vm.SourceTextModule(`export default ${source}`, {
+    identifier: url,
+    importModuleDynamically,
+    initializeImportMeta(meta) {
+      Object.assign(meta, {
+        url,
+        filename: file,
+        dirname: path.dirname(file),
+        main: false,
+        resolve: specifier => import.meta.resolve(specifier, url),
+      });
+    },
+  });
+  wrapper.linkRequests([]);
+  wrapper.instantiate();
+  wrapper.evaluate(); // no imports and no top-level await: done synchronously
+  return wrapper.namespace.default;
 }

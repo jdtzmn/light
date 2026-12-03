@@ -4,8 +4,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PREIMAGE, loaderFileUrl } from '../isolate/extension-importer.mjs';
 import { REQUIRED_NODE_FLAGS } from '../isolate/index.mjs';
 
@@ -40,6 +41,28 @@ test('isolated registrations match Pi’s own load', () => {
     shortcuts: ['ctrl+shift+f'],
   });
   assert.deepEqual(out.shapes['common.cjs'].pi.commands, ['cjs-hello']);
+});
+
+test('import.meta is what Node gives the file, with main false, as in Pi (#32)', () => {
+  const file = fs.realpathSync(fileURLToPath(new URL('./fixtures/isolate/ext/meta.mjs', import.meta.url)));
+  const expected = {
+    url: pathToFileURL(file).href,
+    resolved: pathToFileURL(path.join(path.dirname(file), 'lib/word.mjs')).href,
+    dirname: path.dirname(file),
+    filename: file,
+    main: false,
+  };
+  for (const who of ['pi', 'A', 'B']) {
+    assert.deepEqual(out.compat['meta.mjs'][who].errors, [], who);
+    assert.deepEqual(out.compat['meta.mjs'][who].meta, expected, who);
+  }
+});
+
+test('an extension named by its directory loads its index, as in Pi (#33)', () => {
+  for (const who of ['pi', 'A', 'B']) {
+    assert.deepEqual(out.compat['entry-dir'][who].errors, [], who);
+    assert.deepEqual(out.compat['entry-dir'][who].shape.commands, ['entry-dir'], who);
+  }
 });
 
 test('session loads go through the per-session registry', () => {
