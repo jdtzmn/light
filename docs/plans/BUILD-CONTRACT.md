@@ -52,7 +52,9 @@ and holds at most `LIGHT_SESSIONS_PER_HOST` (default 50) sessions on its one thr
 `process.env`, `process.cwd()`, `process.exit`, `fs.writeSync(1|2)` and `tty.isatty` answer for the calling session;
 extensions load per session through `host/isolate/`. `spawn` replies `{ok, session, pid}` (the shard pid). Only the
 shard receives signals; SIGTERM/SIGINT/SIGHUP quit every session like the worker host. `LIGHT_SHARED_SESSION` (tests
-only) swaps the per-session program.
+only) swaps the per-session program. `lightd` starts one shard when it starts (the spare), so the first session lands on
+a loaded host; a session that arrives while the spare loads waits for it. The last shard stays running when its last
+session ends. If the spare fails to start or dies while empty, `lightd` logs it to stderr and starts shards on demand.
 
 **Dedicated.** Broker spawns `$LIGHT_NODE $LIGHT_PI_HOST(=host/light-host.mjs) ...piArgs` on a fresh PTY (setsid + controlling tty)
 with env:
