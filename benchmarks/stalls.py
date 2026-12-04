@@ -133,7 +133,7 @@ def report(result):
             gate = "–" if p99 is None else "pass" if p99 < GATE_MS else "**fail**"
             shared = cell["host"] == "shared"
             logged = len(row["stall_lines"]) if shared else "–"
-            named = row["blamed"] and "blocker.mjs" in (row["last_extension"] or "")
+            named = row["blamed"] and "blocker.mjs" in (row.get("last_extension") or "")
             blamed = f"{row['blamed']}{' (blocker.mjs)' if named else ''}" if shared else "–"
             out.append(
                 f"| {cell['host']} | {kind} | {fmt(pctl(took, 0.5))} | {len(samples)} | {fmt(pctl(samples, 0.5))} "
