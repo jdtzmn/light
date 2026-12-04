@@ -444,6 +444,34 @@ fn new_shows_startup_progress_until_the_first_output() {
 }
 
 #[test]
+fn resizes_while_a_new_session_starts_are_harmless() {
+    let broker = Broker::fixture();
+    let pty = Pty::open();
+    let client = pty.spawn(&mut broker.client(&[]), None);
+    let pid = client.pid();
+    let winch = || {
+        for _ in 0..20 {
+            unsafe { libc::kill(pid, libc::SIGWINCH) };
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    // Mid-exchange: before the hello reply, and before the grant.
+    let mut socket = broker.accept();
+    assert_eq!(receive(&mut socket), json!({"op":"hello", "version":1}));
+    winch();
+    send(&mut socket, json!({"op":"hello", "version":1}));
+    assert_eq!(receive(&mut socket)["op"], "create");
+    winch();
+    grant(&mut socket);
+    send(
+        &mut socket,
+        json!({"op":"output", "epoch":42, "data":STANDARD.encode(b"screen>")}),
+    );
+    send(&mut socket, json!({"op":"exit", "code":0}));
+    code(client.finish(), 0);
+}
+
+#[test]
 fn ctrl_c_while_lightd_starts_erases_the_spinner() {
     let broker = Broker::fixture();
     // `light` starts the lightd beside it; this one never listens.
