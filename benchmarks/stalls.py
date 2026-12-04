@@ -5,13 +5,13 @@ For each host model, `stalls.py run` opens an offender session and a victim sess
 the victim throughout, and has the offender run each kind of blocking work in benchmarks/blocker.mjs `--rounds`
 times: a CPU loop, spawnSync, sync file I/O and a cold import. A quiet window with no work is the baseline. Each
 key's sample is ms from tmux `send-keys` until the key is painted, as in bench.py. With the shared host it also
-counts the stall lines lightd.log got that name the blocker extension (host/stall-watch.mjs).
+counts the stalls `light status` blamed on the offender session, and whether the last one named the blocker
+extension (host/stall-watch.mjs); lightd.log rate-limits repeats of one cause to a count a minute.
 Writes RESULT.json and RESULT.md; `stalls.py report RESULT.json` re-renders the Markdown. Setup as bench.py's.
 """
 
 import argparse
 import json
-import re
 import shutil
 import sys
 import tempfile
@@ -55,8 +55,13 @@ def run_host(args, host):
         typist.start()
         log = cohort.root / "lightd.log"
         done = 0
+
+        def blocked():
+            return cohort.light("status", offender["id"]).get("blocked") or {"count": 0}
+
         for kind in ("baseline", *WORK):
             seen = log.read_text() if log.exists() else ""
+            before = blocked()["count"]
 
             def rounds(kind=kind):
                 nonlocal done
@@ -73,13 +78,14 @@ def run_host(args, host):
             took, samples = typist.during(rounds)
             time.sleep(0.5)  # the last stall's log line
             lines = (log.read_text() if log.exists() else "")[len(seen) :].splitlines()
-            blamed = [line for line in lines if re.search(r"by extension \S*blocker\.mjs in session", line)]
+            after = blocked()
             cell["kinds"][kind] = {
                 "size": WORK.get(kind),
                 "offender_ms": took,
                 "samples_ms": samples,
                 "stall_lines": [line for line in lines if "event loop blocked" in line],
-                "blamed": len(blamed),
+                "blamed": after["count"] - before,
+                "last_extension": after.get("last", {}).get("extension"),
                 "loadavg": loadavg(),
             }
             print(f"[stalls] {host} {kind}: p99 {pctl(samples, 0.99)} ms over {len(samples)} keys", flush=True)
@@ -116,7 +122,7 @@ def report(result):
         "",
         (
             "| host | work | offender ms (median) | victim keys | p50 | p99 | max | "
-            f"p99 < {GATE_MS:.0f} ms | stalls logged | blamed on blocker | load avg |"
+            f"p99 < {GATE_MS:.0f} ms | log lines | stalls on offender | load avg |"
         ),
         "|---|---|--:|--:|--:|--:|--:|---|--:|--:|---|",
     ]
@@ -125,8 +131,10 @@ def report(result):
             samples, took = row["samples_ms"], row["offender_ms"]
             p99 = pctl(samples, 0.99)
             gate = "–" if p99 is None else "pass" if p99 < GATE_MS else "**fail**"
-            logged = len(row["stall_lines"]) if cell["host"] == "shared" else "–"
-            blamed = row["blamed"] if cell["host"] == "shared" else "–"
+            shared = cell["host"] == "shared"
+            logged = len(row["stall_lines"]) if shared else "–"
+            named = row["blamed"] and "blocker.mjs" in (row["last_extension"] or "")
+            blamed = f"{row['blamed']}{' (blocker.mjs)' if named else ''}" if shared else "–"
             out.append(
                 f"| {cell['host']} | {kind} | {fmt(pctl(took, 0.5))} | {len(samples)} | {fmt(pctl(samples, 0.5))} "
                 f"| {fmt(p99)} | {fmt(max(samples, default=None))} | {gate} | {logged} | {blamed} "

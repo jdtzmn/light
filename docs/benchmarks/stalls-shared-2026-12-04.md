@@ -9,38 +9,45 @@ that held the loop.
 
 `host/stall-watch.mjs`, started by `host/shared-host.mjs`:
 
-- The main thread bumps a `SharedArrayBuffer` heartbeat every 20 ms. A watchdog worker thread polls it.
+- The main thread bumps a `SharedArrayBuffer` heartbeat every 50 ms. A watchdog worker thread polls it every 25 ms.
 - When the heartbeat stops for 100 ms, the worker connects `node:inspector` to the main thread and evaluates a sample
-  hook there. V8 runs it at the next interrupt check, inside the blocking code, so the hook sees that code's
-  `AsyncLocalStorage` store (the session, from `host/session-shims.mjs`) and its stack. A blocking native call
-  (`spawnSync`, a sync fs call) is sampled when it returns to its JavaScript caller; every `spawnSync`/`execSync`
-  in the shared host goes through the session shims' JavaScript wrappers, so these are covered too.
-- The stack is mapped to an extension by `host/isolate/vm-loader.mjs`, which records the extension that owns every
-  module file it evaluates; a stall while a module is being compiled or evaluated (a cold import) is blamed on the
-  extension that imported it. The innermost extension frame gives `file:line`.
-- When the loop comes back, the main thread measures the stall (wall and thread CPU time) and reports it with the
-  sample. Nothing runs per callback or per promise: the inspector is touched only while the loop is already
-  stalled.
+  hook there, and again every 100 ms while the stall lasts. V8 runs it at the next interrupt check, inside the
+  blocking code, so the hook sees that code's `AsyncLocalStorage` store (the session, from
+  `host/session-shims.mjs`) and its stack. A blocking native call (`spawnSync`, a sync fs call) is sampled when it
+  returns to its JavaScript caller; every `spawnSync`/`execSync` in the shared host goes through the session shims'
+  JavaScript wrappers, so these are covered too. Each sample is tagged with the heartbeat tick it was taken in, so a
+  late one never lands in the next stall.
+- The stack is mapped to an extension by `host/isolate/vm-loader.mjs`, which records every extension whose load
+  reached each module file. The extension is the one that owns the innermost frame's file alone; a dependency
+  several extensions share (one hoisted `zod`) names none of them, and the next frame out decides. A stall while a
+  module is being compiled or evaluated (a cold import) is blamed on the extension that imported it. The innermost
+  frame in any extension's file, shared or not, gives `file:line`.
+- When the loop comes back, the main thread measures the stall (wall and thread CPU time) and reports it with its
+  samples. It is blamed on a session and extension only when two or more samples agree on them, ahead of any other
+  answer. Samples that disagree (many short callbacks from several sessions that add up to one stall) are logged as
+  mixed and blamed on nobody. Nothing runs per callback or per promise: the inspector is touched only while the
+  loop is already stalled.
 - Without the inspector (for example under `--permission` without `--allow-inspector`), stalls are still detected
-  and logged without attribution; the host logs once why.
+  and logged without attribution, with a line saying why. A sample hook that throws is logged as such, apart from
+  connection failures.
 
 ## What the user sees
 
 | where | when | what |
 |---|---|---|
-| `lightd.log` | every stall ≥ 100 ms | `shared-host: event loop blocked 612 ms (598 ms cpu) by extension pi-foo in session hQJyV8c-4 at ~/x/index.ts:16; 2 other session(s) waited` |
-| the offending session's screen | an extension stalled ≥ 250 ms while other sessions were live; at most once per extension per session every 5 minutes | `Warning: extension pi-foo blocked the shared Light host for 612 ms, freezing 2 other session(s).` (the controller's notice path, held while the session is napped) |
+| `lightd.log` | every stall ≥ 100 ms; after the first line, repeats of one cause (session and extension) are folded into a count a minute | `shared-host: event loop blocked 612 ms (598 ms cpu) by extension pi-foo in session hQJyV8c-4 at ~/x/index.ts:16; 2 other session(s) waited`, then `shared-host: event loop blocked by extension pi-foo in session hQJyV8c-4: 4 more in the last 60 s, worst 640 ms` |
+| the offending session's screen | an extension stalled ≥ 250 ms, two or more samples agree on it, and another awake session froze; never for a stall over 5 s whose thread ran for under a quarter of it (a suspended process, a debugger pause); at most once per extension per session every 5 minutes | `Warning: extension pi-foo blocked the shared Light host for 612 ms, freezing 2 other session(s).` (the controller's notice path, held while the session is napped) |
 | `light status` / `light ls --json` | after the session's first stall | `"blocked": {"count": 3, "worstMs": 612, "last": {"ms": 612, "extension": "pi-foo", "at": "~/x/index.ts:16"}}` |
 
 The extension is named by its npm package, else by its entry path with the home directory as `~`. Stalls in Pi
 itself (no extension frame) are logged as `by Pi in session …` and not shown in the session: the user can't act on
-them. Tested by `host/test/stall.test.mjs` (a fixture extension's `/block` command: log line with the fixture's
-name, session and line; warning in the offender only; `blocked` in status; no warning with no other sessions; the
-no-inspector fallback) and `tests/broker.rs` (`shared_host_reports_a_session_that_blocks_its_shard`).
+them. Tested by `host/test/stall.test.mjs` (a fixture extension's `/block` command in a dependency another
+session's extension loaded first: log line naming the fixture, session and line; warning in the offender only;
+`blocked` in status; no warning with no other sessions; how samples vote; the no-inspector fallback) and `tests/broker.rs` (`shared_host_reports_a_session_that_blocks_its_shard`).
 
-The watchdog costs one worker thread per shard: an idle shard's `phys_footprint` was 163.7 MiB with it and
-154.3 MiB without (mean of three each, load average 63–67), about 9.4 MiB per shard. With the default 50
-sessions per shard that is under 0.2 MiB per session.
+The watchdog costs one worker thread per shard: an idle shard's `phys_footprint` was 163.0 MiB with it and
+152.3 MiB without (mean of three each, load average 25–29), about 11 MiB per shard, and its idle CPU use was
+6.9 ms/s against 2.8 ms/s. With the default 50 sessions per shard that is about 0.2 MiB per session.
 
 ## Measurement
 
@@ -117,9 +124,15 @@ would show it. When it does:
 
 ## Limits
 
-- An OS-descheduled thread (wall time far above CPU time, as on a loaded machine) is blamed on whatever code
-  resumed first; the log line's CPU time shows when that happened.
+- A stall shorter than about 200 ms gets one sample: it is logged with that sample's session and extension, but
+  never warned about.
+- A thread the OS did not schedule (wall time far above CPU time, as on a loaded machine) is blamed on whatever code
+  resumed first, when its samples agree; the log line's CPU time shows when that happened. A suspended or
+  debugger-paused host is never warned about, since it stalls over 5 s with almost no CPU time.
 - A native call that blocks and then returns straight into Pi or Node internals with no extension frame left on the
   stack is attributed to its session only.
-- Garbage collection pauses have no JavaScript stack or session to blame and are logged as `unknown code`.
+- Garbage collection pauses have no JavaScript stack or session to blame and are logged as `unknown code`; one that
+  lands inside a sampled stall delays that sample to whatever runs after it.
+- A stall entirely inside a dependency that several extensions share, called from Pi rather than from an extension
+  frame, names no extension.
 - Latency numbers move with machine load; each row records the load average next to it.
