@@ -137,27 +137,41 @@ export function installExtensionImporter(importer, { loaderUrl = loaderFileUrl()
 // The patched bundle source, or undefined unless it holds BUNDLE_PREIMAGE and no other loadExtensionModule.
 export function patchBundleSource(source) {
   const start = source.indexOf(BUNDLE_PREIMAGE);
-  if (start === -1 || source.indexOf(BUNDLE_HEAD, start + 1) !== -1) return undefined;
+  if (start === -1 || source.indexOf(BUNDLE_HEAD) !== start || source.indexOf(BUNDLE_HEAD, start + 1) !== -1)
+    return undefined;
   const body = start + BUNDLE_HEAD.length;
   return source.slice(0, body) + BUNDLE_INSERT + source.slice(body);
 }
 
-// installExtensionImporter() for Pi's bundle under bundleUrl. Returns patched(): whether a chunk has been patched,
-// final once the bundle's index.js is imported (it imports the loader's chunk).
-export function installBundleImporter(importer, bundleUrl) {
-  globalThis[IMPORTER_SYMBOL] = importer;
+// Calls loading(resolvedPath) as Pi's bundle under bundleUrl starts each extension load, and Pi loads it as usual.
+// Returns patched(): whether a chunk has been patched, final once the bundle's index.js is imported (it imports the
+// loader's chunk).
+export function installBundleImporter(loading, bundleUrl) {
+  globalThis[IMPORTER_SYMBOL] = resolvedPath => {
+    try {
+      loading(resolvedPath);
+    } catch {}
+  };
   let patched = false;
   registerHooks({
     load(url, context, next) {
       const result = next(url, context);
       if (patched || !url.startsWith(bundleUrl) || result.source == null) return result;
-      const { source } = result;
-      // Search the bytes first: decoding every chunk would cost megabytes of strings.
-      const bytes =
-        typeof source === 'string' ? source : Buffer.from(source.buffer, source.byteOffset, source.byteLength);
-      if (!bytes.includes(BUNDLE_HEAD)) return result;
-      const text = patchBundleSource(String(bytes));
-      if (text) [result.source, patched] = [text, true];
+      // Progress is never worth a start: on any surprise, Pi gets its chunk as it was and patched() stays false.
+      try {
+        const { source } = result;
+        // Search the bytes first: decoding every chunk would cost megabytes of strings. An earlier hook may
+        // hand back a string, a view or a plain ArrayBuffer.
+        const bytes =
+          typeof source === 'string'
+            ? source
+            : ArrayBuffer.isView(source)
+              ? Buffer.from(source.buffer, source.byteOffset, source.byteLength)
+              : Buffer.from(source);
+        if (!bytes.includes(BUNDLE_HEAD)) return result;
+        const text = patchBundleSource(String(bytes));
+        if (text) [result.source, patched] = [text, true];
+      } catch {}
       return result;
     },
   });

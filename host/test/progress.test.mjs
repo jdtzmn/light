@@ -1,8 +1,8 @@
 // Startup progress: each extension a starting session loads is reported for the client's spinner (issue #42).
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
 import fs from 'node:fs';
 import { connect } from 'node:net';
+import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { createSandbox, eventually } from '../../tests/harness/sandbox.mjs';
@@ -14,6 +14,7 @@ import { startWorkerHost } from './worker-helpers.mjs';
 
 const chunks = new URL('../node_modules/@earendil-works/pi-coding-agent/dist/bundle/chunks/', import.meta.url);
 const drift = new URL('./fixtures/drift-bundle.mjs', import.meta.url).pathname;
+const arrayBuffers = new URL('./fixtures/arraybuffer-bundle.mjs', import.meta.url).pathname;
 
 // Every NDJSON line a socket sends after one request, as it arrives.
 function stream(t, path, request) {
@@ -53,14 +54,30 @@ test("Pi's bundle has the loader text Light patches, once, and the patch asks be
   assert.equal(patchBundleSource(holders[0].replace('moduleCache:!1', 'moduleCache:!0')), undefined);
 });
 
-for (const drifted of [false, true]) {
-  const name = drifted ? 'a Pi whose bundled loader changed still starts, with a warning' : 'reports each extension';
+const gate = new URL('./fixtures/gate.mjs', import.meta.url).pathname;
+const where = new URL('./fixtures/where.mjs', import.meta.url).pathname;
+
+// The steps a listener heard, which must end the start's steps: one that came late hears only the latest.
+function assertLatest(heard, steps) {
+  assert.deepEqual(heard, steps.slice(steps.length - heard.length), JSON.stringify(heard));
+  assert.ok(heard.length);
+}
+
+for (const [name, preload, warns] of [
+  ['reports each extension', undefined, false],
+  ['reports each extension when an earlier hook hands on ArrayBuffers', arrayBuffers, false],
+  ['a Pi whose bundled loader changed still starts, with a warning', drift, true],
+]) {
   test(`dedicated: ${name}`, { timeout: 30000 }, async t => {
     const sandbox = createSandbox();
     t.after(() => sandbox.dispose());
-    const live = launch(sandbox.session('progress'), { nodeArgs: drifted ? ['--import', drift] : [] });
+    const slot = sandbox.session('progress');
+    const live = launch(
+      { ...slot, args: [...slot.args, '--extension', gate] },
+      { nodeArgs: preload ? ['--import', preload] : [] },
+    );
     t.after(() => live.tty.dispose());
-    // The broker opens `events` as soon as the host listens, before Pi loads extensions.
+    // The broker opens `events` as soon as the host listens; the gate holds Pi's start until this one has.
     const events = stream(t, live.socket, { op: 'events' });
     await eventually(
       'events stream',
@@ -71,14 +88,18 @@ for (const drifted of [false, true]) {
         ),
       { ms: 10000 },
     );
+    if (warns) await eventually('warning', () => events.lines.length || undefined);
+    else await eventually('gate step', () => events.lines.at(-1)?.progress?.name === 'gate' || undefined);
+    fs.writeFileSync(join(slot.control, 'gate'), '');
     await live.tty.waitForScreen('fixture ready', screen => has(screen, 'FIXTURE-READY'), { ms: 15000 });
-    if (drifted) {
-      await eventually('warning', () => events.lines.length || undefined);
+    if (warns) {
       assert.match(events.lines[0].warning, /loadExtensionModule .*host\/isolate\/extension-importer\.mjs/);
       assert.equal(events.lines.length, 1);
     } else {
-      await eventually('progress', () => events.lines.length || undefined);
-      assert.deepEqual(events.lines, [{ progress: { index: 1, name: 'provider' } }]);
+      assertLatest(events.lines, [
+        { progress: { index: 1, name: 'provider' } },
+        { progress: { index: 2, name: 'gate' } },
+      ]);
     }
   });
 }
@@ -93,20 +114,21 @@ for (const [model, start] of [
     const host = await start();
     t.after(() => host.dispose());
     const slot = sandbox.session('progress');
-    const extra = ['--extension', new URL('./fixtures/where.mjs', import.meta.url).pathname];
-    const tty = await host.spawn('progress', { ...slot, args: [...slot.args, ...extra] });
+    const tty = await host.spawn('progress', {
+      ...slot,
+      args: [...slot.args, '--extension', where, '--extension', gate],
+    });
     t.after(() => tty.dispose());
-    const socket = connect(host.socket);
-    t.after(() => socket.destroy());
-    socket.write(`${JSON.stringify({ op: 'wait', session: 'progress' })}\n`);
-    const lines = createInterface({ input: socket });
-    // A wait that comes late hears only the latest step.
-    let [line] = await once(lines, 'line');
-    if (JSON.parse(line).progress.index === 1) {
-      assert.deepEqual(JSON.parse(line), { progress: { index: 1, name: 'provider' } });
-      [line] = await once(lines, 'line');
-    }
-    assert.deepEqual(JSON.parse(line), { progress: { index: 2, name: 'where' } });
+    const wait = stream(t, host.socket, { op: 'wait', session: 'progress' });
+    await wait.open();
+    const steps = () => wait.lines.filter(line => line.progress);
+    await eventually('gate step', () => steps().at(-1)?.progress.name === 'gate' || undefined, { ms: 20000 });
+    fs.writeFileSync(join(slot.control, 'gate'), '');
     await tty.waitForScreen('fixture ready', screen => has(screen, 'FIXTURE-READY'), { ms: 20000 });
+    assertLatest(steps(), [
+      { progress: { index: 1, name: 'provider' } },
+      { progress: { index: 2, name: 'where' } },
+      { progress: { index: 3, name: 'gate' } },
+    ]);
   });
 }

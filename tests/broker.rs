@@ -785,12 +785,49 @@ fn create_reports_startup_progress_to_a_client_that_asks(model: &str) {
     );
     conn.input("hi\r");
     conn.output_until(b"echo:hi");
+    // Pi has drawn: a later load (a /reload, say) is no start, and output_until takes only output.
+    conn.input("late\r");
+    conn.input("again\r");
+    conn.output_until(b"echo:again");
+    conn.input("more\r");
+    conn.output_until(b"echo:more");
 
     let mut quiet = daemon.connect();
     quiet.send(json!({"op":"create", "cwd":cwd, "env":env, "argv":[], "cols":80, "rows":24}));
     quiet.epoch = quiet.next()["epoch"].as_u64().unwrap();
     quiet.input("hi\r");
     quiet.output_until(b"echo:hi");
+}
+
+/// Every dedicated and worker session says it when Pi's bundle has drifted; lightd's log needs it once.
+fn a_host_warning_reaches_lightds_log_once(model: &str) {
+    let mut daemon = Daemon::start(model);
+    let mut stderr = daemon.child.as_mut().unwrap().stderr.take().unwrap();
+    unsafe { libc::fcntl(stderr.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
+    let mut log = Vec::new();
+    let mut read = || {
+        let _ = stderr.read_to_end(&mut log);
+        String::from_utf8_lossy(&log).matches("lightd: Pi changed").count()
+    };
+    let env = json!({"STUB_WARNING":"Pi changed"});
+    let (mut first, ..) = daemon.create(&[], env.clone(), 80, 24);
+    until("the warning in lightd's log", || read() == 1);
+    let (mut second, ..) = daemon.create(&[], env, 80, 24);
+    for conn in [&mut first, &mut second] {
+        conn.input("hi\r");
+        conn.output_until(b"echo:hi");
+    }
+    assert_eq!(read(), 1, "{}", String::from_utf8_lossy(&log));
+}
+
+#[test]
+fn a_dedicated_host_warning_reaches_lightds_log_once() {
+    a_host_warning_reaches_lightds_log_once("dedicated");
+}
+
+#[test]
+fn a_worker_host_warning_reaches_lightds_log_once() {
+    a_host_warning_reaches_lightds_log_once("worker");
 }
 
 macro_rules! all_hosts {

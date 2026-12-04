@@ -52,7 +52,7 @@ process.argv[1] = fileURLToPath(`${bundle}cli.js`);
 const { HostController } = await import('./controller.mjs');
 const controller = new HostController();
 controller.progress = step => parentPort.postMessage({ type: 'progress', ...step });
-const patched = installBundleImporter(file => void controller.loading(file), bundle);
+const patched = installBundleImporter(file => controller.loading(file), bundle);
 const pi = await import(`${bundle}index.js`);
 const { InteractiveMode, SessionManager, parseArgs } = pi;
 if (!patched()) parentPort.postMessage({ type: 'warning', message: BUNDLE_DRIFT });

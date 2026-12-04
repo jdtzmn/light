@@ -149,6 +149,9 @@ impl Shard {
                     let _ = steps.send(step);
                     continue;
                 }
+                if host::warn(&value) {
+                    continue;
+                }
                 let event = match (&value["relaunch"], value["exitCode"].as_i64()) {
                     (Value::Object(relaunch), _) => match (
                         relaunch.get("session").and_then(Value::as_str),

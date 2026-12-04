@@ -26,7 +26,7 @@ extern "C" fn signal(signum: libc::c_int) {
     }
 }
 
-fn install_signals() -> io::Result<()> {
+pub(super) fn install_signals() -> io::Result<()> {
     // This runs only in the interactive CLI process, before touching termios.
     let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
     action.sa_sigaction = signal as *const () as usize;
@@ -49,6 +49,20 @@ fn install_signals() -> io::Result<()> {
 pub(super) struct Terminal(File);
 
 type Size = (u16, u16);
+
+/// Writes to the terminal, whose fd is non-blocking, waiting for room up to IO_TIMEOUT.
+pub(super) struct TtyWriter(File);
+
+impl Write for TtyWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        write_until(&mut self.0, bytes, IO_TIMEOUT, false)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 
 impl Terminal {
     pub(super) fn open() -> io::Result<Self> {
@@ -102,8 +116,8 @@ impl Terminal {
     }
 
     /// Another handle on the terminal, for the startup spinner.
-    pub(super) fn writer(&self) -> io::Result<File> {
-        self.0.try_clone()
+    pub(super) fn writer(&self) -> io::Result<TtyWriter> {
+        self.0.try_clone().map(TtyWriter)
     }
 
     pub(super) fn size(&self) -> io::Result<Size> {
@@ -173,7 +187,7 @@ pub(super) fn run(
     size: Size,
     socket: UnixStream,
     epoch: u64,
-    spinner: Option<Spinner<File>>,
+    spinner: Option<Spinner<TtyWriter>>,
 ) -> io::Result<u8> {
     install_signals()?;
     socket.set_nonblocking(true)?;
@@ -202,6 +216,14 @@ pub(super) fn run(
     }
 }
 
+/// The exit status for the signal that stopped this client, if one has.
+pub(super) fn interrupted() -> Option<u8> {
+    match STOP.load(Relaxed) {
+        0 => None,
+        signum => Some((128 + signum) as u8),
+    }
+}
+
 struct Relay<'a> {
     socket: UnixStream,
     tty: &'a mut File,
@@ -211,7 +233,7 @@ struct Relay<'a> {
     keys: DetachKey,
     detaching: bool,
     /// Shown until Pi's first output.
-    spinner: Option<Spinner<File>>,
+    spinner: Option<Spinner<TtyWriter>>,
 }
 
 /// Ctrl-\ then d detaches; Ctrl-\ twice sends one Ctrl-\; Ctrl-\ then anything else sends both.
@@ -346,6 +368,9 @@ impl Read for Relay<'_> {
                 if next.0 != 0 && next.1 != 0 && next != self.size {
                     self.send(json!({"op":"resize", "epoch":self.epoch, "cols":next.0, "rows":next.1}))?;
                     self.size = next;
+                    if let Some(spinner) = self.spinner.as_mut() {
+                        spinner.resize(next.0);
+                    }
                 }
             }
             if let Some(spinner) = self.spinner.as_mut() {
@@ -412,7 +437,7 @@ fn write_until(fd: &mut (impl Write + AsRawFd), mut bytes: &[u8], timeout: Durat
     Ok(())
 }
 
-fn check_stop() -> io::Result<()> {
+pub(super) fn check_stop() -> io::Result<()> {
     if STOP.load(Relaxed) == 0 {
         Ok(())
     } else {

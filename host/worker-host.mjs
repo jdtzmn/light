@@ -10,7 +10,7 @@
 //     once the session's worker has exited; a {claim: {serial, file, attach}} line when the session opens a
 //     session file, held until a wait comes (the broker answers with {op:'claimed', session, serial, owner});
 //     while the session starts, a {progress: {index, name}} line for each extension it loads (the latest is
-//     repeated to a wait that comes later)
+//     repeated to a wait that comes later), and a {warning} line (also repeated) if it can't watch Pi's loads
 //   {op:'kill', session} -> {ok}: terminates the worker without Pi's shutdown
 //   {op:'list'} -> {ok, sessions: [{session, threadId}]}
 import { createServer } from 'node:net';
@@ -34,8 +34,6 @@ const resourceLimits = { maxOldGenerationSizeMb: Number(process.env.LIGHT_WORKER
 // On SIGTERM or SIGHUP each session gets Pi's own quit (session_shutdown runs) before this deadline.
 const SHUTDOWN_TIMEOUT = 5000;
 const sessions = new Map();
-// Every session would warn alike; lightd's log needs it once.
-let warned = false;
 
 function spawnSession({ session, args = [], cwd, env = process.env, columns = 80, rows = 24 }) {
   if (typeof session !== 'string' || !session || sessions.has(session)) throw new Error('session id missing or in use');
@@ -60,6 +58,7 @@ function spawnSession({ session, args = [], cwd, env = process.env, columns = 80
     exitCode: undefined,
     relaunch: undefined,
     progress: undefined,
+    warning: undefined,
     waiters: new Set(),
     claims: [],
   };
@@ -74,8 +73,9 @@ function spawnSession({ session, args = [], cwd, env = process.env, columns = 80
     }
     if (message.type === 'claim') return claim(state, message.claim);
     if (message.type === 'warning') {
-      if (!warned) process.stderr.write(`light worker host: ${message.message}\n`);
-      warned = true;
+      // lightd logs it once, however many sessions and shards say it.
+      state.warning = message.message;
+      for (const socket of state.waiters) socket.write(`${JSON.stringify({ warning: state.warning })}\n`);
       return;
     }
     if (message.type === 'progress') {
@@ -157,6 +157,7 @@ async function handle(request, socket) {
     case 'wait':
       if (state.relaunch) socket.write(`${JSON.stringify({ relaunch: state.relaunch })}\n`);
       socket.write(state.claims.splice(0).join(''));
+      if (state.warning) socket.write(`${JSON.stringify({ warning: state.warning })}\n`);
       if (state.progress) socket.write(`${JSON.stringify({ progress: state.progress })}\n`);
       state.waiters.add(socket);
       socket.on('close', () => state.waiters.delete(socket));

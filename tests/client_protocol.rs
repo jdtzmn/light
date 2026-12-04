@@ -444,6 +444,37 @@ fn new_shows_startup_progress_until_the_first_output() {
 }
 
 #[test]
+fn ctrl_c_while_lightd_starts_erases_the_spinner() {
+    let broker = Broker::fixture();
+    // `light` starts the lightd beside it; this one never listens.
+    let bin = broker.dir.join("bin");
+    DirBuilder::new().create(&bin).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_light"), bin.join("light")).unwrap();
+    fs::write(bin.join("lightd"), "#!/bin/sh\nexec sleep 5\n").unwrap();
+    fs::set_permissions(bin.join("lightd"), Permissions::from_mode(0o755)).unwrap();
+    let mut pty = Pty::open();
+    let mut command = Command::new(bin.join("light"));
+    command
+        .env_clear()
+        .env("LIGHT_SOCKET", broker.dir.join("absent/s"))
+        .current_dir(&broker.dir)
+        .stderr(Stdio::piped());
+    let client = pty.spawn(&mut command, None);
+    pty.output_through("Starting light daemon…".as_bytes());
+    // The terminal is not raw yet, so this is SIGINT.
+    pty.master.write_all(b"\x03").unwrap();
+    let output = client.finish();
+    assert_eq!(
+        output.status.code(),
+        Some(130),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // The last thing on the terminal erases the spinner's line.
+    until(|| pty.output.lock().unwrap().ends_with(b"\r\x1b[2K"));
+}
+
+#[test]
 fn attach_restores_on_revoke_bad_epoch_eof_and_term() {
     let broker = Broker::fixture();
     for action in ["revoke", "stale", "eof", "term"] {

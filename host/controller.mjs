@@ -17,7 +17,8 @@ export class HostController {
   // Plugin widgets by key, as set: napping disposes their views and wake rebuilds them from these.
   widgets = new Map();
 
-  // Open `events` streams to the broker: each hears every line the host emits until it exits.
+  // Open `events` streams to the broker: each hears every line the host emits until it exits, not just while it
+  // starts, because session file claims use the same stream.
   events = new Set();
   // A problem to report once a listener connects (the broker logs it).
   warning = undefined;

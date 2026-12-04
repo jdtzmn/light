@@ -7,7 +7,7 @@ if (control) {
   const { BUNDLE_DRIFT, installBundleImporter } = await import('./isolate/extension-importer.mjs');
   const { HostController } = await import('./controller.mjs');
   const controller = new HostController();
-  const patched = installBundleImporter(file => void controller.loading(file), bundle);
+  const patched = installBundleImporter(file => controller.loading(file), bundle);
   // Same chunk as the CLI's main, so wrapping its prototype sees the instance main() creates.
   const pi = await import(`${bundle}index.js`);
   const { InteractiveMode } = pi;

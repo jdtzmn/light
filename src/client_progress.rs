@@ -1,6 +1,7 @@
 //! The line `light` shows on the terminal while a new session starts, until Pi draws its first frame.
 use std::io::Write;
 use std::time::{Duration, Instant};
+use unicode_width::UnicodeWidthChar;
 
 /// A start faster than this shows nothing, so a quick one never flickers.
 pub(super) const DELAY: Duration = Duration::from_millis(250);
@@ -35,6 +36,12 @@ impl<W: Write> Spinner<W> {
         self.step = step;
     }
 
+    /// The terminal's new width, for the next draw. shortcut: a line already drawn that a reflowing terminal
+    /// wraps when narrowed keeps its upper row; erasing rows above could take the shell's, so it stays.
+    pub fn resize(&mut self, width: u16) {
+        self.width = width.into();
+    }
+
     /// Draws the current frame once the delay has passed; best effort, as it is only a hint.
     pub fn tick(&mut self, now: Instant) {
         let elapsed = now.saturating_duration_since(self.started);
@@ -42,9 +49,13 @@ impl<W: Write> Spinner<W> {
             return;
         }
         let frame = FRAMES[(elapsed.as_millis() / FRAME.as_millis()) as usize % FRAMES.len()];
+        let mut columns = 0;
         let line: String = format!("{frame} {}", self.step)
             .chars()
-            .take(self.width.saturating_sub(1))
+            .take_while(|c| {
+                columns += c.width().unwrap_or(0);
+                columns < self.width
+            })
             .collect();
         if line != self.shown {
             let _ = write!(self.out, "{CLEAR}{line}").and_then(|()| self.out.flush());
@@ -117,5 +128,17 @@ mod tests {
         let mut spinner = Spinner::new(Vec::new(), start, 10, "Starting light daemon…");
         spinner.tick(start + DELAY);
         assert_eq!(written(&mut spinner), "\r\x1b[2K⠹ Startin");
+    }
+
+    #[test]
+    fn the_line_fits_by_display_width_and_follows_resizes() {
+        let start = Instant::now();
+        let mut spinner = Spinner::new(Vec::new(), start, 12, "Loading 拡張機能");
+        spinner.tick(start + DELAY);
+        // Each of these characters takes two columns; "⠹ Loading " takes 10 of the 11 the line may use.
+        assert_eq!(written(&mut spinner), "\r\x1b[2K⠹ Loading ");
+        spinner.resize(15);
+        spinner.tick(start + DELAY);
+        assert_eq!(written(&mut spinner), "\r\x1b[2K⠹ Loading 拡張");
     }
 }

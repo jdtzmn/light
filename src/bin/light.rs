@@ -11,6 +11,7 @@ mod client_terminal;
 
 use client_cli::{Route, Verb};
 use client_progress::Spinner;
+use client_terminal::TtyWriter;
 use light::{broker::pi_command, socket_path, wire};
 use serde_json::{Map, Value, json};
 use std::env;
@@ -147,10 +148,17 @@ fn attach(mut request: Value) -> io::Result<u8> {
     request["rows"] = json!(rows);
     // Only a new session starts lightd, and only its start is worth watching; reattaching is quick.
     let mut spinner = match request["op"] == "create" {
-        true => Some(Spinner::new(tty.writer()?, Instant::now(), cols, "Starting Pi…")),
+        true => {
+            // Now, so that Ctrl-C while lightd starts leaves through the spinner's erase.
+            client_terminal::install_signals()?;
+            Some(Spinner::new(tty.writer()?, Instant::now(), cols, "Starting Pi…"))
+        }
         false => None,
     };
-    let (socket, grant) = exchange(&request, "grant", spinner.as_mut())?;
+    let (socket, grant) = match exchange(&request, "grant", spinner.as_mut()) {
+        Ok(granted) => granted,
+        Err(error) => return client_terminal::interrupted().ok_or(error),
+    };
     let id = grant["id"]
         .as_str()
         .filter(|id| !id.is_empty() && !id.chars().any(char::is_control))
@@ -219,7 +227,7 @@ fn id_fd() -> io::Result<Option<fs::File>> {
 fn exchange(
     request: &Value,
     expected: &str,
-    mut spinner: Option<&mut Spinner<fs::File>>,
+    mut spinner: Option<&mut Spinner<TtyWriter>>,
 ) -> io::Result<(UnixStream, Value)> {
     let start = spinner.is_some();
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -262,7 +270,7 @@ fn exchange(
 }
 
 /// Connects to lightd, starting it when none is running; of several starting at once, one wins the socket.
-fn start_or_connect(spinner: &mut Spinner<fs::File>) -> io::Result<UnixStream> {
+fn start_or_connect(spinner: &mut Spinner<TtyWriter>) -> io::Result<UnixStream> {
     let deadline = Instant::now() + START_TIMEOUT;
     let log = socket_path()?.with_file_name("lightd.log");
     let mut daemon: Option<Child> = None;
@@ -296,6 +304,7 @@ fn start_or_connect(spinner: &mut Spinner<fs::File>) -> io::Result<UnixStream> {
         }
         spinner.tick(Instant::now());
         std::thread::sleep(Duration::from_millis(20));
+        client_terminal::check_stop()?;
     }
 }
 

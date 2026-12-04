@@ -68,7 +68,10 @@ export async function installExtensionIsolation({ sessionOf, shared = [], loadin
     (resolvedPath, cacheToken) => {
       const sid = sessionOf();
       if (!sid) return undefined;
-      loading?.(resolvedPath);
+      // Progress is never worth a load.
+      try {
+        loading?.(resolvedPath);
+      } catch {}
       return vmLoader.loadFactory(sid, resolvedPath, cacheToken);
     },
     {

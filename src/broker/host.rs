@@ -13,7 +13,7 @@ use std::{
     process::Command,
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc::{self, Receiver, Sender, SyncSender},
+        mpsc::{self, Receiver, Sender, SyncSender, TryRecvError},
     },
     thread,
     time::{Duration, Instant},
@@ -357,10 +357,11 @@ pub(super) fn warn(line: &Value) -> bool {
 }
 
 /// What a dedicated host reports, streamed from its control socket (`{"op":"events"}`) from when it listens
-/// until it exits.
+/// until it exits. Dropping it stops the wait for the host to listen.
 pub(super) struct Events {
     pub steps: Receiver<Step>,
     pub claims: Receiver<Claim>,
+    _session: Sender<()>,
 }
 
 pub(super) fn events(path: PathBuf) -> io::Result<Events> {
@@ -368,6 +369,7 @@ pub(super) fn events(path: PathBuf) -> io::Result<Events> {
     const START_TIMEOUT: Duration = Duration::from_secs(60);
     let (sender, claims) = mpsc::channel();
     let (steps, progress) = mpsc::channel();
+    let (session, ended) = mpsc::channel::<()>();
     thread::Builder::new().name("light-host-events".into()).spawn(move || {
         let deadline = Instant::now() + START_TIMEOUT;
         let stream = loop {
@@ -378,6 +380,10 @@ pub(super) fn events(path: PathBuf) -> io::Result<Events> {
                     if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused)
                         && Instant::now() < deadline =>
                 {
+                    // A session that ended before its host listened has nothing to report.
+                    if ended.try_recv() != Err(TryRecvError::Empty) {
+                        return;
+                    }
                     thread::sleep(Duration::from_millis(20));
                 }
                 Err(error) => return unchecked(&path, &error.to_string()),
@@ -409,6 +415,7 @@ pub(super) fn events(path: PathBuf) -> io::Result<Events> {
     Ok(Events {
         steps: progress,
         claims,
+        _session: session,
     })
 }
 

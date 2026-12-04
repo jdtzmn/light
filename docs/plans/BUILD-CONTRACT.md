@@ -72,8 +72,8 @@ The default host is **one dedicated Pi Node process per session, on its own PTY,
 holding at most `LIGHT_SESSIONS_PER_HOST` (default 5) sessions as Node workers. A new shard starts when every shard is
 full; an empty shard stops. Protocol on the shard's `LIGHT_HOST_CONTROL` is documented at the top of
 `host/worker-host.mjs`: `spawn` creates, one long-lived `attach` connection per session carries terminal bytes, `resize`
-is a control op, other control ops name their `session`, and `wait` streams `{relaunch:{session,args}}`, `{claim}` and
-`{progress:{index,name}}` lines, then the exit code. `hostPid` in grants and `list` is the shard pid. If a shard process dies, each of its sessions whose Pi session
+is a control op, other control ops name their `session`, and `wait` streams `{relaunch:{session,args}}`, `{claim}`,
+`{progress:{index,name}}` and `{warning}` (logged once by `lightd`) lines, then the exit code. `hostPid` in grants and `list` is the shard pid. If a shard process dies, each of its sessions whose Pi session
 file exists is relaunched into one new shard with its reported `--session <file>` argv; its writer gets a new `grant`
 (higher epoch, `light` follows it) and a cleared screen, and input sent under the old epoch is dropped. Sessions
 without a session file exit with the shard's status (128+signal). There is no idle relaunch.
