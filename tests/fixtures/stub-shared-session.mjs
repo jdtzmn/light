@@ -1,6 +1,7 @@
 // Stand-in for host/shared-session.mjs in broker tests: stub-session.mjs's line program as one session of
 // host/shared-host.mjs. The host routes process.stdin/stdout/env/cwd/exit to the calling session, so this
-// reads like the worker stub; control requests arrive through dispatch instead of parentPort.
+// reads like the worker stub; control requests arrive through dispatch instead of parentPort, and claims leave
+// through session.claim.
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -21,9 +22,20 @@ export default function setup() {
     session.report(transcript, [...args, '--session', transcript]);
     process.stdout.on('resize', () => say(size()));
 
-    say(`ready ${size()} argv=${JSON.stringify(argv)}`);
-    if (fs.existsSync(transcript))
-      say(`history ${JSON.stringify(fs.readFileSync(transcript, 'utf8').split('\n').filter(Boolean))}`);
+    const verdicts = new Map();
+    const claim = (file, attach) =>
+      new Promise(resolve => {
+        const serial = verdicts.size + 1;
+        verdicts.set(serial, resolve);
+        session.claim({ serial, file, attach });
+      });
+    const start = async () => {
+      if (flag !== -1 && (await claim(transcript, true))) process.exit(0);
+      say(`ready ${size()} argv=${JSON.stringify(argv)}`);
+      if (fs.existsSync(transcript))
+        say(`history ${JSON.stringify(fs.readFileSync(transcript, 'utf8').split('\n').filter(Boolean))}`);
+    };
+    void start();
 
     let line = '';
     process.stdin.on('data', chunk => {
@@ -49,6 +61,7 @@ export default function setup() {
           say(`env ${JSON.stringify({ env, cwd: process.cwd() })}`);
         } else if (command === 'size') say(size());
         else if (command === 'flood') say(`${'x'.repeat(Number(arg))}<flood-end>`);
+        else if (command === 'claim') claim(arg, false).then(owner => say(`verdict ${owner?.number ?? 'none'}`));
         else {
           const text = `${command}${arg === undefined ? '' : ` ${arg}`}`;
           fs.appendFileSync(transcript, `${text}\n`);
@@ -58,10 +71,13 @@ export default function setup() {
     });
 
     return {
-      dispatch(op) {
+      dispatch(op, request) {
+        if (op === 'claimed') verdicts.get(request.serial)?.(request.owner);
+        if (op === 'notice') state.notice = request.text;
         if (op === 'redraw') {
           state.renderer = 'awake';
-          say(`[redraw ${++state.redraws}] ${size()}`);
+          say(`[redraw ${++state.redraws}] ${size()}${state.notice ? ` notice=${state.notice}` : ''}`);
+          state.notice = undefined;
         } else if (op === 'nap') {
           state.renderer = 'napped';
         } else if (op === 'wake') {

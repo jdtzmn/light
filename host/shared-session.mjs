@@ -82,7 +82,7 @@ export default async function setup(als) {
       )
       .catch(() => {});
     return {
-      dispatch: op => state.controller.dispatch(op),
+      dispatch: (op, request) => state.controller.dispatch(op, request),
       // Forced end: stop the terminal and the agent without Pi's shutdown (no session_shutdown).
       kill() {
         const mode = state.controller.mode;

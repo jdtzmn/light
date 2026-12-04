@@ -136,6 +136,12 @@ impl Shard {
                 else {
                     break;
                 };
+                if let Some(claim) = host::claim(&value) {
+                    if sender.send(Event::Claim(claim)).is_err() {
+                        break;
+                    }
+                    continue;
+                }
                 let event = match (&value["relaunch"], value["exitCode"].as_i64()) {
                     (Value::Object(relaunch), _) => match (
                         relaunch.get("session").and_then(Value::as_str),
@@ -156,6 +162,7 @@ impl Shard {
             stream,
             events,
             relaunch: None,
+            claims: Vec::new(),
             exit: None,
         })
     }
@@ -186,6 +193,7 @@ impl Drop for Shard {
 
 enum Event {
     Relaunch(PathBuf, Vec<String>),
+    Claim(host::Claim),
     Exit(i32),
 }
 
@@ -195,6 +203,7 @@ pub(super) struct Remote {
     events: Receiver<Event>,
     /// The session file and argv that resume this session, once Pi has one.
     pub relaunch: Option<(PathBuf, Vec<String>)>,
+    claims: Vec<host::Claim>,
     exit: Option<i32>,
 }
 
@@ -204,12 +213,19 @@ impl Remote {
         while self.exit.is_none() {
             match self.events.try_recv() {
                 Ok(Event::Relaunch(session, args)) => self.relaunch = Some((session, args)),
+                Ok(Event::Claim(claim)) => self.claims.push(claim),
                 Ok(Event::Exit(code)) => self.exit = Some(code),
                 // A lost wait means the shard died; its sessions are relaunched, not exited.
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
             }
         }
         self.exit
+    }
+
+    /// The session files the host has claimed since last asked.
+    pub fn claims(&mut self) -> Vec<host::Claim> {
+        self.exit_code();
+        std::mem::take(&mut self.claims)
     }
 
     /// The relaunch argv, if the session has a file on disk to resume from.

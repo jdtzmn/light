@@ -7,7 +7,8 @@
 //   {op:'status'|'redraw'|'nap'|'wake'|'focus'|'quit', session} -> the dedicated host's reply
 //   {op:'wait', session} -> a {relaunch: {session, args}} line whenever the session file, model or
 //     thinking level changes (how to resume it elsewhere if this process dies), then {ok, exitCode}
-//     once the session's worker has exited
+//     once the session's worker has exited; a {claim: {serial, file, attach}} line when the session opens a
+//     session file, held until a wait comes (the broker answers with {op:'claimed', session, serial, owner})
 //   {op:'kill', session} -> {ok}: terminates the worker without Pi's shutdown
 //   {op:'list'} -> {ok, sessions: [{session, threadId}]}
 import { createServer } from 'node:net';
@@ -52,6 +53,7 @@ function spawnSession({ session, args = [], cwd, env = process.env, columns = 80
     exitCode: undefined,
     relaunch: undefined,
     waiters: new Set(),
+    claims: [],
   };
   sessions.set(session, state);
   // Like a PTY, stdout and stderr share the one terminal.
@@ -62,6 +64,7 @@ function spawnSession({ session, args = [], cwd, env = process.env, columns = 80
       for (const socket of state.waiters) socket.write(`${JSON.stringify({ relaunch: state.relaunch })}\n`);
       return;
     }
+    if (message.type === 'claim') return claim(state, message.claim);
     if (message.type !== 'reply') return;
     state.replies.get(message.id)?.(message.reply);
     state.replies.delete(message.id);
@@ -99,11 +102,18 @@ function attach(state, socket) {
   });
 }
 
-function forward(state, op) {
+// A claim must reach the broker once: it waits for a wait if none is open yet.
+function claim(state, claim) {
+  const line = `${JSON.stringify({ claim })}\n`;
+  if (state.waiters.size === 0) return state.claims.push(line);
+  for (const socket of state.waiters) socket.write(line);
+}
+
+function forward(state, op, request = { op }) {
   const id = ++state.serial;
   return new Promise(resolve => {
     state.replies.set(id, resolve);
-    state.worker.postMessage({ type: 'control', id, op });
+    state.worker.postMessage({ type: 'control', id, op, request });
   });
 }
 
@@ -126,6 +136,7 @@ async function handle(request, socket) {
       return { ok: true };
     case 'wait':
       if (state.relaunch) socket.write(`${JSON.stringify({ relaunch: state.relaunch })}\n`);
+      socket.write(state.claims.splice(0).join(''));
       state.waiters.add(socket);
       socket.on('close', () => state.waiters.delete(socket));
       return undefined;
@@ -133,7 +144,7 @@ async function handle(request, socket) {
       await state.worker.terminate();
       return { ok: true };
     default:
-      return forward(state, request.op);
+      return forward(state, request.op, request);
   }
 }
 

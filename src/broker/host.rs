@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     env, fs,
-    io::{self, Read, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     os::unix::{
         fs::PermissionsExt,
         net::{SocketAddr, UnixStream},
@@ -271,6 +271,65 @@ impl Control {
     pub fn notify(&self, request: Value) {
         let _ = self.requests.send((self.body(request), None));
     }
+}
+
+/// A host's report that its Pi opened a session file, `{"claim":{serial, file, attach}}`. The broker answers
+/// `{"op":"claimed", serial, owner}`, owner naming the live session that already has the file, if one does. With
+/// `attach` (the file Pi opened as it started), the claiming session's client moves to that owner.
+pub(super) struct Claim {
+    pub serial: u64,
+    pub file: PathBuf,
+    pub attach: bool,
+}
+
+pub(super) fn claim(line: &Value) -> Option<Claim> {
+    let claim = &line["claim"];
+    Some(Claim {
+        serial: claim["serial"].as_u64()?,
+        file: claim["file"]
+            .as_str()
+            .filter(|file| Path::new(file).is_absolute())?
+            .into(),
+        attach: claim["attach"].as_bool()?,
+    })
+}
+
+/// What a dedicated host reports, streamed from its control socket (`{"op":"events"}`) from when it listens
+/// until it exits.
+pub(super) fn events(path: PathBuf) -> io::Result<Receiver<Claim>> {
+    // A host loads Pi before it listens; one that takes longer than this never reports.
+    const START_TIMEOUT: Duration = Duration::from_secs(60);
+    let (sender, receiver) = mpsc::channel();
+    thread::Builder::new().name("light-host-events".into()).spawn(move || {
+        let deadline = Instant::now() + START_TIMEOUT;
+        let stream = loop {
+            match UnixStream::connect(&path) {
+                Ok(stream) => break stream,
+                // Not listening yet.
+                Err(error)
+                    if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused)
+                        && Instant::now() < deadline =>
+                {
+                    thread::sleep(Duration::from_millis(20));
+                }
+                Err(_) => return,
+            }
+        };
+        if !private::own_peer(&stream) || writeln!(&stream, "{}", json!({"op":"events"})).is_err() {
+            return;
+        }
+        for line in BufReader::new(stream).lines() {
+            let Ok(line) = line.and_then(|line| serde_json::from_str::<Value>(&line).map_err(io::Error::other)) else {
+                break;
+            };
+            if let Some(claim) = claim(&line)
+                && sender.send(claim).is_err()
+            {
+                break;
+            }
+        }
+    })?;
+    Ok(receiver)
 }
 
 pub(super) fn exchange(path: &Path, request: &Value) -> io::Result<Value> {

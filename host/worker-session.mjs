@@ -96,7 +96,7 @@ parentPort.on('message', async message => {
     case 'control': {
       let reply;
       try {
-        reply = await controller.dispatch(message.op);
+        reply = await controller.dispatch(message.op, message.request);
       } catch (error) {
         reply = { ...controller.status(), ok: false, reason: error.message };
       }

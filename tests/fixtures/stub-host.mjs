@@ -1,24 +1,49 @@
 // Stand-in for host/light-host.mjs in broker tests: a line-oriented terminal program plus the
-// LIGHT_HOST_CONTROL socket with canned replies. Input lines: `exit N`, `env`, `size`, `flood N`;
-// anything else is echoed back as `echo:<line>`.
+// LIGHT_HOST_CONTROL socket with canned replies. Input lines: `exit N`, `env`, `size`, `flood N`, `claim FILE`;
+// anything else is echoed back as `echo:<line>`. Like Pi's host, it claims its `--session FILE` on its `events`
+// stream before it starts, and ends quietly if another session has the file.
 import net from 'node:net';
 
 const control = process.env.LIGHT_HOST_CONTROL;
 const state = { renderer: 'awake', activity: 'idle', redraws: 0 };
 const size = () => `size ${process.stdout.columns}x${process.stdout.rows}`;
 const say = line => process.stdout.write(`${line}\r\n`);
+const argv = process.argv.slice(2);
+
+// The `events` streams the broker reads, and what was emitted before one connected.
+const events = new Set();
+const backlog = [];
+const verdicts = new Map();
+const claim = (file, attach) =>
+  new Promise(resolve => {
+    const serial = verdicts.size + 1;
+    verdicts.set(serial, resolve);
+    const line = `${JSON.stringify({ claim: { serial, file, attach } })}\n`;
+    if (events.size === 0) backlog.push(line);
+    for (const socket of events) socket.write(line);
+  });
 
 const server = net.createServer(socket => {
   let request = '';
   socket.on('data', chunk => {
     request += chunk;
     if (!request.includes('\n')) return;
-    const { op } = JSON.parse(request.slice(0, request.indexOf('\n')));
+    const message = JSON.parse(request.slice(0, request.indexOf('\n')));
+    const { op } = message;
+    if (op === 'events') {
+      events.add(socket);
+      socket.on('close', () => events.delete(socket));
+      socket.write(backlog.splice(0).join(''));
+      return;
+    }
+    if (op === 'claimed') verdicts.get(message.serial)?.(message.owner);
+    if (op === 'notice') state.notice = message.text;
     if (op === 'redraw') {
       state.renderer = 'awake';
       // The broker resizes just before asking; SIGWINCH may not have been processed yet.
       process.stdout._refreshSize();
-      say(`[redraw ${++state.redraws}] ${size()}`);
+      say(`[redraw ${++state.redraws}] ${size()}${state.notice ? ` notice=${state.notice}` : ''}`);
+      state.notice = undefined;
     } else if (op === 'nap') {
       state.renderer = 'napped';
     } else if (op === 'wake') {
@@ -34,9 +59,11 @@ const server = net.createServer(socket => {
     if (op === 'quit') socket.on('close', () => process.exit(0));
   });
 });
-server.listen(control, () => {
+server.listen(control, async () => {
+  const file = argv.indexOf('--session');
+  if (file !== -1 && (await claim(argv[file + 1], true))) process.exit(0);
   process.stdin.setRawMode(true);
-  say(`ready ${size()} argv=${JSON.stringify(process.argv.slice(2))}`);
+  say(`ready ${size()} argv=${JSON.stringify(argv)}`);
 });
 
 process.stdout.on('resize', () => say(size()));
@@ -65,6 +92,7 @@ process.stdin.on('data', chunk => {
       say(`env ${JSON.stringify({ env, cwd: process.cwd() })}`);
     } else if (command === 'size') say(size());
     else if (command === 'flood') say(`${'x'.repeat(Number(arg))}<flood-end>`);
+    else if (command === 'claim') claim(arg, false).then(owner => say(`verdict ${owner?.number ?? 'none'}`));
     else say(`echo:${command}${arg === undefined ? '' : ` ${arg}`}`);
   }
 });

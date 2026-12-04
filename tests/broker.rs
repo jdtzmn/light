@@ -643,6 +643,76 @@ fn sessions_are_numbered_and_resolved_by_reference(model: &str) {
     assert!(find(&daemon.list(), &fourth).is_some());
 }
 
+/// The stubs claim their `--session` file as they start (and `claim FILE` claims one later), as a host reports the
+/// session file its Pi opened.
+fn continuing_a_session_open_elsewhere_attaches_to_it(model: &str) {
+    let daemon = Daemon::start(model);
+    let file = daemon.dir.join("open.jsonl");
+    let file = file.to_str().unwrap();
+    let (mut first, id, pid) = daemon.create(&["--session", file], json!({}), 80, 24);
+
+    // A second session opening the same file hands its client to the first and ends: one writer per file.
+    let mut second = daemon.connect();
+    second.send(
+        json!({"op":"create", "cwd":daemon.dir.canonicalize().unwrap(), "env":{},
+        "argv":["-c", "--session", file, "--model", "x"], "cols":90, "rows":30}),
+    );
+    let grant = second.next();
+    assert_eq!(grant["op"], "grant", "{grant}");
+    assert_ne!(grant["id"], id.as_str());
+    second.epoch = grant["epoch"].as_u64().unwrap();
+    assert_eq!(grant_of(&mut second, &id), pid);
+    // The first session tells its new writer which of the second's flags it could not apply.
+    second.output_until(
+        b"[redraw 1] size 90x30 notice=light: this session was already open in session 1, so you joined it; \
+          not applied: --model x\r",
+    );
+    assert_eq!(
+        first.next_control(),
+        json!({"op":"revoke", "epoch":first.epoch, "reason":"replaced"})
+    );
+    second.input("joined\r");
+    second.output_until(b"echo:joined");
+    until("second session ended", || daemon.list().len() == 1);
+
+    // Nothing that could not apply: nothing to report.
+    let mut third = daemon.connect();
+    third.send(
+        json!({"op":"create", "cwd":daemon.dir.canonicalize().unwrap(), "env":{},
+        "argv":["--resume", "--session", file], "cols":80, "rows":24}),
+    );
+    assert_eq!(third.next()["op"], "grant");
+    grant_of(&mut third, &id);
+    third.output_until(b"[redraw 2] size 80x24\r");
+    until("third session ended", || daemon.list().len() == 1);
+
+    // Once the first session ends, the file is free again.
+    third.input("exit 0\r");
+    assert_eq!(third.next_control(), json!({"op":"exit", "code":0}));
+    let (_, fourth, _) = daemon.create(&["--session", file], json!({}), 80, 24);
+    assert_ne!(fourth, id);
+}
+
+fn switching_to_a_session_open_elsewhere_is_refused(model: &str) {
+    let daemon = Daemon::start(model);
+    let (first, second) = (daemon.dir.join("first.jsonl"), daemon.dir.join("second.jsonl"));
+    let (_first, _, _) = daemon.create(&["--session", first.to_str().unwrap()], json!({}), 80, 24);
+    let (mut conn, id, _) = daemon.create(&[], json!({}), 80, 24);
+    // The host is told who has the file and keeps its own; the broker moves nobody.
+    conn.input(&format!("claim {}\r", first.display()));
+    conn.output_until(b"verdict 1");
+    conn.input(&format!("claim {}\r", second.display()));
+    conn.output_until(b"verdict none");
+    // A file is matched by where it is, not how it is spelled.
+    let spelled = daemon.dir.join(".").join("second.jsonl");
+    let (mut other, _, _) = daemon.create(&[], json!({}), 80, 24);
+    other.input(&format!("claim {}\r", spelled.display()));
+    other.output_until(b"verdict 2");
+    conn.input("still\r");
+    conn.output_until(b"echo:still");
+    assert!(find(&daemon.list(), &id).is_some());
+}
+
 macro_rules! all_hosts {
     ($($name:ident),* $(,)?) => {$(
         mod $name {
@@ -669,7 +739,9 @@ all_hosts!(
     cli_new_detach_key_and_attach,
     sessions_are_numbered_and_resolved_by_reference,
     lightd_exits_after_its_last_session,
-    light_starts_lightd_and_numbering_restarts_with_it
+    light_starts_lightd_and_numbering_restarts_with_it,
+    continuing_a_session_open_elsewhere_attaches_to_it,
+    switching_to_a_session_open_elsewhere_is_refused
 );
 
 #[test]
@@ -1306,6 +1378,38 @@ fn real_host_resumes_pi_after_shard_crash(model: &str, variable: &str, script: &
     until("reply after relaunch", || {
         events().contains(r#""completed","marker":"M2""#)
     });
+}
+
+/// A relaunched session reclaims its own file, and keeps it from the others.
+fn crash_relaunch_keeps_the_session_file(model: &str) {
+    let daemon = Daemon::start(model);
+    let file = daemon.dir.join("kept.jsonl");
+    let file = file.to_str().unwrap();
+    let (mut conn, id, shard) = daemon.create(&["--session", file], json!({}), 80, 24);
+    conn.input("remember\r");
+    conn.output_until(b"echo:remember");
+    unsafe { libc::kill(shard as libc::pid_t, libc::SIGKILL) };
+    let relaunched = grant_of(&mut conn, &id);
+    conn.output_until(br#"history ["remember"]"#);
+
+    let mut other = daemon.connect();
+    other.send(
+        json!({"op":"create", "cwd":daemon.dir.canonicalize().unwrap(), "env":{},
+        "argv":["--session", file], "cols":80, "rows":24}),
+    );
+    assert_eq!(other.next()["op"], "grant");
+    assert_eq!(grant_of(&mut other, &id), relaunched);
+    other.output_until(b"[redraw 1] size 80x24");
+}
+
+#[test]
+fn worker_crash_relaunch_keeps_the_session_file() {
+    crash_relaunch_keeps_the_session_file("worker");
+}
+
+#[test]
+fn shared_crash_relaunch_keeps_the_session_file() {
+    crash_relaunch_keeps_the_session_file("shared");
 }
 
 #[test]
