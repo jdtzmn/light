@@ -23,11 +23,11 @@ export default function setup() {
     process.stdout.on('resize', () => say(size()));
 
     const verdicts = new Map();
-    const claim = (file, attach) =>
+    const claim = (file, attach, keep = false) =>
       new Promise(resolve => {
         const serial = verdicts.size + 1;
         verdicts.set(serial, resolve);
-        session.claim({ serial, file, attach });
+        session.claim({ serial, file, attach, keep });
       });
     const start = async () => {
       if (flag !== -1 && (await claim(transcript, true))) process.exit(0);
@@ -61,7 +61,8 @@ export default function setup() {
           say(`env ${JSON.stringify({ env, cwd: process.cwd() })}`);
         } else if (command === 'size') say(size());
         else if (command === 'flood') say(`${'x'.repeat(Number(arg))}<flood-end>`);
-        else if (command === 'claim') claim(arg, false).then(owner => say(`verdict ${owner?.number ?? 'none'}`));
+        else if (command === 'claim' || command === 'keep')
+          claim(arg, false, command === 'keep').then(owner => say(`verdict ${owner?.number ?? 'none'}`));
         else {
           const text = `${command}${arg === undefined ? '' : ` ${arg}`}`;
           fs.appendFileSync(transcript, `${text}\n`);

@@ -246,8 +246,12 @@ impl Control {
                 for (request, reply) in receiver {
                     let report = exchange(&path, &request)
                         .and_then(|value| serde_json::from_value(value).map_err(io::Error::other));
-                    if let Some(reply) = reply {
-                        let _ = reply.send(report);
+                    match (reply, report) {
+                        (Some(reply), report) => {
+                            let _ = reply.send(report);
+                        }
+                        (None, Err(error)) => eprintln!("lightd: {request} to {} failed: {error}", path.display()),
+                        (None, Ok(_)) => {}
                     }
                 }
             })?;
@@ -271,17 +275,47 @@ impl Control {
 
     /// Fire and forget, still in order with the other requests.
     pub fn notify(&self, request: Value) {
-        let _ = self.requests.send((self.body(request), None));
+        if self.requests.send((self.body(request), None)).is_err() {
+            eprintln!("lightd: host control stopped; a notification was lost");
+        }
     }
 }
 
-/// A host's report that its Pi opened a session file, `{"claim":{serial, file, attach}}`. The broker answers
+/// Pi flags that take the next argument whatever it is.
+pub const PI_VALUE_FLAGS: [&str; 22] = [
+    "--provider",
+    "--model",
+    "--api-key",
+    "--system-prompt",
+    "--append-system-prompt",
+    "--name",
+    "-n",
+    "--session",
+    "--session-id",
+    "--fork",
+    "--session-dir",
+    "--models",
+    "--tools",
+    "-t",
+    "--exclude-tools",
+    "-xt",
+    "--thinking",
+    "--extension",
+    "-e",
+    "--skill",
+    "--prompt-template",
+    "--theme",
+];
+
+/// A host's report that its Pi opened a session file, `{"claim":{serial, file, attach, keep}}`. The broker answers
 /// `{"op":"claimed", serial, owner}`, owner naming the live session that already has the file, if one does. With
-/// `attach` (the file Pi opened as it started), the claiming session's client moves to that owner.
+/// `attach` (the file Pi opened as it started), the claiming session's client moves to that owner. A claim replaces
+/// the files the session holds, unless `keep` (a switch not yet made) adds to them.
 pub(super) struct Claim {
     pub serial: u64,
     pub file: PathBuf,
     pub attach: bool,
+    pub keep: bool,
 }
 
 pub(super) fn claim(line: &Value) -> Option<Claim> {
@@ -293,6 +327,7 @@ pub(super) fn claim(line: &Value) -> Option<Claim> {
             .filter(|file| Path::new(file).is_absolute())?
             .into(),
         attach: claim["attach"].as_bool()?,
+        keep: claim["keep"].as_bool().unwrap_or(false),
     })
 }
 
@@ -314,15 +349,19 @@ pub(super) fn events(path: PathBuf) -> io::Result<Receiver<Claim>> {
                 {
                     thread::sleep(Duration::from_millis(20));
                 }
-                Err(_) => return,
+                Err(error) => return unchecked(&path, &error.to_string()),
             }
         };
-        if !private::own_peer(&stream) || writeln!(&stream, "{}", json!({"op":"events"})).is_err() {
-            return;
+        if !private::own_peer(&stream) {
+            return unchecked(&path, "not our own host");
+        }
+        if let Err(error) = writeln!(&stream, "{}", json!({"op":"events"})) {
+            return unchecked(&path, &error.to_string());
         }
         for line in BufReader::new(stream).lines() {
-            let Ok(line) = line.and_then(|line| serde_json::from_str::<Value>(&line).map_err(io::Error::other)) else {
-                break;
+            let Ok(line) = line else { break };
+            let Ok(line) = serde_json::from_str::<Value>(&line) else {
+                continue;
             };
             if let Some(claim) = claim(&line)
                 && sender.send(claim).is_err()
@@ -332,6 +371,13 @@ pub(super) fn events(path: PathBuf) -> io::Result<Receiver<Claim>> {
         }
     })?;
     Ok(receiver)
+}
+
+fn unchecked(path: &Path, reason: &str) {
+    eprintln!(
+        "lightd: no session file claims from host {}: {reason}; its session is not checked for a second writer",
+        path.display()
+    );
 }
 
 pub(super) fn exchange(path: &Path, request: &Value) -> io::Result<Value> {

@@ -55,8 +55,8 @@ const controller = new HostController();
 disableSuspend(InteractiveMode);
 if (claims) {
   const { SessionClaims, installClaims } = await import('./session-claim.mjs');
-  controller.claims = new SessionClaims(claim => parentPort.postMessage({ type: 'claim', claim }), controller);
-  installClaims(pi, () => controller.claims);
+  if (installClaims(pi, () => controller.claims))
+    controller.claims = new SessionClaims(claim => parentPort.postMessage({ type: 'claim', claim }), controller);
 }
 const init = InteractiveMode.prototype.init;
 InteractiveMode.prototype.init = async function (...args) {

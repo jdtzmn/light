@@ -22,11 +22,11 @@ const args = flag === -1 ? argv : argv.filter((_, index) => index !== flag && in
 parentPort.postMessage({ type: 'relaunch', session: transcript, args: [...args, '--session', transcript] });
 
 const verdicts = new Map();
-const claim = (file, attach) =>
+const claim = (file, attach, keep = false) =>
   new Promise(resolve => {
     const serial = verdicts.size + 1;
     verdicts.set(serial, resolve);
-    parentPort.postMessage({ type: 'claim', claim: { serial, file, attach } });
+    parentPort.postMessage({ type: 'claim', claim: { serial, file, attach, keep } });
   });
 
 parentPort.on('message', message => {
@@ -90,7 +90,8 @@ process.stdin.on('data', chunk => {
       say(`env ${JSON.stringify({ env, cwd: process.cwd() })}`);
     } else if (command === 'size') say(size());
     else if (command === 'flood') say(`${'x'.repeat(Number(arg))}<flood-end>`);
-    else if (command === 'claim') claim(arg, false).then(owner => say(`verdict ${owner?.number ?? 'none'}`));
+    else if (command === 'claim' || command === 'keep')
+      claim(arg, false, command === 'keep').then(owner => say(`verdict ${owner?.number ?? 'none'}`));
     else {
       const text = `${command}${arg === undefined ? '' : ` ${arg}`}`;
       fs.appendFileSync(transcript, `${text}\n`);

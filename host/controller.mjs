@@ -16,9 +16,8 @@ export class HostController {
   // Plugin widgets by key, as set: napping disposes their views and wake rebuilds them from these.
   widgets = new Map();
 
-  // Open `events` streams to the broker, and lines emitted before one connected.
+  // Open `events` streams to the broker.
   events = new Set();
-  backlog = [];
 
   // Broker notices for whoever is looking, held while the view is not drawn.
   notices = [];
@@ -280,12 +279,12 @@ export class HostController {
     // Like the server, the stream alone does not keep the host running.
     socket.unref();
     socket.on('close', () => this.events.delete(socket));
-    socket.write(this.backlog.splice(0).join(''));
+    socket.on('error', () => {});
   }
 
+  // Lost when no stream is open: claims check for one first.
   emit(event) {
     const line = `${JSON.stringify(event)}\n`;
-    if (this.events.size === 0) return void this.backlog.push(line);
     for (const socket of this.events) socket.write(line);
   }
 }

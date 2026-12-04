@@ -65,7 +65,8 @@ and `alias pi=light` works. Sessions are saved where stock Pi saves them (`~/.pi
 sessions you started with `pi`, and `pi -c` finds Light's. If the session you continue is already open in another
 Light session, `light` joins that one rather than open the file twice, which detaches the terminal that had it, and
 names any flags it could not apply. Pi's `/resume` inside a session will not switch to a session open in another;
-`light attach` it instead. `light ls` with two sessions looks like this:
+`light attach` it instead. Only hosted sessions are checked: `light -p`, non-TTY runs and stock `pi` can still open a
+file a Light session has open. `light ls` with two sessions looks like this:
 
 ```console
 $ light ls

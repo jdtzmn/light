@@ -1,6 +1,7 @@
 //! Splits `light`'s arguments between Light's own verbs, a new session, and Pi run directly.
 
 use clap::{CommandFactory, Parser, Subcommand};
+use light::broker::PI_VALUE_FLAGS;
 use std::ffi::{OsStr, OsString};
 
 /// Light's verbs; any other first argument belongs to Pi.
@@ -129,32 +130,6 @@ struct PiFlags {
     direct: bool,
 }
 
-/// Pi flags that take the next argument whatever it is.
-const VALUE_FLAGS: [&str; 22] = [
-    "--provider",
-    "--model",
-    "--api-key",
-    "--system-prompt",
-    "--append-system-prompt",
-    "--name",
-    "-n",
-    "--session",
-    "--session-id",
-    "--fork",
-    "--session-dir",
-    "--models",
-    "--tools",
-    "-t",
-    "--exclude-tools",
-    "-xt",
-    "--thinking",
-    "--extension",
-    "-e",
-    "--skill",
-    "--prompt-template",
-    "--theme",
-];
-
 impl PiFlags {
     fn of(args: &[OsString]) -> Self {
         let mut flags = Self::default();
@@ -184,7 +159,7 @@ impl PiFlags {
                 "--use-theme" | "--tui-mode" => {
                     args.next_if(unflagged);
                 }
-                _ if VALUE_FLAGS.contains(&arg) => {
+                _ if PI_VALUE_FLAGS.contains(&arg) => {
                     args.next();
                 }
                 // Pi gives an unknown long flag (an extension's) the next plain argument.

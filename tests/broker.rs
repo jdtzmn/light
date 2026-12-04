@@ -714,6 +714,54 @@ fn switching_to_a_session_open_elsewhere_is_refused(model: &str) {
     assert!(find(&daemon.list(), &id).is_some());
 }
 
+fn joining_names_a_prompt_it_did_not_send(model: &str) {
+    let daemon = Daemon::start(model);
+    let file = daemon.dir.join("open.jsonl");
+    let file = file.to_str().unwrap();
+    let (_first, id, _) = daemon.create(&["--session", file], json!({}), 80, 24);
+    let mut second = daemon.connect();
+    second.send(
+        json!({"op":"create", "cwd":daemon.dir.canonicalize().unwrap(), "env":{},
+        "argv":["-c", "--offline", "--session", file, "fix", "--", "-it"], "cols":80, "rows":24}),
+    );
+    assert_eq!(second.next()["op"], "grant");
+    grant_of(&mut second, &id);
+    second.output_until(
+        b"[redraw 1] size 80x24 notice=this session was already open in light session 1, so you joined it; \
+          not applied: --offline; prompt not sent: fix -it\r",
+    );
+}
+
+fn a_session_holds_the_file_it_switches_to_until_it_settles(model: &str) {
+    let daemon = Daemon::start(model);
+    let (first, second) = (daemon.dir.join("first.jsonl"), daemon.dir.join("second.jsonl"));
+    let (mut switching, _, _) = daemon.create(&["--session", first.to_str().unwrap()], json!({}), 80, 24);
+    let (mut other, _, _) = daemon.create(&[], json!({}), 80, 24);
+    // Mid-switch (`keep`), both the file it leaves and the one it goes to are taken.
+    switching.input(&format!("keep {}\r", second.display()));
+    switching.output_until(b"verdict none");
+    other.input(&format!("claim {}\r", first.display()));
+    other.output_until(b"verdict 1");
+    other.input(&format!("claim {}\r", second.display()));
+    other.output_until(b"verdict 1");
+    // Settled on the second file, the first is free.
+    switching.input(&format!("claim {}\r", second.display()));
+    switching.output_until(b"verdict none");
+    other.input(&format!("claim {}\r", first.display()));
+    other.output_until(b"verdict none");
+}
+
+fn a_session_file_is_matched_through_symlinks(model: &str) {
+    let daemon = Daemon::start(model);
+    let (file, link) = (daemon.dir.join("open.jsonl"), daemon.dir.join("link.jsonl"));
+    fs::write(&file, "").unwrap();
+    std::os::unix::fs::symlink(&file, &link).unwrap();
+    let (_first, _, _) = daemon.create(&["--session", file.to_str().unwrap()], json!({}), 80, 24);
+    let (mut other, _, _) = daemon.create(&[], json!({}), 80, 24);
+    other.input(&format!("claim {}\r", link.display()));
+    other.output_until(b"verdict 1");
+}
+
 macro_rules! all_hosts {
     ($($name:ident),* $(,)?) => {$(
         mod $name {
@@ -742,7 +790,10 @@ all_hosts!(
     lightd_exits_after_its_last_session,
     light_starts_lightd_and_numbering_restarts_with_it,
     continuing_a_session_open_elsewhere_attaches_to_it,
-    switching_to_a_session_open_elsewhere_is_refused
+    switching_to_a_session_open_elsewhere_is_refused,
+    joining_names_a_prompt_it_did_not_send,
+    a_session_holds_the_file_it_switches_to_until_it_settles,
+    a_session_file_is_matched_through_symlinks,
 );
 
 #[test]

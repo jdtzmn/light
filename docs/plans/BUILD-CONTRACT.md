@@ -46,14 +46,19 @@ The default host is **one dedicated Pi Node process per session, on its own PTY,
 - Attach semantics: a new attach redraws for the new client **before** revoking the old writer (old client gets `revoke`).
   Detach leaves the host running. Exactly one writer at a time.
 - One writer per session file: each host claims every session file its Pi opens (startup, `/resume`, `/new`, `/fork`)
-  as `{"claim":{"serial","file","attach"}}`, on the dedicated control socket's `{"op":"events"}` stream or a shard's
+  as `{"claim":{"serial","file","attach","keep"}}`, on the dedicated control socket's `{"op":"events"}` stream or a shard's
   `wait` stream; lightd sets `LIGHT_HOST_CLAIMS=1` for hosts it reads claims from (hosts drop it before Pi runs). The
   broker answers with control op `{"op":"claimed","serial","owner":null|{"number","id"}}`, owner being another live
-  session holding the same file (canonical parent + name); a session's own re-claim, as after a crash relaunch, is
-  not a conflict. Until its startup verdict the host holds Pi's session writes. Owned at startup (`attach:true`):
-  the broker moves the new session's writer to the owner as an attach (old writer revoked `replaced`), sends the
-  owner `{"op":"notice","text"}` naming argv the join could not apply, and the new host exits without writing.
-  Owned later (`/resume`): the host cancels the switch with a warning naming `light attach N`.
+  session holding the same file (canonical path, or canonical parent + name before Pi creates it); a session's own
+  re-claim, as after a crash relaunch, is not a conflict. A claim replaces the files a session holds; `keep` adds
+  to them, which `/resume` uses until the switch is made. A session holds its files until it is removed (a dedicated
+  host's closed terminal frees them early). Until its startup verdict the host holds the entries Pi appends. Owned
+  at startup (`attach:true`): the broker moves the new session's writer to the owner as an attach (old writer
+  revoked `replaced`), sends the owner `{"op":"notice","text"}` naming argv and prompt the join could not apply,
+  and the new host exits without appending (Pi's open may still normalize the file, as stock Pi's does). Owned
+  later (`/resume`): the host cancels the switch with a warning naming `light attach N`. A host with no claims
+  reader connected (or no answer in 15 s) runs as stock Pi would and warns once; a Pi missing the hooked methods
+  runs unchecked.
 
 ## Broker → host contract
 

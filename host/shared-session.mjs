@@ -21,7 +21,7 @@ export default async function setup(als) {
   const live = new Set();
 
   disableSuspend(InteractiveMode);
-  installClaims(pi, () => als.getStore()?.controller?.claims);
+  const checked = installClaims(pi, () => als.getStore()?.controller?.claims);
   const init = InteractiveMode.prototype.init;
   InteractiveMode.prototype.init = async function (...args) {
     const state = als.getStore();
@@ -71,7 +71,7 @@ export default async function setup(als) {
 
   return state => {
     state.controller = new HostController();
-    if (state.claim) state.controller.claims = new SessionClaims(state.claim, state.controller);
+    if (state.claim && checked) state.controller.claims = new SessionClaims(state.claim, state.controller);
     live.add(state);
     setupCli();
     // main() returns only for one-shot modes (print, --help); interactive sessions leave via process.exit.

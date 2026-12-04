@@ -15,7 +15,7 @@ import { terminal, typeAndSubmit } from './terminal.mjs';
 
 const exec = promisify(execFile);
 const light = resolve(process.env.LIGHT_TEST_LIGHT ?? join(repo, 'target/debug/light'));
-const models = (process.env.LIGHT_TEST_MODELS ?? 'dedicated,shared').split(',');
+const models = (process.env.LIGHT_TEST_MODELS ?? 'dedicated,worker,shared').split(',');
 // Pi takes seconds to start on a loaded machine.
 const slow = { ms: 60000 };
 
@@ -191,6 +191,7 @@ for (const hostModel of models) {
     const first = w.light([]);
     await say(first, 'Eight');
     const [file] = w.files();
+    const before = readJsonl(file).length;
 
     // -c with a flag the running session cannot take: the client joins session 1 and says so.
     const second = w.light(['-c', '--thinking', 'off']);
@@ -198,6 +199,11 @@ for (const hostModel of models) {
     await shows(second, 'Eight-complete');
     await shows(second, 'this session was already open in light session 1');
     await say(second, 'Nine');
+    // The joining session added nothing of its own (no thinking level, no model): only the turn taken in it.
+    const kinds = readJsonl(file)
+      .slice(before)
+      .map(entry => entry.message?.role ?? entry.type);
+    assert.deepEqual(kinds, ['user', 'assistant']);
     // The joining host exits on its own once lightd answers its claim.
     await eventually('one session', async () => (await w.list()).length === 1, slow);
 

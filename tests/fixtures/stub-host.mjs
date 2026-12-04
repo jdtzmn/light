@@ -1,5 +1,5 @@
 // Stand-in for host/light-host.mjs in broker tests: a line-oriented terminal program plus the
-// LIGHT_HOST_CONTROL socket with canned replies. Input lines: `exit N`, `env`, `size`, `flood N`, `claim FILE`;
+// LIGHT_HOST_CONTROL socket with canned replies. Input lines: `exit N`, `env`, `size`, `flood N`, `claim FILE`, `keep FILE`;
 // anything else is echoed back as `echo:<line>`. Like Pi's host, it claims its `--session FILE` on its `events`
 // stream before it starts, and ends quietly if another session has the file.
 import net from 'node:net';
@@ -14,11 +14,11 @@ const argv = process.argv.slice(2);
 const events = new Set();
 const backlog = [];
 const verdicts = new Map();
-const claim = (file, attach) =>
+const claim = (file, attach, keep = false) =>
   new Promise(resolve => {
     const serial = verdicts.size + 1;
     verdicts.set(serial, resolve);
-    const line = `${JSON.stringify({ claim: { serial, file, attach } })}\n`;
+    const line = `${JSON.stringify({ claim: { serial, file, attach, keep } })}\n`;
     if (events.size === 0) backlog.push(line);
     for (const socket of events) socket.write(line);
   });
@@ -92,7 +92,8 @@ process.stdin.on('data', chunk => {
       say(`env ${JSON.stringify({ env, cwd: process.cwd() })}`);
     } else if (command === 'size') say(size());
     else if (command === 'flood') say(`${'x'.repeat(Number(arg))}<flood-end>`);
-    else if (command === 'claim') claim(arg, false).then(owner => say(`verdict ${owner?.number ?? 'none'}`));
+    else if (command === 'claim' || command === 'keep')
+      claim(arg, false, command === 'keep').then(owner => say(`verdict ${owner?.number ?? 'none'}`));
     else say(`echo:${command}${arg === undefined ? '' : ` ${arg}`}`);
   }
 });

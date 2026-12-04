@@ -12,8 +12,12 @@ if (control) {
   // Set by lightd, which reads the claims on the events stream; Pi's own children do not inherit it.
   if (process.env.LIGHT_HOST_CLAIMS === '1') {
     const { SessionClaims, installClaims } = await import('./session-claim.mjs');
-    controller.claims = new SessionClaims(claim => controller.emit({ claim }), controller);
-    installClaims(pi, () => controller.claims);
+    if (installClaims(pi, () => controller.claims))
+      controller.claims = new SessionClaims(
+        claim => controller.emit({ claim }),
+        controller,
+        () => controller.events.size > 0,
+      );
   }
   delete process.env.LIGHT_HOST_CLAIMS;
   const init = InteractiveMode.prototype.init;

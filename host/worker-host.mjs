@@ -23,6 +23,7 @@ const entry = process.env.LIGHT_WORKER_SESSION
 const control = process.env.LIGHT_HOST_CONTROL;
 // lightd reads sessions' claims on their wait streams (host/session-claim.mjs).
 const claims = process.env.LIGHT_HOST_CLAIMS === '1';
+delete process.env.LIGHT_HOST_CLAIMS;
 // shortcut: output while no client is attached is kept up to this cap, then dropped; the broker
 // redraws on attach anyway. Upgrade to backpressure (pause the worker) if output loss ever matters.
 const DETACHED_OUTPUT_LIMIT = 1024 * 1024;
