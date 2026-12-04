@@ -154,9 +154,9 @@ async function session(prefix, root, hostModel) {
     assert.equal(sessions[0].cwd, project);
     assert.equal(sessions[0].model, hostModel);
 
-    const script = { dedicated: 'light-host.mjs', shared: 'shared-host.mjs' }[hostModel];
+    // The dedicated host's script, or the Pi CLI that the shared host gives each session as its argv.
     const [, host] = JSON.parse(readFileSync(argv, 'utf8'));
-    assert.equal(host, join(prefix, 'share/light/host', script), 'the host comes from the prefix');
+    assert.ok(host.startsWith(join(prefix, 'share/light/host/')), `the host comes from the prefix: ${host}`);
     const running = processes(root);
     const commands = running.map(({ command }) => command).join('\n');
     assert.ok(
@@ -168,7 +168,7 @@ async function session(prefix, root, hostModel) {
     await timed(`${hostModel}: kill and lightd exit`, async () => {
       const kill = performance.now();
       const reply = await cli('kill', sessions[0].id).catch(error => {
-        error.message += `after ${((performance.now() - kill) / 1000).toFixed(1)}s; lightd.log:\n${readFileSync(join(run, 'lightd.log'), 'utf8')}`;
+        error.message += `after ${((performance.now() - kill) / 1000).toFixed(1)}s`;
         throw error;
       });
       // The reply says whether lightd had to force Pi's quit.
@@ -191,11 +191,14 @@ async function session(prefix, root, hostModel) {
       ['light.lock', 'lightd.log'],
       'only the lock and log stay beside the socket',
     );
-    const lightdLog = readFileSync(join(run, 'lightd.log'), 'utf8');
     // Pi's own caches (jiti's for extensions, Node's compile cache), which stock Pi leaves too.
     const caches = ['jiti', 'node-compile-cache'];
     const leftover = readdirSync(tmp).filter(name => !caches.includes(name));
-    assert.deepEqual(leftover, [], `nothing of light's in TMPDIR; lightd.log:\n${lightdLog}`);
+    assert.deepEqual(leftover, [], "nothing of light's in TMPDIR");
+  } catch (error) {
+    const log = join(run, 'lightd.log');
+    console.error(`lightd.log:\n${existsSync(log) ? readFileSync(log, 'utf8') : '(none)'}`);
+    throw error;
   } finally {
     await tty.dispose();
   }
