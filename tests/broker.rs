@@ -1158,8 +1158,27 @@ fn concurrent_lights_share_the_lightd_one_of_them_starts() {
     let daemon = Daemon::absent("dedicated");
     let mut ptys: Vec<Pty> = (0..4).map(|_| Pty::open()).collect();
     let clients: Vec<Child> = ptys.iter().map(|pty| pty.spawn(&daemon, &[], None)).collect();
-    for pty in &ptys {
-        pty.wait_for("ready size 77x22");
+    let ready = |pty: &Pty| String::from_utf8_lossy(&pty.output.lock().unwrap()).contains("ready size 77x22");
+    let deadline = Instant::now() + WAIT;
+    while !ptys.iter().all(ready) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if !ptys.iter().all(ready) {
+        let mut report = String::new();
+        for (pty, mut client) in ptys.iter().zip(clients) {
+            let running = client.try_wait().unwrap().is_none();
+            let _ = client.kill();
+            let output = client.wait_with_output().unwrap();
+            report += &format!(
+                "\nready={} running={running} {} terminal={:?} stderr={:?}",
+                ready(pty),
+                output.status,
+                String::from_utf8_lossy(&pty.output.lock().unwrap()),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        let log = fs::read_to_string(daemon.dir.join("lightd.log")).unwrap_or_default();
+        panic!("not every light started:{report}\nlightd.log: {log}");
     }
     let mut numbers: Vec<_> = daemon.list().iter().map(|session| session["number"].as_u64()).collect();
     numbers.sort();
