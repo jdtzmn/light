@@ -8,6 +8,7 @@
   "scripts": {
     "postinstall": "node prepare-pty.mjs",
     "test": "node --test --test-concurrency=1 validation.test.mjs",
+    "test:sessions": "node --test --test-concurrency=1 sessions.test.mjs",
     "replay": "node replay.mjs"
   },
   "dependencies": {
