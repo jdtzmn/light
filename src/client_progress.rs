@@ -95,7 +95,7 @@ mod tests {
     #[test]
     fn a_fast_start_writes_nothing() {
         let start = Instant::now();
-        let mut spinner = Spinner::new(Vec::new(), start, 80, "Starting Pi…");
+        let mut spinner = Spinner::new(Vec::new(), start, 80, "Starting light…");
         spinner.tick(start + DELAY - Duration::from_millis(1));
         spinner.finish();
         assert_eq!(written(&mut spinner), "");
@@ -104,9 +104,9 @@ mod tests {
     #[test]
     fn a_slow_start_shows_each_step_then_clears() {
         let start = Instant::now();
-        let mut spinner = Spinner::new(Vec::new(), start, 80, "Starting Pi…");
+        let mut spinner = Spinner::new(Vec::new(), start, 80, "Starting light…");
         spinner.tick(start + DELAY);
-        assert_eq!(written(&mut spinner), "\r\x1b[2K⠹ Starting Pi…");
+        assert_eq!(written(&mut spinner), "\r\x1b[2K⠹ Starting light…");
         // Nothing changed: nothing is rewritten.
         spinner.tick(start + DELAY + Duration::from_millis(10));
         assert_eq!(written(&mut spinner), "");
@@ -125,7 +125,7 @@ mod tests {
     #[test]
     fn the_line_fits_the_terminal() {
         let start = Instant::now();
-        let mut spinner = Spinner::new(Vec::new(), start, 10, "Starting light daemon…");
+        let mut spinner = Spinner::new(Vec::new(), start, 10, "Starting light…");
         spinner.tick(start + DELAY);
         assert_eq!(written(&mut spinner), "\r\x1b[2K⠹ Startin");
     }

@@ -151,7 +151,7 @@ fn attach(mut request: Value) -> io::Result<u8> {
         true => {
             // Now, so that Ctrl-C while lightd starts leaves through the spinner's erase.
             client_terminal::install_signals()?;
-            Some(Spinner::new(tty.writer()?, Instant::now(), cols, "Starting Pi…"))
+            Some(Spinner::new(tty.writer()?, Instant::now(), cols, "Starting light…"))
         }
         false => None,
     };
@@ -168,7 +168,7 @@ fn attach(mut request: Value) -> io::Result<u8> {
         fd.write_all(format!("{id}\n").as_bytes())?;
     }
     if let Some(spinner) = spinner.as_mut() {
-        spinner.step("Starting Pi…".into());
+        spinner.step("Loading Pi…".into());
     }
     client_terminal::run(tty, size, socket, epoch, spinner)
 }
@@ -260,12 +260,34 @@ fn exchange(
             );
         }
         wire::write_frame(&mut socket, request)?;
+        if let Some(spinner) = spinner.as_deref_mut() {
+            // A create's reply waits for its host to start, which the spinner shows too.
+            await_reply(&socket, spinner)?;
+        }
         let reply = wire::read_frame(&mut socket)?.ok_or_else(disconnected)?;
         if reply["op"] == "error" && reply["message"] == wire::BUSY && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
             continue;
         }
         return Ok((socket, expect(reply, expected)?));
+    }
+}
+
+/// Turns the spinner until the socket has something to read; the read that follows reports any error.
+fn await_reply(socket: &UnixStream, spinner: &mut Spinner<TtyWriter>) -> io::Result<()> {
+    let mut poll = libc::pollfd {
+        fd: socket.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    loop {
+        match unsafe { libc::poll(&mut poll, 1, 20) } {
+            0 => {}
+            -1 if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted => {}
+            _ => return Ok(()),
+        }
+        spinner.tick(Instant::now());
+        client_terminal::check_stop()?;
     }
 }
 
@@ -300,7 +322,6 @@ fn start_or_connect(spinner: &mut Spinner<TtyWriter>) -> io::Result<UnixStream> 
         }
         if !starting {
             daemon = Some(spawn_daemon(&log)?);
-            spinner.step("Starting light daemon…".into());
         }
         spinner.tick(Instant::now());
         std::thread::sleep(Duration::from_millis(20));

@@ -424,7 +424,10 @@ fn new_shows_startup_progress_until_the_first_output() {
     let client = pty.spawn(&mut broker.client(&[]), None);
     let (mut socket, request) = broker.request();
     assert_eq!((&request["op"], &request["progress"]), (&json!("create"), &json!(true)));
+    // Until the grant, light is still starting; after it, Pi is.
+    pty.output_through("Starting light…".as_bytes());
     grant(&mut socket);
+    pty.output_through("Loading Pi…".as_bytes());
     send(
         &mut socket,
         json!({"op":"progress", "epoch":42, "index":3, "name":"alpha\x1b[2J"}),
@@ -493,7 +496,7 @@ fn ctrl_c_while_lightd_starts_erases_the_spinner() {
         .current_dir(&broker.dir)
         .stderr(Stdio::piped());
     let client = pty.spawn(&mut command, None);
-    pty.output_through("Starting light daemon…".as_bytes());
+    pty.output_through("Starting light…".as_bytes());
     // The terminal is not raw yet, so this is SIGINT.
     pty.master.write_all(b"\x03").unwrap();
     let output = client.finish();
