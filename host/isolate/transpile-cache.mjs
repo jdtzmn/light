@@ -86,72 +86,156 @@ export function formatOf(file) {
   return f;
 }
 
-// Cache misses are transformed in a child process (transform.mjs says why), one at a time: compile() blocks until
-// the child has written the entry, so sessions loading at once queue on the host thread and never race on a file.
-// The relay worker and the child start on the first miss and stop once misses stop for IDLE_MS, so an idle host
-// carries neither. When the transform process fails, the host warns on its stderr (lightd's log) and the next miss
-// starts a fresh one. A failure that may be the file's own doing (no reply in TRANSFORM_TIMEOUT_MS, or the process
-// killed by a signal, as the OOM killer does) fails that load: retrying a huge bundle in the host could take the whole
-// shard down. Any other failure (cannot start, exits) transforms that file in the host; after MAX_FAILURES failures in
-// a row the host transforms everything itself, as before #41.
+// Cache misses are transformed in a child process (transform.mjs says why), one at a time and in request order.
+// import() awaits the child (compiling() below), so other sessions keep running while a large extension transforms
+// (#56); require() is synchronous, so compile() blocks in Atomics.wait until the child has written the entry. The
+// relay worker and the child start on the first miss and stop once misses stop for IDLE_MS, so an idle host carries
+// neither. When the transform process fails, the host warns on its stderr (lightd's log) and the next miss starts a
+// fresh one. A failure that may be the file's own doing (no reply in TRANSFORM_TIMEOUT_MS, or the process killed by
+// a signal, as the OOM killer does) fails that load: retrying a huge bundle in the host could take the whole shard
+// down. Any other failure (cannot start, exits) transforms that file in the host; after MAX_FAILURES failures in a
+// row the host transforms everything itself, as before #41.
 const IDLE_MS = 5000;
 // pi-native.js (7 MB, billion-context) takes ~10 s on a loaded machine; allow 12 times that before giving up.
 const TRANSFORM_TIMEOUT_MS = 120_000;
-// Captured before the session ledger wraps them (ledger.mjs), so no session owns the idle timer; the child gets
-// the host's environment, not the environment of the session whose load needed the transform.
-const { setTimeout, clearTimeout } = globalThis;
+// Captured before the session ledger wraps them (ledger.mjs), so no session owns the idle timer or the yield after
+// an awaited transform; the child gets the host's environment, not the environment of the session whose load needed
+// the transform.
+const { setTimeout, clearTimeout, setImmediate } = globalThis;
 const writeSync = fs.writeSync;
 const hostEnv = { ...process.env };
 const MAX_FAILURES = 3;
-let relay;
+let relay; // { port, waiting: Map id -> resolve(reply) for awaited requests, idle }
+let lastId = 0;
 let failures = 0;
 
-function stopRelay() {
-  clearTimeout(relay.idle);
-  relay.port.close(); // the relay kills the child, reaps it and ends (transform-relay.mjs)
+function startRelay() {
+  const { port1, port2 } = new MessageChannel();
+  let worker;
+  try {
+    worker = new Worker(new URL('./transform-relay.mjs', import.meta.url), {
+      env: hostEnv,
+      // Not the host's flags: some (--input-type) stop a worker from loading its file, and a relay that fails
+      // to start is only noticed when the host's wait times out.
+      execArgv: [],
+      workerData: { port: port2, env: hostEnv, timeout: TRANSFORM_TIMEOUT_MS },
+      transferList: [port2],
+    });
+  } catch (error) {
+    // Thrown synchronously, e.g. for NODE_OPTIONS a worker rejects; the transform process cannot run either.
+    port1.close();
+    return { failed: error.message };
+  }
+  worker.unref();
+  const r = { port: port1, waiting: new Map() };
+  port1.on('message', reply => settle(r, reply));
+  port1.unref(); // referenced only while an import awaits a reply
+  // A relay that dies takes the requests it holds with it; that is its failure, not their files'.
+  worker.on('error', error => relay === r && stopRelay(error.message));
+  worker.on('exit', code => relay === r && stopRelay(`relay exited with code ${code}`));
+  return r;
+}
+
+function stopRelay(reason) {
+  const r = relay;
   relay = undefined;
+  clearTimeout(r.idle);
+  r.port.close(); // the relay kills the child, reaps it and ends (transform-relay.mjs)
+  for (const [id, resolve] of r.waiting) resolve({ id, failed: reason });
+}
+
+// With no request left, the relay stops after IDLE_MS.
+function idle(r) {
+  if (relay !== r || r.waiting.size) return;
+  r.port.unref();
+  clearTimeout(r.idle);
+  r.idle = setTimeout(stopRelay, IDLE_MS).unref();
+}
+
+function settle(r, reply) {
+  const resolve = r.waiting.get(reply.id);
+  if (!resolve) return;
+  r.waiting.delete(reply.id);
+  resolve(reply);
+  idle(r);
+}
+
+function post(request, done) {
+  if (!relay) {
+    const started = startRelay();
+    if (started.failed) return started;
+    relay = started;
+  }
+  clearTimeout(relay.idle);
+  relay.port.postMessage({ id: ++lastId, done, request });
+  return { r: relay, id: lastId };
 }
 
 function transformOutOfProcess(request) {
-  if (!relay) {
-    const { port1, port2 } = new MessageChannel();
-    try {
-      const worker = new Worker(new URL('./transform-relay.mjs', import.meta.url), {
-        env: hostEnv,
-        // Not the host's flags: some (--input-type) stop a worker from loading its file, and a relay that fails
-        // to start is only noticed when the host's wait times out.
-        execArgv: [],
-        workerData: { port: port2, env: hostEnv },
-        transferList: [port2],
-      });
-      worker.unref();
-    } catch (error) {
-      // Thrown synchronously, e.g. for NODE_OPTIONS a worker rejects; the transform process cannot run either.
-      port1.close();
-      return { failed: error.message };
-    }
-    relay = { port: port1 };
-  }
-  clearTimeout(relay.idle);
   const done = new Int32Array(new SharedArrayBuffer(4));
-  relay.port.postMessage({ done, request });
-  const reply =
-    Atomics.wait(done, 0, 0, TRANSFORM_TIMEOUT_MS) === 'timed-out'
-      ? { failed: `no reply in ${TRANSFORM_TIMEOUT_MS / 1000} s`, fatal: true }
-      : receiveMessageOnPort(relay.port).message;
-  if (reply.failed) stopRelay();
-  else relay.idle = setTimeout(stopRelay, IDLE_MS).unref();
+  const sent = post(request, done);
+  if (sent.failed) return sent;
+  const { r, id } = sent;
+  // The relay times each transform, so only a broken relay outlasts this: one timeout for this request and each
+  // import queued ahead of it, plus time to start their children.
+  const wait = (r.waiting.size + 1) * (TRANSFORM_TIMEOUT_MS + 10_000);
+  if (Atomics.wait(done, 0, 0, wait) === 'timed-out') {
+    const failed = `no reply from the relay in ${wait / 1000} s`;
+    stopRelay(failed);
+    return { failed };
+  }
+  // Replies to imports queued ahead of this request go to their importers.
+  let reply = receiveMessageOnPort(r.port).message;
+  while (reply.id !== id) {
+    settle(r, reply);
+    reply = receiveMessageOnPort(r.port).message;
+  }
+  idle(r);
   return reply;
 }
 
+function transformAwaited(request) {
+  const sent = post(request);
+  if (sent.failed) return Promise.resolve(sent);
+  const { r, id } = sent;
+  r.port.ref();
+  return new Promise(resolve => r.waiting.set(id, resolve));
+}
+
+// Counts a reply towards MAX_FAILURES and reports a failure, once per transform however many loads wait on it.
+function counted(file, reply) {
+  // Concurrent imports may hear back after the failures that sent everything to the host.
+  if (reply.error || failures >= MAX_FAILURES) return reply;
+  if (!reply.failed) {
+    failures = 0;
+    return reply;
+  }
+  const last = ++failures === MAX_FAILURES ? '; transforming in the host from now on' : '';
+  if (reply.fatal)
+    writeSync(2, `light: transform process failed (${reply.failed}) on ${file}; failing that load${last}\n`);
+  else writeSync(2, `light: transform process failed (${reply.failed}); transforming ${file} in the host${last}\n`);
+  return reply;
+}
+
+// What one load makes of a counted reply: the cache entry, or undefined to transform in the host. Each load throws
+// its own error, so sessions never share one.
+function entry(file, reply, caller) {
+  if (reply.error) throw rethrown(reply.error, caller);
+  if (reply.fatal)
+    throw Object.assign(new Error(`transform process failed (${reply.failed}) on ${file}`), {
+      code: 'ERR_LIGHT_TRANSFORM',
+    });
+  return reply.cached;
+}
+
 // The child's error (Pi's report of broken extension source, or a failed read or write), thrown from here.
-function rethrown({ name, message, props }) {
+function rethrown({ name, message, props }, caller) {
   const error = Object.assign(
     new (globalThis[name]?.prototype instanceof Error ? globalThis[name] : Error)(message),
     props,
   );
   if (error.name !== name) error.name = name;
-  Error.captureStackTrace(error, transform);
+  Error.captureStackTrace(error, caller);
   return error;
 }
 
@@ -160,22 +244,35 @@ function transform(file, source, async) {
   if (fs.existsSync(cached)) return fs.readFileSync(cached, 'utf8');
   if (failures < MAX_FAILURES) {
     // The child reads the file again; should it have changed since, the reply names the entry for what it read.
-    const reply = transformOutOfProcess({ file, async });
-    if (reply.error) throw rethrown(reply.error);
-    if (!reply.failed) {
-      failures = 0;
-      return fs.readFileSync(reply.cached, 'utf8');
-    }
-    const last = ++failures === MAX_FAILURES ? '; transforming in the host from now on' : '';
-    if (reply.fatal) {
-      writeSync(2, `light: transform process failed (${reply.failed}) on ${file}; failing that load${last}\n`);
-      throw Object.assign(new Error(`transform process failed (${reply.failed}) on ${file}`), {
-        code: 'ERR_LIGHT_TRANSFORM',
-      });
-    }
-    writeSync(2, `light: transform process failed (${reply.failed}); transforming ${file} in the host${last}\n`);
+    const written = entry(file, counted(file, transformOutOfProcess({ file, async })), transform);
+    if (written) return fs.readFileSync(written, 'utf8');
   }
   return transformToCache(file, source, async).code;
+}
+
+// For import(): undefined when compile(file, 'async') would not transform, else a promise that settles once it is
+// compiled (or rejects with the load's error). Importers of the same source share one transform, keyed like the
+// cache entry, so a changed file is never handed an older transform. The compile runs in its own macrotask, apart
+// from the module's evaluation, so neither adds to the other's block on the host thread.
+const awaited = new Map(); // cache entry -> promise of the child's counted reply
+export function compiling(file) {
+  if (failures >= MAX_FAILURES || compiled.has(`async\0${file}`)) return;
+  const cached = cachePath(file, readSource(file), true);
+  if (fs.existsSync(cached)) return;
+  let reply = awaited.get(cached);
+  if (!reply) {
+    reply = transformAwaited({ file, async: true })
+      .then(reply => counted(file, reply))
+      .finally(() => awaited.delete(cached));
+    awaited.set(cached, reply);
+  }
+  return reply.then(async reply => {
+    const written = entry(file, reply, compiling);
+    if (compiled.has(`async\0${file}`)) return; // another importer's
+    const code = written ? fs.readFileSync(written, 'utf8') : transformToCache(file, readSource(file), true).code;
+    compile(file, 'async', code);
+    await new Promise(resolve => setImmediate(resolve));
+  });
 }
 
 let dynamicImport = () => {
@@ -188,12 +285,12 @@ export function setDynamicImport(fn) {
 // mode: 'async' (ESM imported), 'sync' (ESM required), 'cjs'. Returns outer(...NAMES values) -> module function
 // (exports, require, module, __filename, __dirname, jitiImport, jitiESMResolve).
 const compiled = new Map();
-export function compile(file, mode) {
+export function compile(file, mode, transformed) {
   const key = `${mode}\0${file}`;
   let outer = compiled.get(key);
   if (outer) return outer;
-  let code = readSource(file);
-  if (mode !== 'cjs') code = transform(file, code, mode === 'async');
+  let code = transformed ?? readSource(file);
+  if (mode !== 'cjs' && transformed === undefined) code = transform(file, code, mode === 'async');
   if (code.startsWith('#!')) code = `//${code}`;
   const source = `(function (${NAMES.join(', ')}) { return ${mode === 'async' ? 'async ' : ''}function (exports, require, module, __filename, __dirname, jitiImport, jitiESMResolve) {${code}\n}; })`;
   // Raw CommonJS may still use import(): the session comes from the caller (vm-loader.mjs).

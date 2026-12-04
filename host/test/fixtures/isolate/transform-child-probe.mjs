@@ -1,12 +1,12 @@
 // Child for isolate-transform.test.mjs: compiles the files named on the command line through transpile-cache.mjs
-// (LIGHT_VM_CACHE set by the test), waits until the transform process has gone idle and exited, and prints this
-// process's memory, its remaining children, how much the host thread posted to the relay and the loads that failed,
+// (LIGHT_VM_CACHE set by the test), as require() does or, with PROBE_IMPORT=1, as concurrent imports do, waits until
+// the transform process has gone idle and exited, and prints this process's memory, its remaining children, how much the host thread posted to the relay and the loads that failed,
 // as JSON. PROBE_CHILD_NODE_OPTIONS becomes the host's NODE_OPTIONS, which the transform process inherits.
 import { execFileSync } from 'node:child_process';
 import { MessagePort } from 'node:worker_threads';
 
 if (process.env.PROBE_CHILD_NODE_OPTIONS) process.env.NODE_OPTIONS = process.env.PROBE_CHILD_NODE_OPTIONS;
-const { compile } = await import('../../../isolate/transpile-cache.mjs');
+const { compile, compiling } = await import('../../../isolate/transpile-cache.mjs');
 
 // ps, not pgrep: macOS pgrep skips defunct children, and a child nobody reaped must count as still there.
 const children = () =>
@@ -26,14 +26,21 @@ MessagePort.prototype.postMessage = function (message, ...rest) {
 
 const errors = {};
 const busy = [];
-for (const file of process.argv.slice(2)) {
-  try {
-    compile(file, 'esm');
-  } catch (error) {
-    errors[file] = error.message;
+const files = process.argv.slice(2);
+if (process.env.PROBE_IMPORT) {
+  const loads = files.map(file => Promise.resolve(compiling(file)).then(() => compile(file, 'async')));
+  for (const [i, load] of (await Promise.allSettled(loads)).entries())
+    if (load.status === 'rejected') errors[files[i]] = load.reason.message;
+  busy.push(...children()); // the transform process of the last ones, which idles for IDLE_MS
+} else
+  for (const file of files) {
+    try {
+      compile(file, 'esm');
+    } catch (error) {
+      errors[file] = error.message;
+    }
+    busy.push(...children().filter(pid => !busy.includes(pid)));
   }
-  busy.push(...children().filter(pid => !busy.includes(pid)));
-}
 // The relay and its child stop 5 s after the last miss (IDLE_MS); leave time for the exit and V8's memory reducer.
 await new Promise(resolve => setTimeout(resolve, 8000));
 globalThis.gc();

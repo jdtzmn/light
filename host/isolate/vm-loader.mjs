@@ -22,7 +22,7 @@ import { sessionOf } from './context.mjs';
 import { hooks, withSid } from './ledger.mjs';
 import { withCwd } from './session-fs.mjs';
 import { bindings } from './session-globals.mjs';
-import { compile, formatOf, jsonFor, setDynamicImport } from './transpile-cache.mjs';
+import { compile, compiling, formatOf, jsonFor, setDynamicImport } from './transpile-cache.mjs';
 
 const realRequire = createRequire(import.meta.url);
 
@@ -447,7 +447,9 @@ async function importFile(S, file, parent, scope = parent?.scope) {
     if (rec.format === 'json') rec.module.exports = jsonFor(file);
     else if (rec.format === 'cjs') run(S, rec, 'cjs');
     else {
-      rec.promise = run(S, rec, 'async');
+      // A cold transform is awaited (#56); the record is loading meanwhile, so other importers wait for it.
+      const transformed = compiling(file);
+      rec.promise = transformed ? transformed.then(() => run(S, rec, 'async')) : run(S, rec, 'async');
       await rec.promise;
       rec.promise = undefined;
     }

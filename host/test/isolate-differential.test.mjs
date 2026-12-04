@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -11,11 +12,14 @@ import { REQUIRED_NODE_FLAGS } from '../isolate/index.mjs';
 import { mismatch, PATCHES, patchFileUrl } from '../pi-patches.mjs';
 
 const child = fileURLToPath(new URL('./fixtures/isolate/differential-child.mjs', import.meta.url));
+// A cold transform cache, so session loads exercise the transform process.
+const vmCache = fs.mkdtempSync(path.join(os.tmpdir(), 'light-differential-cache-'));
+test.after(() => fs.rmSync(vmCache, { recursive: true, force: true }));
 // -> the child's report plus its stderr.
 const runChild = (flags, ...args) => {
   const result = spawnSync(process.execPath, [...flags, '--no-warnings', child, ...args], {
     encoding: 'utf8',
-    env: { ...process.env, NODE_OPTIONS: '' },
+    env: { ...process.env, NODE_OPTIONS: '', LIGHT_VM_CACHE: vmCache },
   });
   assert.equal(result.status, 0, result.stderr);
   return { ...JSON.parse(result.stdout), stderr: result.stderr };
@@ -74,6 +78,11 @@ test('a syntax error is reported as Pi reports it (#41)', () => {
     assert.deepEqual(out.compat['broken.ts'][who].errors, out.compat['broken.ts'].pi.errors, who);
   // ... and not by the in-process fallback, which reports it the same way.
   assert.doesNotMatch(out.stderr, /light: transform process failed/);
+});
+
+test('static imports evaluate in Pi’s order while their transforms are awaited (#56)', () => {
+  assert.deepEqual(out.order.pi, { commands: ['order-c-a-b-order'], errors: [] });
+  for (const who of ['A', 'B']) assert.deepEqual(out.order[who], out.order.pi, who);
 });
 
 test('session loads go through the per-session registry', () => {

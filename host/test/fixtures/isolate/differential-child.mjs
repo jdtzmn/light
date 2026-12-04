@@ -127,6 +127,16 @@ delete process.env.LIGHT_ISOLATE_SESSION;
 out.chdirPatch = { A: await run('A', patched.A, 'chdir-patch'), B: await run('B', patched.B, 'chdir-patch') };
 out.chdirPatch.pi = process.chdir.patchedBy ?? null;
 
+// Static imports in one TypeScript graph (#56): the sessions load it at once, from a cold transform cache.
+const order = path.join(dir, 'order.ts');
+const orderLoads = [await load(undefined, order), ...(await Promise.all(['A', 'B'].map(sid => load(sid, order))))];
+out.order = Object.fromEntries(
+  ['pi', 'A', 'B'].map((who, i) => [
+    who,
+    { commands: shape(orderLoads[i].extension)?.commands, errors: orderLoads[i].errors },
+  ]),
+);
+
 out.closeA = isolation.closeSession('A');
 out.afterCloseA = {
   liveSessions: vmLoader.liveSessions(),
