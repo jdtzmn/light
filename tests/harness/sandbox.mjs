@@ -90,6 +90,8 @@ export function createSandbox({ seed = 'parity-1', profile = 'fullscreen', paren
     const sessionEnv = {
       ...environment(slot),
       LIGHT_SOCKET: socket,
+      // `light` warns on screen when its host model differs from the running lightd's.
+      ...(process.env.LIGHT_HOST_MODEL ? { LIGHT_HOST_MODEL: process.env.LIGHT_HOST_MODEL } : {}),
       PI_CODING_AGENT_DIR: agent,
       PI_TEST_CONTROL: control,
       // The broker strips LIGHT_* from client env, so the fixture contract uses PI_TEST_*.
