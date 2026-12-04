@@ -1,8 +1,8 @@
 // Per-session bindings that shadow globals inside extension modules: transpile-cache.mjs wraps every module in a
 // function taking NAMES as parameters, and vm-loader.mjs passes these. Bare identifiers in extension code resolve
 // to them; Node built-ins, Pi core and shared modules still see the real ones.
-// Defaults defer to the real process (cwd, exit), so a host that shims those per session keeps working.
-import path from 'node:path';
+// cwd, chdir and exit are the real process's, so a host that shims those per session (session-shims.mjs) has one
+// answer for the extension, Pi and Node's own path.resolve().
 import { EventEmitter } from 'node:events';
 import { hooks, withSid } from './ledger.mjs';
 
@@ -40,7 +40,6 @@ function state(sid) {
     envOverlay: Object.create(null),
     deleted: new Set(),
     events: new EventEmitter(),
-    cwd: undefined,
     bindings: new Map(),
     revokers: [],
     console: Object.create(realConsole),
@@ -48,7 +47,6 @@ function state(sid) {
   states.set(sid, s);
   return s;
 }
-const cwdOf = s => s.cwd ?? realProcess.cwd();
 
 function makeEnv(s) {
   const env = realProcess.env;
@@ -97,10 +95,7 @@ function makeProcess(s, pkg) {
   };
   const overrides = {
     env,
-    cwd: () => cwdOf(s),
-    chdir: dir => {
-      s.cwd = path.resolve(cwdOf(s), String(dir));
-    },
+    getBuiltinModule: id => hooks.builtinModule(s.sid, pkg, id),
     on: on('on'),
     addListener: on('addListener'),
     once: on('once'),
@@ -252,7 +247,6 @@ export function install() {
     if (!s) return undefined;
     const dirty = Object.keys(s.envOverlay).length || s.deleted.size;
     return {
-      cwd: cwdOf(s),
       env: dirty
         ? { ...Object.fromEntries(Object.entries(realProcess.env).filter(([k]) => !s.deleted.has(k))), ...s.envOverlay }
         : undefined,

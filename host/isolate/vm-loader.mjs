@@ -19,7 +19,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import util from 'node:util';
 import vm from 'node:vm';
 import { sessionOf } from './context.mjs';
-import { withSid } from './ledger.mjs';
+import { hooks, withSid } from './ledger.mjs';
 import { bindings } from './session-globals.mjs';
 import { compile, formatOf, jsonFor, setDynamicImport } from './transpile-cache.mjs';
 
@@ -172,6 +172,92 @@ function bound(sid, pkg, fn) {
     if (!SKIP.has(key)) Object.defineProperty(wrapped, key, Reflect.getOwnPropertyDescriptor(fn, key));
   return wrapped;
 }
+// fs functions taking paths, by argument position (`name`, `nameSync` and fs/promises' `name`). A relative path
+// resolves against process.cwd(), the calling session's cwd in a host that shims it (session-shims.mjs), as it
+// would against the OS cwd in stock Pi. symlink's target stays as given: it is stored, not resolved.
+const PATH_ARGS = {
+  access: [0],
+  appendFile: [0],
+  chmod: [0],
+  chown: [0],
+  copyFile: [0, 1],
+  cp: [0, 1],
+  createReadStream: [0],
+  createWriteStream: [0],
+  exists: [0],
+  lchmod: [0],
+  lchown: [0],
+  link: [0, 1],
+  lstat: [0],
+  lutimes: [0],
+  mkdir: [0],
+  mkdtemp: [0],
+  mkdtempDisposable: [0],
+  open: [0],
+  openAsBlob: [0],
+  opendir: [0],
+  readdir: [0],
+  readFile: [0],
+  readlink: [0],
+  realpath: [0],
+  rename: [0, 1],
+  rm: [0],
+  rmdir: [0],
+  stat: [0],
+  statfs: [0],
+  symlink: [1],
+  truncate: [0],
+  unlink: [0],
+  unwatchFile: [0],
+  utimes: [0],
+  watch: [0],
+  watchFile: [0],
+  writeFile: [0],
+};
+function inCwd(file) {
+  const relative =
+    typeof file === 'string'
+      ? file !== '' && !path.isAbsolute(file)
+      : Buffer.isBuffer(file) && file.length > 0 && file[0] !== 0x2f;
+  if (!relative) return file; // fds, FileHandles, URLs, absolute and empty paths
+  // Joined, not path.resolve()d: the OS resolves `..` after symlinks, as it would against a real cwd.
+  const dir = process.cwd().replace(/\/?$/, '/');
+  return typeof file === 'string' ? dir + file : Buffer.concat([Buffer.from(dir), file]);
+}
+function withPaths(fn, at, seen = new Map()) {
+  if (seen.has(fn)) return seen.get(fn);
+  const wrapped = function (...args) {
+    for (const i of at) if (i < args.length) args[i] = inCwd(args[i]);
+    return fn.apply(this, args);
+  };
+  seen.set(fn, wrapped);
+  for (const key of Reflect.ownKeys(fn)) {
+    if (SKIP.has(key)) continue;
+    const d = Reflect.getOwnPropertyDescriptor(fn, key);
+    // realpath.native, and exists' promisified form.
+    if (typeof d.value === 'function' && (key === 'native' || key === util.promisify.custom))
+      d.value = withPaths(d.value, at, seen);
+    Object.defineProperty(wrapped, key, d);
+  }
+  return wrapped;
+}
+// glob's patterns are relative to its cwd option, which Node defaults to '.' and walks with relative paths.
+const withGlobCwd = fn =>
+  function (pattern, ...rest) {
+    if (typeof rest[0] !== 'object' || rest[0] === null) rest.unshift({});
+    rest[0] = { ...rest[0], cwd: rest[0].cwd ?? process.cwd() };
+    return fn.call(this, pattern, ...rest);
+  };
+const withCwd = mod => ({
+  ...Object.fromEntries(
+    Object.entries(PATH_ARGS).flatMap(([name, at]) =>
+      [name, `${name}Sync`].filter(n => typeof mod[n] === 'function').map(n => [n, withPaths(mod[n], at)]),
+    ),
+  ),
+  ...Object.fromEntries(
+    ['glob', 'globSync'].filter(n => typeof mod[n] === 'function').map(n => [n, withGlobCwd(mod[n])]),
+  ),
+});
 const pick = (mod, names, wrap) =>
   Object.fromEntries(names.filter(n => typeof mod[n] === 'function').map(n => [n, wrap(mod[n])]));
 function builtinFor(S, pkg, name) {
@@ -206,16 +292,21 @@ function builtinFor(S, pkg, name) {
         ),
       };
       break;
-    case 'fs/promises':
-      value = { ...realFsPromises, watch: wrap(realFsPromises.watch) };
+    case 'fs/promises': {
+      const inSession = withCwd(realFsPromises);
+      value = { ...realFsPromises, ...inSession, watch: wrap(inSession.watch) };
       break;
-    case 'fs':
+    }
+    case 'fs': {
+      const inSession = withCwd(realFs);
       value = {
         ...realFs,
-        ...pick(realFs, ['watch', 'watchFile', 'unwatchFile'], wrap),
+        ...inSession,
+        ...pick(inSession, ['watch', 'watchFile', 'unwatchFile'], wrap),
         promises: builtinFor(S, pkg, 'fs/promises'),
       };
       break;
+    }
     // The constructor stays callable (new module.constructor(), Module._nodeModulePaths); createRequire is the session's.
     case 'module':
       value = new Proxy(Module, {
@@ -231,6 +322,12 @@ function builtinFor(S, pkg, name) {
   S.builtins.set(key, value);
   return value;
 }
+// process.getBuiltinModule() in extension code: the same built-ins its import and require get (the real ones once
+// its session has closed).
+hooks.builtinModule = (sid, pkg, id) =>
+  typeof id === 'string' && isBuiltin(id) && sessions.has(sid)
+    ? builtinFor(sessions.get(sid), pkg, id.replace(/^node:/, ''))
+    : process.getBuiltinModule(id);
 const toPath = from =>
   from instanceof URL || String(from).startsWith('file:') ? fileURLToPath(from) : path.resolve(String(from));
 // import of a built-in: Node's namespace shape (default plus named), seen through babel's __esModule.

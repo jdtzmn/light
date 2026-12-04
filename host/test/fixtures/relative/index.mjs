@@ -20,7 +20,9 @@ export default function relative(pi) {
       await new Promise((done, fail) => fs.writeFile('callback.txt', 'callback', e => (e ? fail(e) : done())));
       await fs.promises.writeFile('promises-property.txt', 'promises-property');
       await writeFile('fs-promises.txt', 'fs-promises');
+      // biome-ignore lint/style/useNodejsImportProtocol: the unprefixed name is one of the ways in.
       require('fs').writeFileSync('require.txt', 'require');
+      process.getBuiltinModule('fs').writeFileSync('builtin-module.txt', 'builtin-module');
       write('dependency.txt', 'dependency');
       await finished(createWriteStream('stream.txt').end('stream'));
       fs.mkdirSync('sub', { recursive: true });

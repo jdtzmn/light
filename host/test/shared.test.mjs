@@ -163,6 +163,7 @@ test("shared: relative fs paths and process.chdir follow the extension's own ses
       tempIsDirectory: true,
       directories: ['sub', 'temp-'],
       opened: [
+        'builtin-module.txt',
         'callback.txt',
         'default-import.txt',
         'dependency.txt',
@@ -185,6 +186,7 @@ test("shared: relative fs paths and process.chdir follow the extension's own ses
       'promises-property',
       'fs-promises',
       'require',
+      'builtin-module',
       'dependency',
     ])
       assert.equal(readFileSync(join(cwd, `${name}.txt`), 'utf8'), name);
