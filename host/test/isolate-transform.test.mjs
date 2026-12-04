@@ -17,20 +17,27 @@ const env = cacheDir => ({ ...process.env, NODE_OPTIONS: '', LIGHT_VM_CACHE: cac
 
 // TypeScript, so all of it goes through the transform. The arrow makes the source a two-byte string, as in real
 // bundles such as billion-context's pi-native.js.
-function writeModule(name, mib) {
+function writeModule(name, mib, line) {
   const file = path.join(dir, name);
   const lines = ['// → \n'];
   for (let i = 0, size = 0; size < mib * 2 ** 20; i++) {
-    lines.push(
-      `export function f${i}(value: number, label: string = 'x${i}'): { s: string } { return { s: label + value }; }\n`,
-    );
+    lines.push(line(i));
     size += lines.at(-1).length;
   }
   fs.writeFileSync(file, lines.join(''));
   return file;
 }
-const big = writeModule('big.ts', 7);
-const small = [writeModule('small-a.ts', 0.01), writeModule('small-b.ts', 0.01)];
+// Only types: babel builds the whole AST (the in-process transform grew a host by 1.3 GB for these 4 MiB), but the
+// output is nearly empty, so compiling it adds no noise of its own to the host's footprint.
+const types = writeModule(
+  'types.ts',
+  4,
+  i => `export interface T${i} { value: number; label: string; next?: T${i}; list: Array<{ k: string; v: number }> }\n`,
+);
+const code = i =>
+  `export function f${i}(value: number, label: string = 'x${i}'): { s: string } { return { s: label + value }; }\n`;
+const big = writeModule('big.ts', 7, code);
+const small = [writeModule('small-a.ts', 0.01, code), writeModule('small-b.ts', 0.01, code)];
 const run = (cacheDir, files) =>
   JSON.parse(
     execFileSync(process.execPath, ['--expose-gc', probe, ...files], { encoding: 'utf8', env: env(cacheDir) }),
@@ -40,17 +47,21 @@ const entries = cacheDir =>
 
 test('a cold transform leaves the host as small as a warm load, and the transform process exits when idle', () => {
   const cacheDir = cache('cold');
-  const cold = run(cacheDir, [big]);
-  const warm = run(cacheDir, [big]);
+  const cold = run(cacheDir, [types]);
+  const warm = run(cacheDir, [types]);
   assert.equal(cold.busy.length, 1, 'the transform ran in a child process');
   assert.deepEqual(cold.idle, [], 'the transform process exited once idle');
   assert.deepEqual(warm.busy, [], 'a warm cache starts no transform process');
+  // The source never crosses to the transform process (it reads the file), so the host's message buffers stay small:
+  // the request plus the relay's start-up message, which carries the host's environment. Passing the source posted
+  // 4.2 million characters here, yet grew the footprint only ~8 MiB, within the allocator's noise.
+  assert.ok(cold.posted < 64 * 1024, `the host posted ${cold.posted} characters for one transform`);
   // macOS keeps memory V8 has freed in the footprint (not always in RSS); Linux returns it, so RSS shows the growth.
   const measure = process.platform === 'darwin' ? 'footprint' : 'rss';
   const grown = (cold[measure] - warm[measure]) / 2 ** 20;
-  // Measured (MiB over warm): in-process transform ~1,400; source passed through the host's message buffers 13–16
-  // (macOS) and 22 (Linux); the transform process reading the file itself 6–9 (macOS) and 8 (Linux).
-  assert.ok(grown < 12, `cold ${measure} is ${grown.toFixed(1)} MiB over warm`);
+  // Measured on macOS (MiB over warm): in-process 1,293; out of process −14 to +9, with warm itself moving between
+  // ~18 and ~40.
+  assert.ok(grown < 64, `cold ${measure} is ${grown.toFixed(1)} MiB over warm`);
 });
 
 test('a transform process that dies leaves the host transforming in-process, with one warning', async () => {
