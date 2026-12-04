@@ -92,7 +92,9 @@ async function setup(t) {
     host
       .stderr()
       .split('\n')
-      .find(line => line.includes('by extension') && line.includes('block.mjs') && line.includes(`in session ${label}`));
+      .find(
+        line => line.includes('by extension') && line.includes('block.mjs') && line.includes(`in session ${label}`),
+      );
   return { host, start, logged };
 }
 
@@ -103,7 +105,10 @@ test('shared: an extension that blocks the loop is logged, and warned about in i
   const [a, b] = [await start('a'), await start('b')];
   await typeAndSubmit(a, '/block 600');
   const line = await eventually('stall logged', () => logged('a'), { ms: 20000 });
-  assert.match(line, /^shared-host: event loop blocked \d+ ms \(\d+ ms cpu\) by extension \S*block\.mjs in session a at \S*block\.mjs:\d+; 1 other session\(s\) waited$/);
+  assert.match(
+    line,
+    /^shared-host: event loop blocked \d+ ms \(\d+ ms cpu\) by extension \S*block\.mjs in session a at \S*block\.mjs:\d+; 1 other session\(s\) waited$/,
+  );
   await a.waitForScreen('warning in a', screen => has(screen, WARNING) && has(screen, 'block.mjs'));
   const status = await a.request('status');
   assert.ok(status.blocked?.count >= 1 && status.blocked.worstMs >= 400, JSON.stringify(status.blocked));

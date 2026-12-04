@@ -183,21 +183,30 @@ watchStalls({
     const others = sessions.size - (state ? 1 : 0);
     // shortcut: a thread the OS did not schedule (cpuMs well under ms) is blamed on whatever ran when it resumed;
     // the log shows cpuMs so such stalls can be told apart. Upgrade by sampling more than once per stall.
-    const who = state ? `${extension ? `extension ${extension}` : 'Pi'} in session ${session}` : extension ? `extension ${extension}` : session || at ? 'the host' : 'unknown code';
-    hostLog(`event loop blocked ${ms} ms (${cpuMs} ms cpu) by ${who}${at ? ` at ${at}` : ''}; ${others} other session(s) waited`);
+    const who = state
+      ? `${extension ? `extension ${extension}` : 'Pi'} in session ${session}`
+      : extension
+        ? `extension ${extension}`
+        : session || at
+          ? 'the host'
+          : 'unknown code';
+    hostLog(
+      `event loop blocked ${ms} ms (${cpuMs} ms cpu) by ${who}${at ? ` at ${at}` : ''}; ${others} other session(s) waited`,
+    );
     if (!state) return;
-    const blocked = (state.blocked ??= { count: 0, worstMs: 0 });
+    state.blocked ??= { count: 0, worstMs: 0 };
+    const blocked = state.blocked;
     blocked.count++;
     blocked.worstMs = Math.max(blocked.worstMs, ms);
     blocked.last = { ms, ...(extension && { extension }), ...(at && { at }) };
     if (!extension || others === 0 || ms < NOTICE_MS || state.ended) return;
-    const warned = (state.warned ??= new Map());
+    state.warned ??= new Map();
+    const warned = state.warned;
     if (Date.now() - (warned.get(extension) ?? -Infinity) < NOTICE_INTERVAL_MS) return;
     warned.set(extension, Date.now());
     const message = `extension ${extension} blocked the shared Light host for ${ms} ms, freezing ${others} other session${others === 1 ? '' : 's'}.`;
-    try {
-      als.run(state, () => state.handle?.warn?.(message));
-    } catch {}
+    // The broker's notice: shown as Pi shows its warnings, held while the session is napped.
+    als.run(state, () => Promise.resolve(state.handle?.dispatch('notice', { text: message })).catch(() => {}));
   },
   onError: message => hostLog(`stall attribution unavailable (${message}); stalls are logged without their session`),
 });

@@ -65,7 +65,12 @@ export default function setup() {
           );
           say(`env ${JSON.stringify({ env, cwd: process.cwd() })}`);
         } else if (command === 'size') say(size());
-        else if (command === 'flood') say(`${'x'.repeat(Number(arg))}<flood-end>`);
+        else if (command === 'spin') {
+          // Holds the shard's event loop, as a session doing synchronous work would.
+          const end = Date.now() + Number(arg);
+          while (Date.now() < end);
+          say('spun');
+        } else if (command === 'flood') say(`${'x'.repeat(Number(arg))}<flood-end>`);
         else if (command === 'claim' || command === 'keep')
           claim(arg, false, command === 'keep').then(owner => say(`verdict ${owner?.number ?? 'none'}`));
         else {

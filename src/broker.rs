@@ -231,6 +231,9 @@ impl Session {
         if let Some(reason) = &self.report.reason {
             value["reason"] = json!(reason);
         }
+        if let Some(blocked) = &self.report.blocked {
+            value["blocked"] = blocked.clone();
+        }
         value
     }
 
@@ -707,6 +710,7 @@ impl Broker {
                     renderer: "awake".into(),
                     activity: "unknown".into(),
                     reason: None,
+                    blocked: None,
                 },
                 work: None,
                 quit: None,
@@ -1435,6 +1439,7 @@ impl Broker {
                 renderer: "awake".into(),
                 activity: "unknown".into(),
                 reason: None,
+                blocked: None,
             };
             if let Some(work) = session.work.take()
                 && let Some(id) = work.client

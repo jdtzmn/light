@@ -229,6 +229,8 @@ pub(super) struct Report {
     #[serde(default)]
     pub activity: String,
     pub reason: Option<String>,
+    /// A shared host's tally of the event-loop stalls this session caused (host/shared-host.mjs).
+    pub blocked: Option<Value>,
 }
 
 type Request = (Value, Option<SyncSender<io::Result<Report>>>);

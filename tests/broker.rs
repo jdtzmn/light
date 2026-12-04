@@ -1378,6 +1378,27 @@ fn dead_spare_falls_back_to_on_demand_shards() {
     );
 }
 
+/// A session that holds a shard's event loop is named in lightd's log, and its status counts the stalls.
+#[test]
+fn shared_host_reports_a_session_that_blocks_its_shard() {
+    let mut daemon = Daemon::start("shared");
+    let (mut conn, id, _) = daemon.create(&[], json!({}), 80, 24);
+    conn.input("spin 400\r");
+    conn.output_until(b"spun");
+    let mut blocked = Value::Null;
+    until("stall in status", || {
+        blocked = daemon.light(&["status", &id])["blocked"].clone();
+        blocked["count"].as_u64() >= Some(1)
+    });
+    assert!(blocked["worstMs"].as_u64() >= Some(300), "{blocked}");
+    let output = daemon.stop();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("shared-host: event loop blocked") && stderr.contains(&format!("by Pi in session {id};")),
+        "{stderr}"
+    );
+}
+
 #[test]
 fn only_the_shared_model_starts_a_spare() {
     for model in ["dedicated", "worker"] {
