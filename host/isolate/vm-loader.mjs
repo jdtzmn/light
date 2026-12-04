@@ -297,6 +297,20 @@ const soleOwner = file => {
   const set = owners.get(file);
   return set?.size === 1 ? set.values().next().value : undefined;
 };
+// Adds `from` to the owners of rec's file and of everything it loaded, until nothing changes.
+function claim(rec, from) {
+  if (!owners.has(rec.file)) owners.set(rec.file, new Set());
+  const set = owners.get(rec.file);
+  const size = set.size;
+  for (const owner of from) set.add(owner);
+  if (set.size > size) for (const dep of rec.deps) claim(dep, from);
+}
+// The importer `parent` reached `rec`, fresh or already evaluated (a session evaluates CommonJS and JSON once, so a
+// second extension's require finds the first one's record): parent's owners own rec and its dependencies too.
+function reach(parent, rec) {
+  parent?.deps?.add(rec);
+  claim(rec, owners.get(parent?.file) ?? [rec.owner]);
+}
 // The module whose compile or top-level code is running now: what a stall in a cold import is blamed on.
 let evaluating;
 function newRecord(S, file, parent, records) {
@@ -306,8 +320,8 @@ function newRecord(S, file, parent, records) {
   const rec = { file, pkg: infoOf(file)?.pkg ?? 'other', ...formatOf(file), module: m, status: 'loading', parent };
   rec.scope = transformed(rec) ? records : S.records;
   rec.owner = parent?.owner ?? soleOwner(parent?.file) ?? file;
-  if (!owners.has(file)) owners.set(file, new Set());
-  owners.get(file).add(rec.owner);
+  rec.deps = new Set();
+  reach(parent, rec);
   m.require = makeRequire(S, file, rec);
   records.set(file, rec);
   S.evaluated.add(file);
@@ -363,6 +377,7 @@ function requireFile(S, file, parent) {
   const records = scopeOf(S, file, parent?.scope);
   let rec = records.get(file);
   if (rec) {
+    reach(parent, rec);
     if (rec.status === 'error') throw rec.error;
     return rec.module.exports;
   }
@@ -408,6 +423,7 @@ async function importFile(S, file, parent, scope = parent?.scope) {
   const records = scopeOf(S, file, scope);
   let rec = records.get(file);
   if (rec) {
+    reach(parent, rec);
     if (rec.status === 'loading') {
       if (!rec.promise || isAncestor(rec, parent)) return rec;
       await rec.promise;

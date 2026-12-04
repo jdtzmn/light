@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { createSandbox, eventually } from '../../tests/harness/sandbox.mjs';
@@ -33,6 +33,27 @@ test('stall-watch: a busy loop is measured and sampled inside its own async cont
     const found = verdict(stall.samples, s => s.store);
     assert.ok(found.confirmed, JSON.stringify(stall.samples));
     assert.equal(found.file, fileURLToPath(import.meta.url));
+    assert.deepEqual(errors, []);
+  } finally {
+    await watch.stop();
+  }
+});
+
+test('stall-watch: a blocking native call answers one sample, however long it blocks', async () => {
+  const als = new AsyncLocalStorage();
+  const stalls = [];
+  const errors = [];
+  const watch = watchStalls({
+    sample: () => ({ store: als.getStore() }),
+    onStall: stall => stalls.push(stall),
+    onError: error => errors.push(error),
+  });
+  try {
+    await watch.ready;
+    als.run('sleeper', () => spawnSync('sleep', ['0.6']));
+    const stall = await eventually('stall reported', () => stalls.find(stall => stall.ms >= 400));
+    assert.deepEqual(stall.samples, [{ store: 'sleeper' }]);
+    assert.equal(verdict(stall.samples, s => s.store).confirmed, false);
     assert.deepEqual(errors, []);
   } finally {
     await watch.stop();
@@ -107,9 +128,10 @@ async function setup(t) {
   t.after(() => sandbox.dispose());
   const host = await startSharedHost();
   t.after(() => host.dispose());
-  const start = async (label, extension = blockFixture) => {
+  const start = async (label, extensions = [blockFixture]) => {
     const slot = sandbox.session(label);
-    const tty = await host.spawn(label, { ...slot, args: [...slot.args, '--extension', extension] });
+    const args = [...slot.args, ...extensions.flatMap(extension => ['--extension', extension])];
+    const tty = await host.spawn(label, { ...slot, args });
     t.after(() => tty.dispose());
     await tty.waitForScreen(`${label} ready`, screen => has(screen, 'FIXTURE-READY'), { ms: 20000 });
     await eventually(`${label} awake`, async () => (await tty.request('status')).renderer === 'awake' || undefined, {
@@ -117,13 +139,18 @@ async function setup(t) {
     });
     return tty;
   };
-  // The log line for a stall the block fixture caused in this session.
+  // The log line for a stall the block fixture's busy loop caused in this session (loading the fixture may stall
+  // too, under the same cause).
   const logged = label =>
     host
       .stderr()
       .split('\n')
       .find(
-        line => line.includes('by extension') && line.includes('block.mjs') && line.includes(`in session ${label}`),
+        line =>
+          line.includes('by extension') &&
+          line.includes('block.mjs') &&
+          line.includes(`in session ${label}`) &&
+          line.includes('busy.cjs:'),
       );
   return { host, start, logged };
 }
@@ -132,14 +159,14 @@ test('shared: an extension that blocks the loop is logged, and warned about in i
   timeout: 90000,
 }, async t => {
   const { start, logged } = await setup(t);
-  // b loads busy.mjs first, through another extension: the stall in it is still a's extension's.
-  const b = await start('b', alsoBusyFixture);
+  // b loads busy.cjs first, through another extension: the stall in it is still a's extension's.
+  const b = await start('b', [alsoBusyFixture]);
   const a = await start('a');
   await typeAndSubmit(a, '/block 600');
   const line = await eventually('stall logged', () => logged('a'), { ms: 20000 });
   assert.match(
     line,
-    /^shared-host: event loop blocked \d+ ms \(\d+ ms cpu\) by extension \S*\/block\.mjs in session a at \S*\/busy\.mjs:\d+; 1 other session\(s\) waited$/,
+    /^shared-host: event loop blocked \d+ ms \(\d+ ms cpu\) by extension \S*\/block\.mjs in session a at \S*\/busy\.cjs:\d+; 1 other session\(s\) waited$/,
   );
   await a.waitForScreen('warning in a', screen => shows(screen, WARNING) && shows(screen, 'block.mjs'));
   const status = await a.request('status');
@@ -148,14 +175,15 @@ test('shared: an extension that blocks the loop is logged, and warned about in i
   assert.ok(!shows(b.screen(), WARNING), 'the warning reached a session that only waited');
 });
 
-test('shared: with no other session live, a blocking extension is logged but not warned about', {
+test('shared: with no other session live, a blocking extension is logged but not warned about, though a dependency it shares in its session was loaded first', {
   timeout: 90000,
 }, async t => {
   const { start, logged } = await setup(t);
-  const a = await start('a');
+  // Both extensions in one session: the second finds busy.cjs already evaluated, and still owns it too.
+  const a = await start('a', [alsoBusyFixture, blockFixture]);
   await typeAndSubmit(a, '/block 600');
   const line = await eventually('stall logged', () => logged('a'), { ms: 20000 });
-  assert.match(line, /; 0 other session\(s\) waited$/);
+  assert.match(line, /by extension \S*\/block\.mjs in session a at \S*\/busy\.cjs:\d+; 0 other session\(s\) waited$/);
   await settle(2000);
   assert.ok(!shows(a.screen(), WARNING), 'warned with no session frozen');
 });

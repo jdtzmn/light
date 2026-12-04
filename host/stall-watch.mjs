@@ -2,9 +2,10 @@
 //
 // The main thread bumps a shared heartbeat every TICK_MS. A watchdog worker that sees it stop for STALL_MS
 // connects the inspector to the main thread and evaluates the sample hook there, and again every STALL_MS while
-// the stall lasts: V8 runs it at the next interrupt check, inside the blocking code, so the hook sees that code's
-// AsyncLocalStorage store and stack. A blocking native call (spawnSync, a sync fs call) is sampled when it returns
-// to its JavaScript caller. When the loop comes back, the main thread measures the stall and reports it with the
+// the stall lasts, once the last sample has answered: V8 runs it at the next interrupt check, inside the blocking
+// code, so the hook sees that code's AsyncLocalStorage store and stack. A blocking native call (spawnSync, a sync
+// fs call) answers one sample, when it returns to JavaScript: its caller, or whatever runs next if the caller has
+// no interrupt check left. When the loop comes back, the main thread measures the stall and reports it with the
 // samples taken during it. Nothing runs per callback: the inspector is touched only while the loop is stalled.
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
@@ -36,8 +37,10 @@ setInterval(() => {
     taken = 0;
     return close();
   }
-  if (performance.now() - since < stallMs * (taken + 1)) return;
-  taken++;
+  // One sample in flight: a main thread blocked outside JavaScript would answer queued ones all at once.
+  const due = Math.floor((performance.now() - since) / stallMs);
+  if (due <= taken || session?.pending) return;
+  taken = due;
   try {
     if (!session) {
       session = Object.assign(new inspector.Session(), { pending: 0 });
@@ -87,13 +90,19 @@ export function verdict(samples, key) {
 
 // sample(frames) runs inside the blocking code and describes it; onStall({ms, cpuMs, samples}) runs after the stall
 // (cpuMs is the main thread's CPU time over it); onError({kind, message}) when sampling fails: 'connect' (no
-// inspector) or 'hook' (sample() threw). Stalls are measured either way. `ready` resolves once the watchdog runs.
+// inspector) or 'hook' (sample() threw). Stalls are measured either way. `ready` resolves once the watchdog runs;
+// the watchdog and heartbeat are unref'd, so something else must keep the loop alive meanwhile.
 export function watchStalls({ sample, onStall, onError }) {
   const beat = new Int32Array(new SharedArrayBuffer(4));
   let samples = [];
-  // A late sample from a stall that has already ended carries an old tick and is dropped.
+  let latest = -Infinity;
+  // A late sample from a stall that has already ended carries an old tick and is dropped; one closer than
+  // STALL_MS / 2 to the last is the same moment, not a second vote.
   globalThis[HOOK] = tick => {
-    if (tick === Atomics.load(beat, 0)) samples.push(sample(callsites()));
+    const now = performance.now();
+    if (tick !== Atomics.load(beat, 0) || now - latest < STALL_MS / 2) return;
+    latest = now;
+    samples.push(sample(callsites()));
   };
   const cpuTime = () => {
     const { user, system } = process.threadCpuUsage();

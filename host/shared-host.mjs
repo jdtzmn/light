@@ -171,10 +171,13 @@ als.enterWith(undefined);
 
 // One session's synchronous work freezes them all: log every stall with the session and extension behind it,
 // keep a per-session tally for status replies, and warn in the session itself when it froze others.
-// A stall is blamed only when two or more of its samples agree; one whose samples disagree (short callbacks from
-// several sessions summed into one stall) is logged as mixed. Only a confirmed stall of an extension, at least
-// NOTICE_MS long, that froze an awake session is warned about; so is none whose thread mostly did not run (a
-// suspended process, a debugger pause), which no extension caused.
+// A stall is confirmed when two or more of its samples (taken STALL_MS apart) agree; one whose samples disagree
+// (short callbacks from several sessions summed into one stall) is logged as mixed. A long native call
+// (spawnSync, a big sync read) answers a single sample, so it is logged and counted but never warned about: only a
+// confirmed stall of an extension, at least NOTICE_MS long, that froze an awake session is. Nor is a stall over
+// 5 s whose thread ran for under a quarter of it: a suspended process (SIGSTOP, a sleeping laptop) stops the
+// watchdog too, so samples from before the pause confirm a length nobody caused, and a debugger pause answers
+// samples from the paused frame.
 const NOTICE_MS = 250;
 // Per extension and session, so a repeat offender does not fill the chat.
 const NOTICE_INTERVAL_MS = 5 * 60 * 1000;
@@ -182,6 +185,8 @@ const NOTICE_INTERVAL_MS = 5 * 60 * 1000;
 const LOG_INTERVAL_MS = 60 * 1000;
 const hostLog = line => realStdio.stderr.get.call(process).write(`shared-host: ${line}\n`);
 const held = new Map();
+const flush = (key, { count, worstMs }) =>
+  count && hostLog(`${key}: ${count} more in the last 60 s${worstMs ? `, worst ${worstMs} ms` : ''}`);
 function logEvery(key, line, ms = 0) {
   const entry = held.get(key);
   if (entry) {
@@ -194,10 +199,12 @@ function logEvery(key, line, ms = 0) {
   held.set(key, fresh);
   setTimeout(() => {
     held.delete(key);
-    if (fresh.count)
-      hostLog(`${key}: ${fresh.count} more in the last 60 s${fresh.worstMs ? `, worst ${fresh.worstMs} ms` : ''}`);
+    flush(key, fresh);
   }, LOG_INTERVAL_MS).unref();
 }
+process.on('exit', () => {
+  for (const [key, entry] of held) flush(key, entry);
+});
 const live = state => !state.ended && state.controller?.renderer === 'awake';
 watchStalls({
   sample: frames => ({ session: current()?.id, ...isolation.blame(frames) }),
@@ -206,7 +213,7 @@ watchStalls({
     const state = session && sessions.get(session);
     const others = [...sessions.values()].filter(other => other !== state && live(other)).length;
     const who = mixed
-      ? `several sessions or extensions (${samples.length} samples)`
+      ? 'several sessions or extensions'
       : state
         ? `${extension ? `extension ${extension}` : 'Pi'} in session ${session}`
         : extension
@@ -216,7 +223,7 @@ watchStalls({
             : 'unknown code';
     logEvery(
       `event loop blocked by ${who}`,
-      `event loop blocked ${ms} ms (${cpuMs} ms cpu) by ${who}${at ? ` at ${at}` : ''}; ${others} other session(s) waited`,
+      `event loop blocked ${ms} ms (${cpuMs} ms cpu) by ${who}${mixed ? ` (${samples.length} samples)` : ''}${at ? ` at ${at}` : ''}; ${others} other session(s) waited`,
       ms,
     );
     if (!state) return;
