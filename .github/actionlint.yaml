@@ -1,0 +1,5 @@
+paths:
+  .github/workflows/benchmark.yml:
+    ignore:
+      # The run job is temporarily disabled with `if: false`.
+      - constant expression "false" in condition
