@@ -854,6 +854,7 @@ all_hosts!(
     session_survives_client_crash,
     oversized_frame_is_rejected_and_broker_keeps_serving,
     sigterm_quits_hosts_and_removes_socket,
+    hosts_exit_when_lightd_is_killed_and_light_restarts_it,
     cli_new_detach_key_and_attach,
     sessions_are_numbered_and_resolved_by_reference,
     lightd_exits_after_its_last_session,
@@ -975,6 +976,39 @@ fn sigterm_quits_hosts_and_removes_socket(model: &str) {
     assert_eq!(conn.next_control(), json!({"op":"exit", "code":0}));
     assert!(!alive(pid));
     assert!(!daemon.socket().exists());
+}
+
+/// Waits for `hosts` to exit now that lightd is dead, killing (with their process groups) any that do not.
+fn outlive_none(hosts: &[u64]) {
+    let deadline = Instant::now() + WAIT;
+    while hosts.iter().any(|&host| alive(host)) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let survivors: Vec<u64> = hosts.iter().copied().filter(|&host| alive(host)).collect();
+    for &host in &survivors {
+        unsafe { libc::kill(-(host as libc::pid_t), libc::SIGKILL) };
+    }
+    assert!(survivors.is_empty(), "hosts {survivors:?} outlived lightd");
+}
+
+fn hosts_exit_when_lightd_is_killed_and_light_restarts_it(model: &str) {
+    let mut daemon = Daemon::start(model);
+    let (_conn, _, pid) = daemon.create(&[], json!({}), 80, 24);
+    let hosts = daemon.hosts();
+    assert!(hosts.contains(&pid), "{hosts:?}");
+    let mut lightd = daemon.child.take().unwrap();
+    lightd.kill().unwrap();
+    lightd.wait().unwrap();
+    outlive_none(&hosts);
+
+    // The dead lightd's socket does not stop the next `light` from starting another.
+    let mut pty = Pty::open();
+    let client = pty.spawn(&daemon, &[], None);
+    pty.wait_for("ready size 77x22");
+    assert_ne!(daemon.pid(), Some(lightd.id() as libc::pid_t));
+    pty.type_keys(b"\x1cd");
+    let output = finish(client);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
 }
 
 /// A terminal for the real `light` client, drained continuously so a dying client never blocks on it.
@@ -1376,6 +1410,18 @@ fn dead_spare_falls_back_to_on_demand_shards() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[test]
+fn loading_spare_exits_when_lightd_is_killed() {
+    let slow = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/stub-shared-slow.mjs");
+    let mut daemon = Daemon::start_with("shared", &[("LIGHT_SHARED_HOST", slow.to_str().unwrap())]);
+    until("spare shard", || daemon.hosts().len() == 1);
+    let spare = daemon.hosts()[0];
+    let mut lightd = daemon.child.take().unwrap();
+    lightd.kill().unwrap();
+    lightd.wait().unwrap();
+    outlive_none(&[spare]);
 }
 
 #[test]
