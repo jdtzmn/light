@@ -22,7 +22,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// A starting host that reports nothing for this long is taken as hung. The shared host reports progress while it
+/// loads Pi (host/start-progress.mjs), which a cold first start of a new install needs well over this for.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
+/// However steadily it reports progress, a host that does not listen within this is reported.
+const START_LIMIT: Duration = Duration::from_secs(120);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 /// The shard's end of its lifeline, which reaches end of file once lightd is gone, however it died.
 const LIFELINE_FD: libc::c_int = 3;
@@ -34,8 +38,11 @@ pub(super) struct Shard {
     pub control: PathBuf,
     /// Listening on `control`; until then the broker holds the shard's sessions (see `poll`).
     pub ready: bool,
+    started: Instant,
     deadline: Instant,
     lifeline: Option<PipeWriter>,
+    /// A message per line the host writes to stdout while it starts.
+    progress: Receiver<()>,
 }
 
 impl Shard {
@@ -59,7 +66,7 @@ impl Shard {
             .env("LIGHT_HOST_LIFELINE", LIFELINE_FD.to_string())
             .process_group(0)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
         // LIGHT_VM_CACHE: the shared host's on-disk transform cache (host/isolate/transpile-cache.mjs).
         for key in ["LIGHT_WORKER_HEAP_MB", "LIGHT_VM_CACHE"] {
@@ -86,24 +93,44 @@ impl Shard {
             });
         }
         // Not waited for here: the shared host loads Pi before it listens, seconds the broker keeps serving through.
+        let mut child = command.spawn()?;
+        let stdout = child.stdout.take().expect("piped stdout");
+        let (sender, progress) = mpsc::channel();
+        // Read to the end, after start too, so the host never blocks on a full pipe.
+        thread::Builder::new()
+            .name("light-shard-stdout".into())
+            .spawn(move || {
+                for _ in BufReader::new(stdout).split(b'\n') {
+                    let _ = sender.send(());
+                }
+            })?;
+        let started = Instant::now();
         Ok(Self {
-            child: command.spawn()?,
+            child,
             control,
             ready: false,
-            deadline: Instant::now() + START_TIMEOUT,
+            started,
+            deadline: started + START_TIMEOUT,
             lifeline: Some(lifeline),
+            progress,
         })
     }
 
-    /// Whether the shard listens yet; an error once it has missed its start deadline.
+    /// Whether the shard listens yet; an error once it has reported no progress for START_TIMEOUT, or not
+    /// listened within START_LIMIT.
     pub fn poll(&mut self) -> io::Result<bool> {
-        if !self.ready && UnixStream::connect(&self.control).is_ok() {
+        if self.ready || UnixStream::connect(&self.control).is_ok() {
             self.ready = true;
+            return Ok(true);
         }
-        if !self.ready && Instant::now() >= self.deadline {
+        let now = Instant::now();
+        if self.progress.try_iter().count() > 0 {
+            self.deadline = (now + START_TIMEOUT).min(self.started + START_LIMIT);
+        }
+        if now >= self.deadline {
             return Err(io::Error::other("worker host did not start"));
         }
-        Ok(self.ready)
+        Ok(false)
     }
 
     pub fn pid(&self) -> u32 {

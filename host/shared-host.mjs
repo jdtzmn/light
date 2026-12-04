@@ -7,6 +7,7 @@
 // answer from the calling code's store: process.stdin/stdout/stderr and console, process.env,
 // process.cwd/exit/kill and children (session-shims.mjs), fs.writeSync(1|2), tty.isatty, and
 // process listeners. Code that runs outside any store (the host itself) sees the real ones.
+import { started } from './start-progress.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import fs, { rmSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
@@ -381,6 +382,7 @@ const server = createServer(socket => {
   socket.on('data', onData);
 });
 server.listen(control);
+started();
 let stopping = false;
 async function stop(signal) {
   if (stopping) return;
