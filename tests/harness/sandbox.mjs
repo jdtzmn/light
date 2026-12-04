@@ -10,6 +10,13 @@ export const fixture = fileURLToPath(new URL('../fixtures/provider.mjs', import.
 export const stockPi = fileURLToPath(
   new URL('./node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js', import.meta.url),
 );
+// lightd runs this checkout's host scripts rather than those its binary finds, so scripts/check-pi-upgrade.sh can
+// test a copy of the checkout with another Pi against the same binaries.
+export const hostScripts = {
+  LIGHT_PI_HOST: join(repo, 'host/light-host.mjs'),
+  LIGHT_WORKER_HOST: join(repo, 'host/worker-host.mjs'),
+  LIGHT_SHARED_HOST: join(repo, 'host/shared-host.mjs'),
+};
 export const pins = { node: '24.16.0', pi: '1.7.0', pty: '1.1.0', xterm: '5.5.0', fixture: 1 };
 
 export async function eventually(description, check, { ms = 5000, diagnostic } = {}) {
@@ -83,6 +90,8 @@ export function createSandbox({ seed = 'parity-1', profile = 'fullscreen', paren
     const sessionEnv = {
       ...environment(slot),
       LIGHT_SOCKET: socket,
+      // `light` warns on screen when its host model differs from the running lightd's.
+      ...(process.env.LIGHT_HOST_MODEL ? { LIGHT_HOST_MODEL: process.env.LIGHT_HOST_MODEL } : {}),
       PI_CODING_AGENT_DIR: agent,
       PI_TEST_CONTROL: control,
       // The broker strips LIGHT_* from client env, so the fixture contract uses PI_TEST_*.

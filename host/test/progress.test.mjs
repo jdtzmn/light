@@ -7,8 +7,8 @@ import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { createSandbox, eventually } from '../../tests/harness/sandbox.mjs';
 import { extensionName } from '../controller.mjs';
-import { BUNDLE_PREIMAGE, patchBundleSource } from '../isolate/extension-importer.mjs';
 import { has, launch } from './helpers.mjs';
+import { mismatch, PATCHES, patchSource } from '../pi-patches.mjs';
 import { startSharedHost } from './shared-helpers.mjs';
 import { startWorkerHost } from './worker-helpers.mjs';
 
@@ -47,11 +47,13 @@ test("Pi's bundle has the loader text Light patches, once, and the patch asks be
     .map(name => fs.readFileSync(new URL(name, chunks), 'utf8'))
     .filter(source => source.includes('async function loadExtensionModule('));
   assert.equal(holders.length, 1);
-  assert.ok(holders[0].includes(BUNDLE_PREIMAGE));
-  const patched = patchBundleSource(holders[0]);
+  const patch = PATCHES.bundleLoadExtensionModule;
+  assert.equal(mismatch(holders[0], patch), undefined);
+  const patched = patchSource(holders[0], [patch], 'chunk').source;
   const at = patched.indexOf('light.extensionImporter');
   assert.ok(at > 0 && at < patched.indexOf('if(isCurrentCacheToken(cacheToken)){let cachedFactory'));
-  assert.equal(patchBundleSource(holders[0].replace('moduleCache:!1', 'moduleCache:!0')), undefined);
+  const drifted = patchSource(holders[0].replace('moduleCache:!1', 'moduleCache:!0'), [patch], 'chunk');
+  assert.deepEqual(drifted.drifted, [patch]);
 });
 
 const gate = new URL('./fixtures/gate.mjs', import.meta.url).pathname;

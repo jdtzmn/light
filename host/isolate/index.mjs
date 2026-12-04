@@ -12,7 +12,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { setSessionOf } from './context.mjs';
-import { installExtensionImporter, loaderFileUrl } from './extension-importer.mjs';
+import { PATCHES, patchFileUrl } from '../pi-patches.mjs';
+import { installExtensionImporter } from './extension-importer.mjs';
 import * as ledger from './ledger.mjs';
 import * as sessionGlobals from './session-globals.mjs';
 import * as vmLoader from './vm-loader.mjs';
@@ -52,7 +53,7 @@ export async function installExtensionIsolation({ sessionOf, shared = [], loadin
 
   // Pi's jiti comes from Pi's own loader, so the hook must be in place before loader.js is first imported.
   installExtensionImporter(() => undefined);
-  const loaderUrl = loaderFileUrl();
+  const loaderUrl = patchFileUrl(PATCHES.loadExtensionModule);
   const { loadExtensions } = await import(loaderUrl);
   const probeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'light-alias-'));
   let jiti;

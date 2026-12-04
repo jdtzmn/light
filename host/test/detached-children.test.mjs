@@ -3,7 +3,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { PREIMAGE, patchShellSource, shellFileUrl } from '../detached-children.mjs';
+import { PATCHES, patchFileUrl, patchSource } from '../pi-patches.mjs';
 import { sharedHost, sharedNodeArgs } from './shared-helpers.mjs';
 
 const fixture = name => fileURLToPath(new URL(`./fixtures/detached-children/${name}`, import.meta.url));
@@ -11,6 +11,8 @@ const fixture = name => fileURLToPath(new URL(`./fixtures/detached-children/${na
 const out = JSON.parse(execFileSync(process.execPath, [fixture('child.mjs')], { encoding: 'utf8' }));
 // SIGKILL of a process group: what killProcessTree leaves as the shell's exit code.
 const killed = 128 + 9;
+const shellUrl = patchFileUrl(PATCHES.trackedDetachedChildPids);
+const patchShell = (source, file) => patchSource(source, [PATCHES.trackedDetachedChildPids], file).source;
 
 test('a finished command leaves its session set empty', () => {
   assert.deepEqual(out.afterExit, { a: [], all: [] });
@@ -33,15 +35,15 @@ test("a closed session's set is dropped", () => {
 });
 
 test('installed Pi shell.js matches the preimage', () => {
-  const source = fs.readFileSync(new URL(shellFileUrl()), 'utf8');
-  assert.ok(source.includes(PREIMAGE));
-  assert.ok(patchShellSource(source).includes('Symbol.for("light.detachedChildren")'));
+  const source = fs.readFileSync(new URL(shellUrl), 'utf8');
+  assert.ok(source.includes(PATCHES.trackedDetachedChildPids.preimage));
+  assert.ok(patchShell(source, shellUrl).includes('Symbol.for("light.detachedChildren")'));
 });
 
 test('altered tracking throws a clear error', () => {
-  const source = fs.readFileSync(new URL(shellFileUrl()), 'utf8');
+  const source = fs.readFileSync(new URL(shellUrl), 'utf8');
   assert.throws(
-    () => patchShellSource(source.replace('trackedDetachedChildPids.clear();', ''), 'f'),
+    () => patchShell(source.replace('trackedDetachedChildPids.clear();', ''), 'f'),
     /f: trackedDetachedChildPids does not match .* Pi changed/,
   );
 });

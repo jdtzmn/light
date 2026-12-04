@@ -3,7 +3,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { installExtensionImporter, IMPORTER_SYMBOL, loaderFileUrl } from '../../../isolate/extension-importer.mjs';
+import { installExtensionImporter, IMPORTER_SYMBOL } from '../../../isolate/extension-importer.mjs';
+import { PATCHES, patchFileUrl } from '../../../pi-patches.mjs';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'light-importer-'));
 const file = path.join(dir, 'ext.mjs');
@@ -25,7 +26,7 @@ let current = async resolvedPath => {
 };
 installExtensionImporter((...args) => current(...args));
 
-const { loadExtensionsCached } = await import(loaderFileUrl());
+const { loadExtensionsCached } = await import(patchFileUrl(PATCHES.loadExtensionModule));
 
 const load = async () => {
   const {

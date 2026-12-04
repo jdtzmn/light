@@ -7,7 +7,8 @@ import { syncBuiltinESMExports } from 'node:module';
 import tty from 'node:tty';
 import { fileURLToPath } from 'node:url';
 import { parentPort, workerData } from 'node:worker_threads';
-import { BUNDLE_DRIFT, installBundleImporter } from './isolate/extension-importer.mjs';
+import { installBundleImporter } from './isolate/extension-importer.mjs';
+import { PATCHES } from './pi-patches.mjs';
 import { relaunchArgs } from './relaunch.mjs';
 import { disableSuspend, installSessionShims } from './session-shims.mjs';
 
@@ -52,10 +53,10 @@ process.argv[1] = fileURLToPath(`${bundle}cli.js`);
 const { HostController } = await import('./controller.mjs');
 const controller = new HostController();
 controller.progress = step => parentPort.postMessage({ type: 'progress', ...step });
-const patched = installBundleImporter(file => controller.loading(file), bundle);
+const patched = installBundleImporter(file => controller.loading(file));
 const pi = await import(`${bundle}index.js`);
 const { InteractiveMode, SessionManager, parseArgs } = pi;
-if (!patched()) parentPort.postMessage({ type: 'warning', message: BUNDLE_DRIFT });
+if (!patched()) parentPort.postMessage({ type: 'warning', message: PATCHES.bundleLoadExtensionModule.warning });
 disableSuspend(InteractiveMode);
 if (claims) {
   const { SessionClaims, installClaims } = await import('./session-claim.mjs');
