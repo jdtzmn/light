@@ -131,6 +131,7 @@ impl Shard {
         stream.set_read_timeout(None)?;
         stream.set_nonblocking(true)?;
         let (sender, events) = mpsc::channel();
+        let (steps, progress) = mpsc::channel();
         thread::Builder::new().name("light-shard-wait".into()).spawn(move || {
             for line in BufReader::new(wait).lines() {
                 let Ok(value) = line.and_then(|line| serde_json::from_str::<Value>(&line).map_err(io::Error::other))
@@ -141,6 +142,14 @@ impl Shard {
                     if sender.send(Event::Claim(claim)).is_err() {
                         break;
                     }
+                    continue;
+                }
+                if let Some(step) = host::step(&value) {
+                    // Only a client watching the start wants these.
+                    let _ = steps.send(step);
+                    continue;
+                }
+                if host::warn(&value) {
                     continue;
                 }
                 let event = match (&value["relaunch"], value["exitCode"].as_i64()) {
@@ -162,6 +171,7 @@ impl Shard {
         Ok(Remote {
             stream,
             events,
+            progress,
             relaunch: None,
             claims: Vec::new(),
             exit: None,
@@ -202,6 +212,8 @@ enum Event {
 pub(super) struct Remote {
     pub stream: UnixStream,
     events: Receiver<Event>,
+    /// The extensions the session loads as it starts.
+    pub progress: Receiver<host::Step>,
     /// The session file and argv that resume this session, once Pi has one.
     pub relaunch: Option<(PathBuf, Vec<String>)>,
     claims: Vec<host::Claim>,

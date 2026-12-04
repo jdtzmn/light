@@ -23,7 +23,10 @@ const current = () => als.getStore();
 // Each session kills only its own bash commands; like extension isolation, it must be in place before Pi loads.
 const detachedChildren = installDetachedChildren(current);
 // Extension isolation hooks Pi's unbundled extension loader, so it must be installed before anything imports Pi.
-const isolation = await installExtensionIsolation({ sessionOf: () => current()?.id });
+const isolation = await installExtensionIsolation({
+  sessionOf: () => current()?.id,
+  loading: file => current()?.controller?.loading(file),
+});
 // However the host ends, every session's bash commands end with it, as each Pi's own shutdown would end its own.
 // Loading shell.js now also refuses to start on a Pi whose tracking changed, rather than at the first session.
 const { killTrackedDetachedChildren } = await import(shellFileUrl());
@@ -181,6 +184,7 @@ function spawnSession({ session: id, args = [], cwd, env = hostEnv, columns = 80
     pendingBytes: 0,
     waiters: new Set(),
     relaunch: undefined,
+    step: undefined,
     ended: false,
     done: new Promise(resolve => {
       resolveDone = resolve;
@@ -202,6 +206,11 @@ function spawnSession({ session: id, args = [], cwd, env = hostEnv, columns = 80
           for (const socket of state.waiters) socket.write(line);
         }
       : undefined,
+    // An extension loading as the session starts, for the client's spinner; see worker-host.mjs.
+    progress: step => {
+      state.step = step;
+      for (const socket of state.waiters) socket.write(`${JSON.stringify({ progress: step })}\n`);
+    },
   };
   state.resolveDone = resolveDone;
   sessions.set(id, state);
@@ -244,6 +253,8 @@ function terminal(state, columns, rows) {
 }
 
 function output(state, data) {
+  // Pi has drawn, so its start is over: a later wait hears no stale step.
+  state.step = undefined;
   if (state.ended) return;
   if (state.client) return state.client.write(data);
   const size = typeof data === 'string' ? Buffer.byteLength(data) : data.byteLength;
@@ -325,6 +336,7 @@ async function handle(request, socket) {
     case 'wait':
       if (state.relaunch) socket.write(`${JSON.stringify({ relaunch: state.relaunch })}\n`);
       socket.write(state.unsent.splice(0).join(''));
+      if (state.step) socket.write(`${JSON.stringify({ progress: state.step })}\n`);
       state.waiters.add(socket);
       socket.on('close', () => state.waiters.delete(socket));
       return undefined;

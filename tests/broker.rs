@@ -762,6 +762,74 @@ fn a_session_file_is_matched_through_symlinks(model: &str) {
     other.output_until(b"verdict 1");
 }
 
+/// A client that asks for progress hears each extension load until the first output; one that did not, nothing.
+fn create_reports_startup_progress_to_a_client_that_asks(model: &str) {
+    let daemon = Daemon::start(model);
+    // The stub reports these loads, then stays quiet until input, so they surely come before any output.
+    let env = json!({"STUB_PROGRESS":"alpha,beta"});
+    let cwd = daemon.dir.canonicalize().unwrap();
+    let mut conn = daemon.connect();
+    conn.send(json!({"op":"create", "cwd":cwd, "env":env, "argv":[], "cols":80, "rows":24, "progress":true}));
+    let grant = conn.next();
+    conn.epoch = grant["epoch"].as_u64().unwrap();
+    let epoch = conn.epoch;
+    // A host repeats only the latest step to a broker that starts listening late.
+    let mut steps = vec![conn.next()];
+    if steps[0]["index"] == 1 {
+        steps.push(conn.next());
+    }
+    assert_eq!(
+        steps.last(),
+        Some(&json!({"op":"progress", "epoch":epoch, "index":2, "name":"beta"})),
+        "{steps:?}"
+    );
+    conn.input("hi\r");
+    conn.output_until(b"echo:hi");
+    // Pi has drawn: a later load (a /reload, say) is no start, and output_until takes only output.
+    conn.input("late\r");
+    conn.input("again\r");
+    conn.output_until(b"echo:again");
+    conn.input("more\r");
+    conn.output_until(b"echo:more");
+
+    let mut quiet = daemon.connect();
+    quiet.send(json!({"op":"create", "cwd":cwd, "env":env, "argv":[], "cols":80, "rows":24}));
+    quiet.epoch = quiet.next()["epoch"].as_u64().unwrap();
+    quiet.input("hi\r");
+    quiet.output_until(b"echo:hi");
+}
+
+/// Every dedicated and worker session says it when Pi's bundle has drifted; lightd's log needs it once.
+fn a_host_warning_reaches_lightds_log_once(model: &str) {
+    let mut daemon = Daemon::start(model);
+    let mut stderr = daemon.child.as_mut().unwrap().stderr.take().unwrap();
+    unsafe { libc::fcntl(stderr.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
+    let mut log = Vec::new();
+    let mut read = || {
+        let _ = stderr.read_to_end(&mut log);
+        String::from_utf8_lossy(&log).matches("lightd: Pi changed").count()
+    };
+    let env = json!({"STUB_WARNING":"Pi changed"});
+    let (mut first, ..) = daemon.create(&[], env.clone(), 80, 24);
+    until("the warning in lightd's log", || read() == 1);
+    let (mut second, ..) = daemon.create(&[], env, 80, 24);
+    for conn in [&mut first, &mut second] {
+        conn.input("hi\r");
+        conn.output_until(b"echo:hi");
+    }
+    assert_eq!(read(), 1, "{}", String::from_utf8_lossy(&log));
+}
+
+#[test]
+fn a_dedicated_host_warning_reaches_lightds_log_once() {
+    a_host_warning_reaches_lightds_log_once("dedicated");
+}
+
+#[test]
+fn a_worker_host_warning_reaches_lightds_log_once() {
+    a_host_warning_reaches_lightds_log_once("worker");
+}
+
 macro_rules! all_hosts {
     ($($name:ident),* $(,)?) => {$(
         mod $name {
@@ -773,6 +841,7 @@ macro_rules! all_hosts {
 }
 
 all_hosts!(
+    create_reports_startup_progress_to_a_client_that_asks,
     slow_writer_holds_back_output_instead_of_losing_it,
     create_relays_io_and_scrubs_host_environment,
     reattach_redraws_before_revoking_previous_writer,
@@ -974,7 +1043,7 @@ impl Pty {
             command.pre_exec(move || {
                 if libc::setsid() == -1
                     || libc::ioctl(0, libc::TIOCSCTTY as libc::c_ulong, 0) == -1
-                    || id_fd.is_some_and(|fd| libc::dup2(fd, 9) == -1)
+                    || id_fd.is_some_and(|fd| inherit(fd, 9) == -1)
                 {
                     return Err(std::io::Error::last_os_error());
                 }
@@ -985,9 +1054,18 @@ impl Pty {
     }
 
     fn wait_for(&self, token: &str) {
-        until(token, || {
-            String::from_utf8_lossy(&self.output.lock().unwrap()).contains(token)
-        });
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let output = String::from_utf8_lossy(&self.output.lock().unwrap()).into_owned();
+            if output.contains(token) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {token}; the terminal shows {output:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     fn type_keys(&mut self, keys: &[u8]) {
@@ -1080,8 +1158,27 @@ fn concurrent_lights_share_the_lightd_one_of_them_starts() {
     let daemon = Daemon::absent("dedicated");
     let mut ptys: Vec<Pty> = (0..4).map(|_| Pty::open()).collect();
     let clients: Vec<Child> = ptys.iter().map(|pty| pty.spawn(&daemon, &[], None)).collect();
-    for pty in &ptys {
-        pty.wait_for("ready size 77x22");
+    let ready = |pty: &Pty| String::from_utf8_lossy(&pty.output.lock().unwrap()).contains("ready size 77x22");
+    let deadline = Instant::now() + WAIT;
+    while !ptys.iter().all(ready) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if !ptys.iter().all(ready) {
+        let mut report = String::new();
+        for (pty, mut client) in ptys.iter().zip(clients) {
+            let running = client.try_wait().unwrap().is_none();
+            let _ = client.kill();
+            let output = client.wait_with_output().unwrap();
+            report += &format!(
+                "\nready={} running={running} {} terminal={:?} stderr={:?}",
+                ready(pty),
+                output.status,
+                String::from_utf8_lossy(&pty.output.lock().unwrap()),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        let log = fs::read_to_string(daemon.dir.join("lightd.log")).unwrap_or_default();
+        panic!("not every light started:{report}\nlightd.log: {log}");
     }
     let mut numbers: Vec<_> = daemon.list().iter().map(|session| session["number"].as_u64()).collect();
     numbers.sort();
@@ -1136,6 +1233,14 @@ fn cli_new_detach_key_and_attach(model: &str) {
     let mut id = String::new();
     id_reader.read_to_string(&mut id).unwrap();
     let id = id.trim_end().to_owned();
+    if id.is_empty() {
+        let output = finish(client);
+        panic!(
+            "light gave no id: {} {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
     pty.wait_for(r#"ready size 77x22 argv=["--flag","two words"]"#);
     pty.type_keys(b"abc\r");
     pty.wait_for("echo:abc");
@@ -1481,4 +1586,14 @@ fn cli_client_follows_a_crash_relaunch() {
     pty.wait_for(r#"history ["noted"]"#);
     pty.type_keys(b"exit 6\r");
     assert_eq!(finish(client).status.code(), Some(6));
+}
+
+/// Makes `fd` the child's `target`. dup2 onto itself is a no-op that leaves FD_CLOEXEC set, so the
+/// child would lose the descriptor whenever the test's socket happens to already be `target`.
+fn inherit(fd: RawFd, target: RawFd) -> libc::c_int {
+    if fd == target {
+        unsafe { libc::fcntl(fd, libc::F_SETFD, 0) }
+    } else {
+        unsafe { libc::dup2(fd, target) }
+    }
 }

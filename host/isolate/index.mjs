@@ -39,8 +39,9 @@ function info(file) {
 let installed;
 
 // sessionOf() -> session id of the running code, or undefined for host code. `shared` lists extra absolute
-// directories whose modules every session shares (Pi's own @earendil-works packages always are).
-export async function installExtensionIsolation({ sessionOf, shared = [] } = {}) {
+// directories whose modules every session shares (Pi's own @earendil-works packages always are). loading(file), if
+// given, hears of each extension a session loads, before it loads.
+export async function installExtensionIsolation({ sessionOf, shared = [], loading } = {}) {
   if (installed) throw new Error('installExtensionIsolation() was already called');
   if (typeof sessionOf !== 'function') throw new TypeError('installExtensionIsolation needs sessionOf()');
   checkNodeFlags();
@@ -66,7 +67,12 @@ export async function installExtensionIsolation({ sessionOf, shared = [] } = {})
   installExtensionImporter(
     (resolvedPath, cacheToken) => {
       const sid = sessionOf();
-      return sid ? vmLoader.loadFactory(sid, resolvedPath, cacheToken) : undefined;
+      if (!sid) return undefined;
+      // Progress is never worth a load.
+      try {
+        loading?.(resolvedPath);
+      } catch {}
+      return vmLoader.loadFactory(sid, resolvedPath, cacheToken);
     },
     {
       // A session's /reload clears Pi's extension cache: only that session's cached factories go.

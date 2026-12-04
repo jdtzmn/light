@@ -31,7 +31,11 @@ export default function setup() {
       });
     const start = async () => {
       if (flag !== -1 && (await claim(transcript, true))) process.exit(0);
-      say(`ready ${size()} argv=${JSON.stringify(argv)}`);
+      // STUB_PROGRESS=a,b reports those extension loads and then writes nothing until input; input `late`
+      // reports one more, silently.
+      const loads = process.env.STUB_PROGRESS?.split(',') ?? [];
+      for (const [i, name] of loads.entries()) session.progress({ index: i + 1, name });
+      if (!loads.length) say(`ready ${size()} argv=${JSON.stringify(argv)}`);
       if (fs.existsSync(transcript))
         say(`history ${JSON.stringify(fs.readFileSync(transcript, 'utf8').split('\n').filter(Boolean))}`);
     };
@@ -47,6 +51,7 @@ export default function setup() {
         const [command, arg] = line.split(' ');
         line = '';
         if (command === 'exit') process.exit(Number(arg));
+        else if (command === 'late') session.progress({ index: 3, name: 'late' });
         else if (command === 'env') {
           const env = Object.fromEntries(
             Object.entries(process.env).filter(

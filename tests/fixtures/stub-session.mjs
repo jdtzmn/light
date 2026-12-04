@@ -62,7 +62,13 @@ parentPort.on('message', message => {
 });
 
 if (flag !== -1 && (await claim(transcript, true))) process.exit(0);
-say(`ready ${size()} argv=${JSON.stringify(argv)}`);
+// STUB_WARNING=text is a warning, as when Light cannot watch Pi's loads.
+if (process.env.STUB_WARNING) parentPort.postMessage({ type: 'warning', message: process.env.STUB_WARNING });
+// STUB_PROGRESS=a,b reports those extension loads and then writes nothing until input; input `late` reports
+// one more, silently.
+const loads = process.env.STUB_PROGRESS?.split(',') ?? [];
+for (const [i, name] of loads.entries()) parentPort.postMessage({ type: 'progress', index: i + 1, name });
+if (!loads.length) say(`ready ${size()} argv=${JSON.stringify(argv)}`);
 if (fs.existsSync(transcript))
   say(`history ${JSON.stringify(fs.readFileSync(transcript, 'utf8').split('\n').filter(Boolean))}`);
 
@@ -76,6 +82,7 @@ process.stdin.on('data', chunk => {
     const [command, arg] = line.split(' ');
     line = '';
     if (command === 'exit') process.exit(Number(arg));
+    else if (command === 'late') parentPort.postMessage({ type: 'progress', index: 3, name: 'late' });
     else if (command === 'env') {
       const env = Object.fromEntries(
         Object.entries(process.env).filter(

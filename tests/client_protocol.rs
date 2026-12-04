@@ -148,8 +148,13 @@ impl Pty {
                 if libc::setsid() == -1 || libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY as libc::c_ulong, 0) == -1 {
                     return Err(io::Error::last_os_error());
                 }
+                // dup2 onto itself would leave FD_CLOEXEC set, losing the descriptor at exec.
                 if let Some(fd) = notification
-                    && libc::dup2(fd, NOTIFY_FD) == -1
+                    && (if fd == NOTIFY_FD {
+                        libc::fcntl(fd, libc::F_SETFD, 0)
+                    } else {
+                        libc::dup2(fd, NOTIFY_FD)
+                    }) == -1
                 {
                     return Err(io::Error::last_os_error());
                 }
@@ -409,6 +414,100 @@ fn new_keeps_argv_and_bytes_sizes_and_id_notification_separate() {
     pty.assert_restored(saved);
     let cleanup = pty.output_through(b"\x1b[?7;25h");
     assert!(cleanup.windows(8).any(|bytes| bytes == b"\x1b[?2031l"));
+}
+
+#[test]
+fn new_shows_startup_progress_until_the_first_output() {
+    let broker = Broker::fixture();
+    let mut pty = Pty::open();
+    let saved = pty.mode();
+    let client = pty.spawn(&mut broker.client(&[]), None);
+    let (mut socket, request) = broker.request();
+    assert_eq!((&request["op"], &request["progress"]), (&json!("create"), &json!(true)));
+    // Until the grant, light is still starting; after it, Pi is.
+    pty.output_through("Starting light…".as_bytes());
+    grant(&mut socket);
+    pty.output_through("Loading Pi…".as_bytes());
+    send(
+        &mut socket,
+        json!({"op":"progress", "epoch":42, "index":3, "name":"alpha\x1b[2J"}),
+    );
+    let line = "Loading extensions (3) · alpha[2J".as_bytes();
+    pty.output_through(line);
+    send(
+        &mut socket,
+        json!({"op":"output", "epoch":42, "data":STANDARD.encode(b"screen>")}),
+    );
+    // The spinner's line is erased before the first output and never drawn again.
+    assert!(pty.output_through(b"screen>").ends_with(b"\r\x1b[2Kscreen>"));
+    send(
+        &mut socket,
+        json!({"op":"progress", "epoch":42, "index":4, "name":"late"}),
+    );
+    send(&mut socket, json!({"op":"exit", "code":0}));
+    code(client.finish(), 0);
+    pty.assert_restored(saved);
+    let cleanup = pty.output_through(b"\x1b[?7;25h");
+    assert!(!cleanup.windows(4).any(|bytes| bytes == b"late"));
+}
+
+#[test]
+fn resizes_while_a_new_session_starts_are_harmless() {
+    let broker = Broker::fixture();
+    let pty = Pty::open();
+    let client = pty.spawn(&mut broker.client(&[]), None);
+    let pid = client.pid();
+    let winch = || {
+        for _ in 0..20 {
+            unsafe { libc::kill(pid, libc::SIGWINCH) };
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    // Mid-exchange: before the hello reply, and before the grant.
+    let mut socket = broker.accept();
+    assert_eq!(receive(&mut socket), json!({"op":"hello", "version":1}));
+    winch();
+    send(&mut socket, json!({"op":"hello", "version":1}));
+    assert_eq!(receive(&mut socket)["op"], "create");
+    winch();
+    grant(&mut socket);
+    send(
+        &mut socket,
+        json!({"op":"output", "epoch":42, "data":STANDARD.encode(b"screen>")}),
+    );
+    send(&mut socket, json!({"op":"exit", "code":0}));
+    code(client.finish(), 0);
+}
+
+#[test]
+fn ctrl_c_while_lightd_starts_erases_the_spinner() {
+    let broker = Broker::fixture();
+    // `light` starts the lightd beside it; this one never listens.
+    let bin = broker.dir.join("bin");
+    DirBuilder::new().create(&bin).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_light"), bin.join("light")).unwrap();
+    fs::write(bin.join("lightd"), "#!/bin/sh\nexec sleep 5\n").unwrap();
+    fs::set_permissions(bin.join("lightd"), Permissions::from_mode(0o755)).unwrap();
+    let mut pty = Pty::open();
+    let mut command = Command::new(bin.join("light"));
+    command
+        .env_clear()
+        .env("LIGHT_SOCKET", broker.dir.join("absent/s"))
+        .current_dir(&broker.dir)
+        .stderr(Stdio::piped());
+    let client = pty.spawn(&mut command, None);
+    pty.output_through("Starting light…".as_bytes());
+    // The terminal is not raw yet, so this is SIGINT.
+    pty.master.write_all(b"\x03").unwrap();
+    let output = client.finish();
+    assert_eq!(
+        output.status.code(),
+        Some(130),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // The last thing on the terminal erases the spinner's line.
+    until(|| pty.output.lock().unwrap().ends_with(b"\r\x1b[2K"));
 }
 
 #[test]

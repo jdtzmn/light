@@ -1,7 +1,9 @@
 // Stand-in for host/light-host.mjs in broker tests: a line-oriented terminal program plus the
 // LIGHT_HOST_CONTROL socket with canned replies. Input lines: `exit N`, `env`, `size`, `flood N`, `claim FILE`, `keep FILE`;
 // anything else is echoed back as `echo:<line>`. Like Pi's host, it claims its `--session FILE` on its `events`
-// stream before it starts, and ends quietly if another session has the file.
+// stream before it starts, and ends quietly if another session has the file. STUB_PROGRESS=a,b reports those
+// extension loads on `events` requests and then writes nothing until input; input `late` reports one more, silently.
+// STUB_WARNING=text is a warning on every `events` request.
 import net from 'node:net';
 
 const control = process.env.LIGHT_HOST_CONTROL;
@@ -31,6 +33,9 @@ const server = net.createServer(socket => {
     const message = JSON.parse(request.slice(0, request.indexOf('\n')));
     const { op } = message;
     if (op === 'events') {
+      const names = process.env.STUB_PROGRESS?.split(',') ?? [];
+      socket.write(names.map((name, i) => `${JSON.stringify({ progress: { index: i + 1, name } })}\n`).join(''));
+      if (process.env.STUB_WARNING) socket.write(`${JSON.stringify({ warning: process.env.STUB_WARNING })}\n`);
       events.add(socket);
       socket.on('close', () => events.delete(socket));
       socket.write(backlog.splice(0).join(''));
@@ -63,7 +68,7 @@ server.listen(control, async () => {
   const file = argv.indexOf('--session');
   if (file !== -1 && (await claim(argv[file + 1], true))) process.exit(0);
   process.stdin.setRawMode(true);
-  say(`ready ${size()} argv=${JSON.stringify(argv)}`);
+  if (!process.env.STUB_PROGRESS) say(`ready ${size()} argv=${JSON.stringify(argv)}`);
 });
 
 process.stdout.on('resize', () => say(size()));
@@ -78,7 +83,9 @@ process.stdin.on('data', chunk => {
     const [command, arg] = line.split(' ');
     line = '';
     if (command === 'exit') process.exit(Number(arg));
-    else if (command === 'env') {
+    else if (command === 'late') {
+      for (const socket of events) socket.write(`${JSON.stringify({ progress: { index: 3, name: 'late' } })}\n`);
+    } else if (command === 'env') {
       const env = Object.fromEntries(
         Object.entries(process.env).filter(
           ([key]) =>

@@ -82,6 +82,17 @@ const HEAD = 'async function loadExtensionModule(extensionPath, cacheToken) {\n'
 const INSERT =
   '    const lightFactory = await globalThis[Symbol.for("light.extensionImporter")]?.(extensionPath, cacheToken); if (lightFactory) return lightFactory;\n';
 
+// Pi's bundle (dist/bundle), which the dedicated and worker hosts run, inlines the same function minified into a
+// chunk with a hashed name. Those hosts only watch the loads, for startup progress, so a Pi upgrade that changes this
+// text costs the progress but never the start: installBundleImporter() says whether it found the text.
+export const BUNDLE_PREIMAGE =
+  'async function loadExtensionModule(extensionPath,cacheToken){if(isCurrentCacheToken(cacheToken)){let cachedFactory=extensionCache.get(extensionPath);if(cachedFactory)return cachedFactory}let createJitiImpl=await getCreateJiti(),resolutionOptions=usesEmbeddedModules?{virtualModules:await getVirtualModules(),tryNative:!1}:isTypeScriptSourceRuntime?{virtualModules:await getVirtualModules(),tsconfigPaths:!0}:{alias:getAliases()},factory=await createJitiImpl(import.meta.url,{moduleCache:!1,...resolutionOptions}).import(canonicalizePath(extensionPath),{default:!0});if(typeof factory=="function")return isCurrentCacheToken(cacheToken)&&extensionCache.set(extensionPath,factory),factory}';
+const BUNDLE_HEAD = 'async function loadExtensionModule(extensionPath,cacheToken){';
+const BUNDLE_INSERT =
+  'const lightFactory=await globalThis[Symbol.for("light.extensionImporter")]?.(extensionPath,cacheToken);if(lightFactory)return lightFactory;';
+export const BUNDLE_DRIFT =
+  "Pi's bundled loadExtensionModule does not match the text Light patches, so new sessions show no extension progress; Pi changed and host/isolate/extension-importer.mjs needs updating";
+
 // The loader lives next to the package's "import" entry (the only condition it exports).
 export function loaderFileUrl() {
   return new URL('./core/extensions/loader.js', import.meta.resolve('@earendil-works/pi-coding-agent')).href;
@@ -121,4 +132,48 @@ export function installExtensionImporter(importer, { loaderUrl = loaderFileUrl()
       return result;
     },
   });
+}
+
+// The patched bundle source, or undefined unless it holds BUNDLE_PREIMAGE and no other loadExtensionModule.
+export function patchBundleSource(source) {
+  const start = source.indexOf(BUNDLE_PREIMAGE);
+  if (start === -1 || source.indexOf(BUNDLE_HEAD) !== start || source.indexOf(BUNDLE_HEAD, start + 1) !== -1)
+    return undefined;
+  const body = start + BUNDLE_HEAD.length;
+  return source.slice(0, body) + BUNDLE_INSERT + source.slice(body);
+}
+
+// Calls loading(resolvedPath) as Pi's bundle under bundleUrl starts each extension load, and Pi loads it as usual.
+// Returns patched(): whether a chunk has been patched, final once the bundle's index.js is imported (it imports the
+// loader's chunk).
+export function installBundleImporter(loading, bundleUrl) {
+  globalThis[IMPORTER_SYMBOL] = resolvedPath => {
+    try {
+      loading(resolvedPath);
+    } catch {}
+  };
+  let patched = false;
+  registerHooks({
+    load(url, context, next) {
+      const result = next(url, context);
+      if (patched || !url.startsWith(bundleUrl) || result.source == null) return result;
+      // Progress is never worth a start: on any surprise, Pi gets its chunk as it was and patched() stays false.
+      try {
+        const { source } = result;
+        // Search the bytes first: decoding every chunk would cost megabytes of strings. An earlier hook may
+        // hand back a string, a view or a plain ArrayBuffer.
+        const bytes =
+          typeof source === 'string'
+            ? source
+            : ArrayBuffer.isView(source)
+              ? Buffer.from(source.buffer, source.byteOffset, source.byteLength)
+              : Buffer.from(source);
+        if (!bytes.includes(BUNDLE_HEAD)) return result;
+        const text = patchBundleSource(String(bytes));
+        if (text) [result.source, patched] = [text, true];
+      } catch {}
+      return result;
+    },
+  });
+  return () => patched;
 }

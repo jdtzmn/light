@@ -1,3 +1,4 @@
+use super::client_progress::Spinner;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use light::wire;
 use serde_json::json;
@@ -25,7 +26,7 @@ extern "C" fn signal(signum: libc::c_int) {
     }
 }
 
-fn install_signals() -> io::Result<()> {
+pub(super) fn install_signals() -> io::Result<()> {
     // This runs only in the interactive CLI process, before touching termios.
     let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
     action.sa_sigaction = signal as *const () as usize;
@@ -48,6 +49,20 @@ fn install_signals() -> io::Result<()> {
 pub(super) struct Terminal(File);
 
 type Size = (u16, u16);
+
+/// Writes to the terminal, whose fd is non-blocking, waiting for room up to IO_TIMEOUT.
+pub(super) struct TtyWriter(File);
+
+impl Write for TtyWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        write_until(&mut self.0, bytes, IO_TIMEOUT, false)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 
 impl Terminal {
     pub(super) fn open() -> io::Result<Self> {
@@ -98,6 +113,11 @@ impl Terminal {
         let mut size: libc::winsize = unsafe { std::mem::zeroed() };
         checked(unsafe { libc::ioctl(self.0.as_raw_fd(), libc::TIOCGWINSZ, &mut size) })?;
         Ok((size.ws_col, size.ws_row))
+    }
+
+    /// Another handle on the terminal, for the startup spinner.
+    pub(super) fn writer(&self) -> io::Result<TtyWriter> {
+        self.0.try_clone().map(TtyWriter)
     }
 
     pub(super) fn size(&self) -> io::Result<Size> {
@@ -162,7 +182,13 @@ fn set_termios(fd: RawFd, mode: &libc::termios) -> io::Result<()> {
     result.and(unmask)
 }
 
-pub(super) fn run(mut tty: Terminal, size: Size, socket: UnixStream, epoch: u64) -> io::Result<u8> {
+pub(super) fn run(
+    mut tty: Terminal,
+    size: Size,
+    socket: UnixStream,
+    epoch: u64,
+    spinner: Option<Spinner<TtyWriter>>,
+) -> io::Result<u8> {
     install_signals()?;
     socket.set_nonblocking(true)?;
     let result = {
@@ -175,6 +201,7 @@ pub(super) fn run(mut tty: Terminal, size: Size, socket: UnixStream, epoch: u64)
             frame_started: None,
             keys: DetachKey::default(),
             detaching: false,
+            spinner,
         }
         .run()
     };
@@ -189,6 +216,14 @@ pub(super) fn run(mut tty: Terminal, size: Size, socket: UnixStream, epoch: u64)
     }
 }
 
+/// The exit status for the signal that stopped this client, if one has.
+pub(super) fn interrupted() -> Option<u8> {
+    match STOP.load(Relaxed) {
+        0 => None,
+        signum => Some((128 + signum) as u8),
+    }
+}
+
 struct Relay<'a> {
     socket: UnixStream,
     tty: &'a mut File,
@@ -197,6 +232,8 @@ struct Relay<'a> {
     frame_started: Option<Instant>,
     keys: DetachKey,
     detaching: bool,
+    /// Shown until Pi's first output.
+    spinner: Option<Spinner<TtyWriter>>,
 }
 
 /// Ctrl-\ then d detaches; Ctrl-\ twice sends one Ctrl-\; Ctrl-\ then anything else sends both.
@@ -272,7 +309,22 @@ impl Relay<'_> {
                     let bytes = STANDARD
                         .decode(data)
                         .map_err(|_| super::protocol("invalid base64 output"))?;
+                    // Dropping the spinner erases it, so it never mixes with Pi's screen.
+                    self.spinner = None;
                     write_until(self.tty, &bytes, IO_TIMEOUT, true)?;
+                }
+                // A new session's extension starting, before its first output.
+                Some("progress") => {
+                    if frame["epoch"].as_u64() != Some(self.epoch) {
+                        return Err(super::protocol("unexpected attachment epoch"));
+                    }
+                    let (Some(index), Some(name)) = (frame["index"].as_u64(), frame["name"].as_str()) else {
+                        return Err(super::protocol("invalid progress"));
+                    };
+                    if let Some(spinner) = self.spinner.as_mut() {
+                        let name: String = name.chars().filter(|c| !c.is_control()).collect();
+                        spinner.step(format!("Loading extensions ({index}) · {name}"));
+                    }
                 }
                 Some("ok") if self.detaching => return Ok(0),
                 // The session's host crashed and was relaunched: later frames carry the new epoch.
@@ -316,7 +368,13 @@ impl Read for Relay<'_> {
                 if next.0 != 0 && next.1 != 0 && next != self.size {
                     self.send(json!({"op":"resize", "epoch":self.epoch, "cols":next.0, "rows":next.1}))?;
                     self.size = next;
+                    if let Some(spinner) = self.spinner.as_mut() {
+                        spinner.resize(next.0);
+                    }
                 }
+            }
+            if let Some(spinner) = self.spinner.as_mut() {
+                spinner.tick(Instant::now());
             }
             let mut fds = [poll_fd(&self.socket, libc::POLLIN), poll_fd(self.tty, libc::POLLIN)];
             poll(&mut fds)?;
@@ -379,7 +437,7 @@ fn write_until(fd: &mut (impl Write + AsRawFd), mut bytes: &[u8], timeout: Durat
     Ok(())
 }
 
-fn check_stop() -> io::Result<()> {
+pub(super) fn check_stop() -> io::Result<()> {
     if STOP.load(Relaxed) == 0 {
         Ok(())
     } else {

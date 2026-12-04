@@ -23,10 +23,14 @@ The default host is **one dedicated Pi Node process per session, on its own PTY,
 
 - Socket: `$LIGHT_SOCKET`, else `$XDG_RUNTIME_DIR/light/light.sock`, else `/tmp/light-<uid>/light.sock` (dir 0700).
 - Frames: 4-byte big-endian length + JSON, max 1 MiB (`src/wire.rs`).
-- Messages: `hello{version:1}` → `hello{version:1,model}` (the daemon's host model); `create{cwd,env,argv,cols,rows}` →
+- Messages: `hello{version:1}` → `hello{version:1,model}` (the daemon's host model); `create{cwd,env,argv,cols,rows,progress?}` →
   `grant{id,epoch,hostPid}`; `attach{id,cols,rows}`; `input{epoch,data(base64)}` / `output{epoch,data(base64)}`;
   `resize{cols,rows}`; `list` → `{sessions:[{id,number,name,cwd,model,age,attached,renderer,activity,hostPid,reason?}]}`;
   `ok`, `error{message}`, `revoke{epoch,reason}`, `exit{code}`.
+- Startup progress: a `create` with `progress:true` (sent by `light`, which shows a spinner on a TTY) also gets
+  `progress{epoch,index,name}` for each extension the new session loads, `index` counting from 1 (no total), from
+  after the `grant` until the session's first `output`. A client that did not ask never gets it, nor does an attach.
+  A broker may skip a step: a host repeats only the latest one to a late listener.
 - Sessions: `number` counts from 1 per `lightd` run and is never reused while it runs; `name` is the Pi `-n`/`--name`
   from argv (or null); `age` is seconds since create. The `id` of `attach`, `status`, `detach`, `nap`, `wake` and `kill`
   is a reference, matched as an exact id, then a number, a name, a cwd basename and a non-empty id prefix: the first
@@ -68,8 +72,8 @@ The default host is **one dedicated Pi Node process per session, on its own PTY,
 holding at most `LIGHT_SESSIONS_PER_HOST` (default 5) sessions as Node workers. A new shard starts when every shard is
 full; an empty shard stops. Protocol on the shard's `LIGHT_HOST_CONTROL` is documented at the top of
 `host/worker-host.mjs`: `spawn` creates, one long-lived `attach` connection per session carries terminal bytes, `resize`
-is a control op, other control ops name their `session`, and `wait` streams `{relaunch:{session,args}}` and `{claim}` lines then the exit
-code. `hostPid` in grants and `list` is the shard pid. If a shard process dies, each of its sessions whose Pi session
+is a control op, other control ops name their `session`, and `wait` streams `{relaunch:{session,args}}`, `{claim}`,
+`{progress:{index,name}}` and `{warning}` (logged once by `lightd`) lines, then the exit code. `hostPid` in grants and `list` is the shard pid. If a shard process dies, each of its sessions whose Pi session
 file exists is relaunched into one new shard with its reported `--session <file>` argv; its writer gets a new `grant`
 (higher epoch, `light` follows it) and a cleared screen, and input sent under the old epoch is dropped. Sessions
 without a session file exit with the shard's status (128+signal). There is no idle relaunch.
@@ -89,6 +93,9 @@ session ends, until `lightd` exits. If the spare fails to start or dies while em
 with env:
 - `LIGHT_HOST_CONTROL=<unix socket path>` — host listens; one NDJSON request per connection:
   `{op:"status"|"redraw"|"nap"|"wake"|"focus"|"quit"}` → `{ok, renderer:"starting"|"awake"|"napped", activity:"idle"|"working"|"blocked"|"error", reason?}`.
+  `{op:"events"}` stays open until the host exits and streams NDJSON lines with one top-level key: the broker opens
+  it as soon as the host listens and reads `{claim}` (see above), `{progress:{index,name}}` while Pi loads extensions,
+  and `{warning}` (logged once by `lightd`).
 - Broker strips all client-supplied `LIGHT_*` and `OSC7577_TOKEN` from the create env.
 - Fixture env names: `PI_TEST_CONTROL`, `PI_TEST_DIALOG` (`answer|abort|timeout`), `PI_TEST_DIALOG_MS` (fixture also accepts `LIGHT_TEST_*` aliases for direct runs).
 

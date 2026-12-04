@@ -13,9 +13,10 @@ const stockCli = new URL('../node_modules/@earendil-works/pi-coding-agent/dist/b
 
 const ready = (tty, label) =>
   tty.waitForScreen(`${label} ready`, screen => has(screen, 'FIXTURE-READY'), { ms: 20000 });
+// The shell creates the file before echo writes to it: an empty file has no lines yet.
 const log = cwd => {
   const file = join(cwd, 'bash.log');
-  return existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n') : [];
+  return existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean) : [];
 };
 
 // Both sessions start the same `!` command; a quits while both run. Returns what each command got to write.
