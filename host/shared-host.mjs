@@ -14,7 +14,8 @@ import { createServer } from 'node:net';
 import { Readable, Writable } from 'node:stream';
 import tty from 'node:tty';
 import { pathToFileURL } from 'node:url';
-import { installDetachedChildren, shellFileUrl } from './detached-children.mjs';
+import { installDetachedChildren } from './detached-children.mjs';
+import { PATCHES, patchFileUrl } from './pi-patches.mjs';
 import { installExtensionIsolation } from './isolate/index.mjs';
 import { installSessionShims } from './session-shims.mjs';
 
@@ -29,7 +30,7 @@ const isolation = await installExtensionIsolation({
 });
 // However the host ends, every session's bash commands end with it, as each Pi's own shutdown would end its own.
 // Loading shell.js now also refuses to start on a Pi whose tracking changed, rather than at the first session.
-const { killTrackedDetachedChildren } = await import(shellFileUrl());
+const { killTrackedDetachedChildren } = await import(patchFileUrl(PATCHES.trackedDetachedChildPids));
 process.on('exit', () => als.exit(killTrackedDetachedChildren));
 
 // LIGHT_SHARED_SESSION swaps in another per-session program (the broker tests' stub).

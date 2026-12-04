@@ -3,7 +3,11 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { PREIMAGE, loaderFileUrl, patchLoaderSource } from '../isolate/extension-importer.mjs';
+import { PATCHES, patchFileUrl, patchSource } from '../pi-patches.mjs';
+
+const loaderUrl = patchFileUrl(PATCHES.loadExtensionModule);
+const patchLoader = (source, file) =>
+  patchSource(source, [PATCHES.loadExtensionModule, PATCHES.clearExtensionCache], file).source;
 
 const child = fileURLToPath(new URL('./fixtures/isolate/importer-child.mjs', import.meta.url));
 // One child process: registerHooks must run before Pi's loader is imported.
@@ -30,26 +34,26 @@ test('shared extensionCache is bypassed by and not populated with importer facto
 });
 
 test('installed Pi loader matches the preimage and is patched before the cache check', () => {
-  const source = fs.readFileSync(new URL(loaderFileUrl()), 'utf8');
-  assert.ok(source.includes(PREIMAGE));
-  const patched = patchLoaderSource(source);
+  const source = fs.readFileSync(new URL(loaderUrl), 'utf8');
+  assert.ok(source.includes(PATCHES.loadExtensionModule.preimage));
+  const patched = patchLoader(source, loaderUrl);
   const at = patched.indexOf('light.extensionImporter');
   assert.ok(at > 0 && at < patched.indexOf('isCurrentCacheToken(cacheToken)) {\n        const cachedFactory'));
 });
 
 test('altered loadExtensionModule throws a clear error', () => {
-  const source = fs.readFileSync(new URL(loaderFileUrl()), 'utf8');
+  const source = fs.readFileSync(new URL(loaderUrl), 'utf8');
   const altered = source.replace('moduleCache: false,', 'moduleCache: true,');
   assert.throws(
-    () => patchLoaderSource(altered, 'file:///x/loader.js'),
+    () => patchLoader(altered, 'file:///x/loader.js'),
     /file:\/\/\/x\/loader\.js: loadExtensionModule does not match .* Pi changed/,
   );
   assert.throws(
-    () => patchLoaderSource(source.replace('async function loadExtensionModule', 'async function other'), 'f'),
+    () => patchLoader(source.replace('async function loadExtensionModule', 'async function other'), 'f'),
     /Pi changed/,
   );
   assert.throws(
-    () => patchLoaderSource(source.replace('extensionCacheGeneration++;', 'extensionCacheGeneration += 1;'), 'f'),
+    () => patchLoader(source.replace('extensionCacheGeneration++;', 'extensionCacheGeneration += 1;'), 'f'),
     /f: clearExtensionCache does not match .* Pi changed/,
   );
 });

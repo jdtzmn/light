@@ -19,8 +19,10 @@ if (process.argv[2] === 'install-only') {
 
 const als = new AsyncLocalStorage();
 const isolation = await installExtensionIsolation({ sessionOf: () => als.getStore() });
-const { loaderFileUrl } = await import('../../../isolate/extension-importer.mjs');
-const { clearExtensionCache, loadExtensions, loadExtensionsCached } = await import(loaderFileUrl());
+const { PATCHES, patchFileUrl } = await import('../../../pi-patches.mjs');
+const { clearExtensionCache, loadExtensions, loadExtensionsCached } = await import(
+  patchFileUrl(PATCHES.loadExtensionModule)
+);
 const vmLoader = await import('../../../isolate/vm-loader.mjs');
 
 const exitLog = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'light-isolate-')), 'exit.log');

@@ -1,12 +1,15 @@
 // Child for detached-children.test.mjs: the load hook must be installed before Pi's shell.js is imported, so
 // the checks run in a fresh process. Drives Pi's own bash backend in two stores and prints one JSON object.
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { installDetachedChildren, shellFileUrl } from '../../../detached-children.mjs';
+import { installDetachedChildren } from '../../../detached-children.mjs';
+import { PATCHES, patchFileUrl } from '../../../pi-patches.mjs';
+
+const shellUrl = patchFileUrl(PATCHES.trackedDetachedChildPids);
 
 const als = new AsyncLocalStorage();
 const set = installDetachedChildren(() => als.getStore());
-const { killTrackedDetachedChildren, trackDetachedChildPid } = await import(shellFileUrl());
-const { createLocalBashOperations } = await import(new URL('../core/tools/bash.js', shellFileUrl()).href);
+const { killTrackedDetachedChildren, trackDetachedChildPid } = await import(shellUrl);
+const { createLocalBashOperations } = await import(new URL('../core/tools/bash.js', shellUrl).href);
 
 const bash = createLocalBashOperations();
 const [a, b, c] = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];

@@ -6,14 +6,15 @@ const control = process.env.LIGHT_HOST_CONTROL;
 const EVENTS_TIMEOUT = 5000;
 
 if (control) {
-  const { BUNDLE_DRIFT, installBundleImporter } = await import('./isolate/extension-importer.mjs');
+  const { installBundleImporter } = await import('./isolate/extension-importer.mjs');
+  const { PATCHES } = await import('./pi-patches.mjs');
   const { HostController } = await import('./controller.mjs');
   const controller = new HostController();
-  const patched = installBundleImporter(file => controller.loading(file), bundle);
+  const patched = installBundleImporter(file => controller.loading(file));
   // Same chunk as the CLI's main, so wrapping its prototype sees the instance main() creates.
   const pi = await import(`${bundle}index.js`);
   const { InteractiveMode } = pi;
-  if (!patched()) controller.warning = BUNDLE_DRIFT;
+  if (!patched()) controller.warning = PATCHES.bundleLoadExtensionModule.warning;
   // Set by lightd, which reads the claims on the events stream; Pi's own children do not inherit it.
   if (process.env.LIGHT_HOST_CLAIMS === '1') {
     const { SessionClaims, installClaims } = await import('./session-claim.mjs');

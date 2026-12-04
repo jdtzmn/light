@@ -7,8 +7,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { PREIMAGE, loaderFileUrl } from '../isolate/extension-importer.mjs';
 import { REQUIRED_NODE_FLAGS } from '../isolate/index.mjs';
+import { mismatch, PATCHES, patchFileUrl } from '../pi-patches.mjs';
 
 const child = fileURLToPath(new URL('./fixtures/isolate/differential-child.mjs', import.meta.url));
 const runChild = (flags, ...args) =>
@@ -105,7 +105,8 @@ test('closing a session drains its resources and drops its registry', () => {
 });
 
 test('installed Pi still matches the patch preimage', () => {
-  assert.ok(fs.readFileSync(new URL(loaderFileUrl()), 'utf8').includes(PREIMAGE));
+  const loader = fs.readFileSync(new URL(patchFileUrl(PATCHES.loadExtensionModule)), 'utf8');
+  assert.equal(mismatch(loader, PATCHES.loadExtensionModule), undefined);
 });
 
 test('installing without the required Node flags fails clearly', () => {
