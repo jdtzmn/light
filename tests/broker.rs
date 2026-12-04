@@ -1112,15 +1112,19 @@ impl Pty {
     }
 
     fn wait_for(&self, token: &str) {
+        self.wait_until(token, |output| output.contains(token));
+    }
+
+    fn wait_until(&self, what: &str, done: impl Fn(&str) -> bool) {
         let deadline = Instant::now() + WAIT;
         loop {
             let output = String::from_utf8_lossy(&self.output.lock().unwrap()).into_owned();
-            if output.contains(token) {
+            if done(&output) {
                 return;
             }
             assert!(
                 Instant::now() < deadline,
-                "timed out waiting for {token}; the terminal shows {output:?}"
+                "timed out waiting for {what}; the terminal shows {output:?}"
             );
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -1325,8 +1329,9 @@ fn final_burst_reaches_the_terminal(model: &str) {
     pty.type_keys(b"burst 65536\r");
     let output = finish(client);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    // Line by line, as on a terminal the session ran on directly.
-    pty.wait_for(&format!("{}\r\n<burst-end>\r\n", "x".repeat(65536)));
+    // Line by line, as on a terminal the session ran on directly. A dedicated host's own PTY already adds a `\r`.
+    let lines = format!("{}\r\n<burst-end>\r\n", "x".repeat(65536));
+    pty.wait_until("the burst", |output| output.replace("\r\r\n", "\r\n").contains(&lines));
 }
 
 #[test]
