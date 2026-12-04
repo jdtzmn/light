@@ -51,7 +51,7 @@ export function installSessionShims(current) {
   childProcess.ChildProcess.prototype.spawn = function (options) {
     const session = current();
     if (!session) return spawn.call(this, options);
-    options = { ...options, cwd: options.cwd ?? session.cwd };
+    options = { ...options, cwd: cwdFor(session, options.cwd) };
     const stdio =
       typeof options.stdio === 'string' ? [options.stdio, options.stdio, options.stdio] : [...(options.stdio ?? [])];
     const terminal = [0, 1, 2].map(fd => isTerminal(stdio[fd], fd));
@@ -71,28 +71,39 @@ export function installSessionShims(current) {
       const session = current();
       if (!session) return original.call(this, file, ...rest);
       const args = name !== 'execSync' && Array.isArray(rest[0]) ? rest.shift() : [];
-      const options = { ...rest[0], cwd: rest[0]?.cwd ?? session.cwd };
+      const options = { ...rest[0], cwd: cwdFor(session, rest[0]?.cwd) };
       return name === 'execSync' ? original.call(this, file, options) : original.call(this, file, args, options);
     };
   }
   syncBuiltinESMExports();
 }
 
+// A child's cwd option, relative to the session's cwd as stock's is to the process's.
+function cwdFor(session, directory) {
+  if (directory == null) return session.cwd;
+  const relative = typeof directory === 'string' && directory !== '' && !path.isAbsolute(directory);
+  return relative && session.cwd !== undefined ? `${session.cwd}/${directory}` : directory;
+}
+
 // For a host whose sessions share one OS cwd (a worker thread cannot chdir at all, as in stock Node):
 // chdir moves only the calling session's cwd. Like the real one it lands on the resolved real path and
-// throws the same errors.
+// throws the same errors. The path is appended, not path.resolve()d, so `link/..` is the link target's
+// parent, as the OS has it.
 export function installSessionChdir(current) {
   const { chdir } = process;
+  const fail = code => Object.assign(new Error(code), { errno: -os.constants.errno[code], code });
   process.chdir = directory => {
     const session = current();
-    if (!session || typeof directory !== 'string') return chdir.call(process, directory);
+    if (session?.cwd === undefined || typeof directory !== 'string') return chdir.call(process, directory);
     let target;
     try {
-      target = realpathSync(path.resolve(session.cwd, directory));
-      if (!statSync(target).isDirectory())
-        throw Object.assign(new Error(), { errno: -os.constants.errno.ENOTDIR, code: 'ENOTDIR' });
+      if (directory === '') throw fail('ENOENT');
+      target = realpathSync.native(path.isAbsolute(directory) ? directory : `${session.cwd}/${directory}`);
+      if (!statSync(target).isDirectory()) throw fail('ENOTDIR');
       accessSync(target, constants.X_OK);
-    } catch ({ errno, code }) {
+    } catch (error) {
+      if (typeof error.errno !== 'number') throw error;
+      const { errno, code } = error;
       const message = `${code}: ${getSystemErrorMessage(errno)}, chdir '${session.cwd}' -> '${directory}'`;
       throw Object.assign(new Error(message), { errno, code, syscall: 'chdir', path: session.cwd, dest: directory });
     }
