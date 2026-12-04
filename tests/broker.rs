@@ -1214,6 +1214,14 @@ fn cli_new_detach_key_and_attach(model: &str) {
     let mut id = String::new();
     id_reader.read_to_string(&mut id).unwrap();
     let id = id.trim_end().to_owned();
+    if id.is_empty() {
+        let output = finish(client);
+        panic!(
+            "light gave no id: {} {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
     pty.wait_for(r#"ready size 77x22 argv=["--flag","two words"]"#);
     pty.type_keys(b"abc\r");
     pty.wait_for("echo:abc");
