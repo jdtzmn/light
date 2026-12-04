@@ -33,7 +33,12 @@ export default function fixture(pi) {
     record('session-start', { historyPath: ctx.sessionManager.getSessionFile(), hasUI: ctx.hasUI });
   });
   pi.on('agent_settled', () => record('settled'));
-  pi.on('session_shutdown', () => record('shutdown'));
+  pi.on('session_shutdown', () => {
+    record('shutdown');
+    // A Pi that never finishes quitting, which only a forced kill ends. Busy, since Pi stops waiting for a
+    // pending handler.
+    if (process.env.PI_TEST_SHUTDOWN === 'hang') for (const end = Date.now() + 60000; Date.now() < end; );
+  });
 
   pi.registerTool({
     name: 'fixture_dialog',
