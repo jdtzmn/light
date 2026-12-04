@@ -2,7 +2,7 @@
 
 Worktree: `/Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build` (branch `pi-server-build`).
 Design docs: `docs/plans/pi-server.md`, `docs/plans/pi-server-audit.md`, `docs/plans/pi-server-implementation.md`.
-Everything under `src/ host/ storage/ tests/ benchmarks/ experiments/` is a **partial, untested draft** written by
+Everything under `src/ host/ tests/ benchmarks/ experiments/` is a **partial, untested draft** written by
 earlier agents that ran out of quota mid-task. Reuse it where it is right; rewrite where it is not.
 
 ## Goal
@@ -36,8 +36,8 @@ The default host is **one dedicated Pi Node process per session, on its own PTY,
   terminal, else the table and exit 1); `light ls [--json]`; `light status|detach|kill|nap|wake SESSION`. `light --
   [args]` skips Light's verbs and flags. Pi's commands, its non-interactive modes and any run without a terminal on
   stdin and stdout (Pi prints then) exec Pi directly (`node $LIGHT_PI_HOST`) without the broker. A create's host env
-  gets `LIGHT_USER_SESSION_DIR` (the client's `PI_CODING_AGENT_SESSION_DIR`, empty if unset); `light` started with
-  it restores that value (unset if empty) so Pi run inside a session does not write into the session's storage.
+  is the client's, scrubbed, so hosted Pi keeps sessions where stock Pi would (`--session-dir` >
+  `PI_CODING_AGENT_SESSION_DIR` > settings > `~/.pi/agent/sessions/<cwd>`).
   `LIGHT_ID_FD=<fd≥3>` makes a new session or attach write the granted id to that fd (for scripts/tests).
 - Daemon lifecycle: a create with no broker listening starts `lightd` (setsid, cwd `/`, stderr appended to
   `lightd.log` beside the socket, which the lightd that wins the socket lock empties). Concurrent starters race on
@@ -75,7 +75,6 @@ session ends, until `lightd` exits. If the spare fails to start or dies while em
 with env:
 - `LIGHT_HOST_CONTROL=<unix socket path>` — host listens; one NDJSON request per connection:
   `{op:"status"|"redraw"|"nap"|"wake"|"focus"|"quit"}` → `{ok, renderer:"starting"|"awake"|"napped", activity:"idle"|"working"|"blocked"|"error", reason?}`.
-- `LIGHT_STORAGE_ROOT` — per-slot 0700 dir; `LIGHT_SLOT_ID`.
 - Broker strips all client-supplied `LIGHT_*` and `OSC7577_TOKEN` from the create env.
 - Fixture env names: `PI_TEST_CONTROL`, `PI_TEST_DIALOG` (`answer|abort|timeout`), `PI_TEST_DIALOG_MS` (fixture also accepts `LIGHT_TEST_*` aliases for direct runs).
 

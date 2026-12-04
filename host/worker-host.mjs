@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Shared host: many Pi sessions, one Node Worker each, in one process. The broker talks NDJSON on
 // LIGHT_HOST_CONTROL, one request per connection, like the dedicated host's control socket:
-//   {op:'spawn', session, args, cwd, env?, columns?, rows?, storage?} -> {ok, session, threadId}
+//   {op:'spawn', session, args, cwd, env?, columns?, rows?} -> {ok, session, threadId}
 //   {op:'attach', session} -> {ok} and then the connection carries the session's terminal bytes
 //   {op:'resize', session, columns, rows}
 //   {op:'status'|'redraw'|'nap'|'wake'|'focus'|'quit', session} -> the dedicated host's reply
@@ -14,7 +14,6 @@ import { createServer } from 'node:net';
 import { rmSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
-import { acquireSlotLease } from '../storage/lease.mjs';
 
 // LIGHT_WORKER_SESSION swaps in another per-session program (the broker tests' stub).
 const entry = process.env.LIGHT_WORKER_SESSION
@@ -30,16 +29,10 @@ const resourceLimits = { maxOldGenerationSizeMb: Number(process.env.LIGHT_WORKER
 const SHUTDOWN_TIMEOUT = 5000;
 const sessions = new Map();
 
-function spawnSession({ session, args = [], cwd, env = process.env, columns = 80, rows = 24, storage }) {
+function spawnSession({ session, args = [], cwd, env = process.env, columns = 80, rows = 24 }) {
   if (typeof session !== 'string' || !session || sessions.has(session)) throw new Error('session id missing or in use');
   if (typeof cwd !== 'string') throw new Error('cwd is required');
   env = { ...env };
-  let lease;
-  if (storage) {
-    // The lease refuses worker threads, so the host thread holds it for the life of the worker.
-    lease = acquireSlotLease(storage);
-    env.PI_CODING_AGENT_SESSION_DIR = lease.directory;
-  }
   const worker = new Worker(entry, {
     argv: args,
     env,
@@ -51,7 +44,6 @@ function spawnSession({ session, args = [], cwd, env = process.env, columns = 80
   });
   const state = {
     worker,
-    lease,
     client: undefined,
     pending: [],
     pendingBytes: 0,
@@ -78,7 +70,6 @@ function spawnSession({ session, args = [], cwd, env = process.env, columns = 80
   worker.on('error', error => output(state, `${error?.stack ?? error}\n`));
   worker.on('exit', code => {
     state.exitCode = code;
-    state.lease?.db.close();
     for (const resolve of state.replies.values())
       resolve({ ok: false, renderer: 'exited', activity: 'idle', reason: 'session exited' });
     state.client?.end();

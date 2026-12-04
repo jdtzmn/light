@@ -14,7 +14,6 @@ import { createServer } from 'node:net';
 import { Readable, Writable } from 'node:stream';
 import tty from 'node:tty';
 import { pathToFileURL } from 'node:url';
-import { acquireSlotLease } from '../storage/lease.mjs';
 import { installDetachedChildren, shellFileUrl } from './detached-children.mjs';
 import { installExtensionIsolation } from './isolate/index.mjs';
 import { installSessionShims } from './session-shims.mjs';
@@ -163,20 +162,16 @@ const start = await als.run(loading, async () => (await import(entry)).default(a
 // The rest of this module would carry on inside the loading store (the await resumes in it); the host is no session.
 als.enterWith(undefined);
 
-function spawnSession({ session: id, args = [], cwd, env = hostEnv, columns = 80, rows = 24, storage }) {
+function spawnSession({ session: id, args = [], cwd, env = hostEnv, columns = 80, rows = 24 }) {
   if (typeof id !== 'string' || !id || sessions.has(id)) throw new Error('session id missing or in use');
   if (typeof cwd !== 'string') throw new Error('cwd is required');
   env = { ...env };
-  // One lease per session, held by this (main) thread until the session ends.
-  const lease = storage ? acquireSlotLease(storage) : undefined;
-  if (lease) env.PI_CODING_AGENT_SESSION_DIR = lease.directory;
   let resolveDone;
   const state = {
     id,
     cwd,
     env,
     args: [...args],
-    lease,
     listeners: [],
     client: undefined,
     pending: [],
@@ -284,7 +279,6 @@ function finish(state, code) {
   void Promise.resolve()
     .then(() => isolation.closeSession(state.id))
     .catch(() => {});
-  state.lease?.db.close();
   state.client?.end();
   for (const socket of state.waiters) socket.end(`${JSON.stringify({ ok: true, exitCode: code })}\n`);
   state.resolveDone(code);

@@ -1,7 +1,6 @@
 // Stand-in for host/light-host.mjs in broker tests: a line-oriented terminal program plus the
 // LIGHT_HOST_CONTROL socket with canned replies. Input lines: `exit N`, `env`, `size`, `flood N`;
 // anything else is echoed back as `echo:<line>`.
-import fs from 'node:fs';
 import net from 'node:net';
 
 const control = process.env.LIGHT_HOST_CONTROL;
@@ -56,11 +55,14 @@ process.stdin.on('data', chunk => {
       const env = Object.fromEntries(
         Object.entries(process.env).filter(
           ([key]) =>
-            key.startsWith('LIGHT_') || key.startsWith('STUB_') || key === 'OSC7577_TOKEN' || key === 'NODE_OPTIONS',
+            key.startsWith('LIGHT_') ||
+            key.startsWith('STUB_') ||
+            key === 'OSC7577_TOKEN' ||
+            key === 'NODE_OPTIONS' ||
+            key === 'PI_CODING_AGENT_SESSION_DIR',
         ),
       );
-      const mode = (fs.statSync(process.env.LIGHT_STORAGE_ROOT).mode & 0o777).toString(8);
-      say(`env ${JSON.stringify({ env, storageMode: mode, cwd: process.cwd() })}`);
+      say(`env ${JSON.stringify({ env, cwd: process.cwd() })}`);
     } else if (command === 'size') say(size());
     else if (command === 'flood') say(`${'x'.repeat(Number(arg))}<flood-end>`);
     else say(`echo:${command}${arg === undefined ? '' : ` ${arg}`}`);

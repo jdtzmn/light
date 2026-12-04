@@ -1,6 +1,7 @@
 // Stand-in for host/shared-session.mjs in broker tests: stub-session.mjs's line program as one session of
 // host/shared-host.mjs. The host routes process.stdin/stdout/env/cwd/exit to the calling session, so this
 // reads like the worker stub; control requests arrive through dispatch instead of parentPort.
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -12,7 +13,10 @@ export default function setup() {
 
     const argv = session.args;
     const flag = argv.indexOf('--session');
-    const transcript = flag === -1 ? path.join(process.env.PI_CODING_AGENT_SESSION_DIR, 'stub.jsonl') : argv[flag + 1];
+    const transcript =
+      flag === -1
+        ? path.join(process.env.PI_CODING_AGENT_SESSION_DIR ?? process.cwd(), `stub-${randomUUID()}.jsonl`)
+        : argv[flag + 1];
     const args = flag === -1 ? argv : argv.filter((_, index) => index !== flag && index !== flag + 1);
     session.report(transcript, [...args, '--session', transcript]);
     process.stdout.on('resize', () => say(size()));
@@ -38,11 +42,11 @@ export default function setup() {
                 key.startsWith('LIGHT_') ||
                 key.startsWith('STUB_') ||
                 key === 'OSC7577_TOKEN' ||
+                key === 'PI_CODING_AGENT_SESSION_DIR' ||
                 key === 'NODE_OPTIONS',
             ),
           );
-          const mode = (fs.statSync(process.env.LIGHT_STORAGE_ROOT).mode & 0o777).toString(8);
-          say(`env ${JSON.stringify({ env, storageMode: mode, cwd: process.cwd() })}`);
+          say(`env ${JSON.stringify({ env, cwd: process.cwd() })}`);
         } else if (command === 'size') say(size());
         else if (command === 'flood') say(`${'x'.repeat(Number(arg))}<flood-end>`);
         else {

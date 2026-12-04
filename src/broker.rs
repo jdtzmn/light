@@ -334,7 +334,7 @@ pub fn run() -> io::Result<()> {
     }
     let path = crate::socket_path()?;
     // Configuration errors come before the socket appears, so a `light` starting lightd sees it exit.
-    let host = Host::resolve(&private::directory(path.parent().expect("validated socket path"))?)?;
+    let host = Host::resolve()?;
     let socket = private::Socket::bind(&path)?;
     restart_log(&path.with_file_name("lightd.log"));
     let runtime = private::Workspace::create(socket.parent())?;
@@ -647,7 +647,7 @@ impl Broker {
         let id = format!("{}-{slot:x}", self.runtime.0.file_name().unwrap().to_string_lossy());
         let launch = self
             .host
-            .prepare(launch, &id)
+            .prepare(launch)
             .map_err(|_| "invalid or unavailable launch configuration")?;
         let launched = match self.host.model {
             Model::Dedicated => {

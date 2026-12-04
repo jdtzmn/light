@@ -1,6 +1,7 @@
 // Stand-in for host/worker-session.mjs in broker tests: stub-host.mjs's line program as one worker of
 // host/worker-host.mjs. It reports a relaunch argv that resumes a transcript file, which holds the
 // echoed lines (so a session that has echoed nothing has no file to resume).
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parentPort, workerData } from 'node:worker_threads';
@@ -12,7 +13,10 @@ process.cwd = () => workerData.cwd;
 
 const argv = process.argv.slice(2);
 const flag = argv.indexOf('--session');
-const transcript = flag === -1 ? path.join(process.env.PI_CODING_AGENT_SESSION_DIR, 'stub.jsonl') : argv[flag + 1];
+const transcript =
+  flag === -1
+    ? path.join(process.env.PI_CODING_AGENT_SESSION_DIR ?? process.cwd(), `stub-${randomUUID()}.jsonl`)
+    : argv[flag + 1];
 const args = flag === -1 ? argv : argv.filter((_, index) => index !== flag && index !== flag + 1);
 parentPort.postMessage({ type: 'relaunch', session: transcript, args: [...args, '--session', transcript] });
 
@@ -63,11 +67,14 @@ process.stdin.on('data', chunk => {
       const env = Object.fromEntries(
         Object.entries(process.env).filter(
           ([key]) =>
-            key.startsWith('LIGHT_') || key.startsWith('STUB_') || key === 'OSC7577_TOKEN' || key === 'NODE_OPTIONS',
+            key.startsWith('LIGHT_') ||
+            key.startsWith('STUB_') ||
+            key === 'OSC7577_TOKEN' ||
+            key === 'NODE_OPTIONS' ||
+            key === 'PI_CODING_AGENT_SESSION_DIR',
         ),
       );
-      const mode = (fs.statSync(process.env.LIGHT_STORAGE_ROOT).mode & 0o777).toString(8);
-      say(`env ${JSON.stringify({ env, storageMode: mode, cwd: process.cwd() })}`);
+      say(`env ${JSON.stringify({ env, cwd: process.cwd() })}`);
     } else if (command === 'size') say(size());
     else if (command === 'flood') say(`${'x'.repeat(Number(arg))}<flood-end>`);
     else {

@@ -338,12 +338,12 @@ fn find<'a>(sessions: &'a [Value], id: &str) -> Option<&'a Value> {
 
 fn create_relays_io_and_scrubs_host_environment(model: &str) {
     let daemon = Daemon::start(model);
+    let sessions = daemon.dir.canonicalize().unwrap();
     let env = json!({"PATH":"/usr/bin:/bin", "STUB_KEPT":"yes", "LIGHT_SLOT_ID":"forged", "LIGHT_EXTRA":"x",
-        "OSC7577_TOKEN":"secret", "NODE_OPTIONS":"--require /nonexistent", "PI_CODING_AGENT_SESSION_DIR":"/mine"});
+        "OSC7577_TOKEN":"secret", "NODE_OPTIONS":"--require /nonexistent", "PI_CODING_AGENT_SESSION_DIR":sessions});
     let mut conn = daemon.connect();
     conn.send(json!({"op":"create", "cwd":daemon.dir.canonicalize().unwrap(), "env":env, "argv":["--model", "a b", ""], "cols":91, "rows":33}));
     let grant = conn.next();
-    let id = grant["id"].as_str().unwrap().to_owned();
     conn.epoch = grant["epoch"].as_u64().unwrap();
     assert!(alive(grant["hostPid"].as_u64().unwrap()));
     conn.output_until(br#"ready size 91x33 argv=["--model","a b",""]"#);
@@ -355,9 +355,8 @@ fn create_relays_io_and_scrubs_host_environment(model: &str) {
     let output = conn.output_until(b"}\r");
     let line = String::from_utf8_lossy(&output);
     let report: Value = serde_json::from_str(line[line.find("env {").unwrap() + 4..].trim()).unwrap();
-    let storage = daemon.dir.canonicalize().unwrap().join("storage").join(&id);
-    let mut expected = json!({"STUB_KEPT":"yes", "LIGHT_SLOT_ID":id, "LIGHT_STORAGE_ROOT":storage,
-        "LIGHT_USER_SESSION_DIR":"/mine"});
+    // Pi keeps the user's session directory: hosted sessions live where stock Pi's do.
+    let mut expected = json!({"STUB_KEPT":"yes", "PI_CODING_AGENT_SESSION_DIR":sessions});
     // Only a dedicated host serves its own control socket; a shard's is not the session's business.
     if model == "dedicated" {
         expected["LIGHT_HOST_CONTROL"] = report["env"]["LIGHT_HOST_CONTROL"].clone();
@@ -369,7 +368,6 @@ fn create_relays_io_and_scrubs_host_environment(model: &str) {
         );
     }
     assert_eq!(report["env"], expected);
-    assert_eq!(report["storageMode"], "700");
     assert_eq!(report["cwd"], json!(daemon.dir.canonicalize().unwrap()));
 }
 
@@ -733,20 +731,15 @@ fn pi_commands_and_non_interactive_modes_run_pi_directly() {
             "{args:?}"
         );
     }
-    // Inside a session, Pi run directly gets the user's session directory back, not the session's storage.
-    let inside = [
-        ("PI_CODING_AGENT_SESSION_DIR", "/storage/slot"),
-        ("OSC7577_TOKEN", "secret"),
-    ];
-    let unset = report(pi_with(
+    // Inside a session Pi run directly keeps the user's session directory, and the session's token stays behind.
+    let inside = report(pi_with(
         &["-p", "x"],
-        &[inside[0], inside[1], ("LIGHT_USER_SESSION_DIR", "")],
+        &[("PI_CODING_AGENT_SESSION_DIR", "/mine"), ("OSC7577_TOKEN", "secret")],
     ));
-    assert_eq!((&unset["sessionDir"], &unset["token"]), (&Value::Null, &Value::Null));
-    let own = report(pi_with(&["-p", "x"], &[inside[0], ("LIGHT_USER_SESSION_DIR", "/mine")]));
-    assert_eq!(own["sessionDir"], "/mine");
-    let outside = report(pi_with(&["-p", "x"], &[("PI_CODING_AGENT_SESSION_DIR", "/mine")]));
-    assert_eq!(outside["sessionDir"], "/mine");
+    assert_eq!(
+        (&inside["sessionDir"], &inside["token"]),
+        (&json!("/mine"), &Value::Null)
+    );
     assert_eq!(pi(&["-p", "fail"]).status.code(), Some(3));
     let output = pi(&["--version"]);
     assert_eq!(

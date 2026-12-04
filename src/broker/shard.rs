@@ -100,7 +100,7 @@ impl Shard {
         let reply = host::exchange(
             &self.control,
             &json!({"op":"spawn", "session":id, "args":argv, "cwd":launch.cwd,
-            "env":launch.env, "columns":launch.size.cols, "rows":launch.size.rows, "storage":launch.storage}),
+            "env":launch.env, "columns":launch.size.cols, "rows":launch.size.rows}),
         )?;
         if reply["ok"] != true {
             return Err(io::Error::other(
