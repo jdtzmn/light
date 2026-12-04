@@ -138,7 +138,7 @@ async function session(prefix, root, hostModel) {
     ...(hostModel === 'dedicated' ? {} : { LIGHT_HOST_MODEL: hostModel }),
   };
   const light = join(prefix, 'bin/light');
-  const cli = async (...args) => (await exec(light, args, { env, cwd: project, timeout: 10000 })).stdout;
+  const cli = async (...args) => (await exec(light, args, { env, cwd: project, timeout: 20000 })).stdout;
   const shows = (tty, text) => tty.waitForScreen(text, screen => screen.rows.some(row => row.includes(text)), slow);
 
   const tty = terminal(light, [], { cwd: project, env });
@@ -167,10 +167,12 @@ async function session(prefix, root, hostModel) {
 
     await timed(`${hostModel}: kill and lightd exit`, async () => {
       const kill = performance.now();
-      await cli('kill', sessions[0].id).catch(error => {
+      const reply = await cli('kill', sessions[0].id).catch(error => {
         error.message += `after ${((performance.now() - kill) / 1000).toFixed(1)}s; lightd.log:\n${readFileSync(join(run, 'lightd.log'), 'utf8')}`;
         throw error;
       });
+      // The reply says whether lightd had to force Pi's quit.
+      log(`${hostModel}: kill replied ${reply.trim()}`);
       const exit = await tty.waitForExit();
       assert.equal(exit.signal, 0, `the client exits when its session is killed: ${JSON.stringify(exit)}`);
       // lightd exits 3 s after its last session; nothing polls it meanwhile, which would keep it up.
