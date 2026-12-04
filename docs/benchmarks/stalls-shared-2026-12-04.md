@@ -69,7 +69,7 @@ RESULTS
   its vm-loader, which runs every ES module through jiti's Babel transform (`host/isolate/transpile-cache.mjs`)
   where Node would parse it natively and lazily. The transform cache makes a second load cheap, but a first load of
   a large dependency stalls the whole shard. This is the largest stall source found, and it is Light's own cost,
-  not the extension's.
+  not the extension's: [#56](https://github.com/jdtzmn/light/issues/56).
 
 ## Recommendation: repeat offenders
 
@@ -85,8 +85,8 @@ would show it. When it does:
   could tell the user that restarting the session moves it off the shared host.
 - Let the budget decay, so an extension that stops stalling (fixed, or the stall was a one-off cold import) goes
   back to the shared host.
-- Fix the cold-import transform cost first: it would otherwise make every extension with a large dependency look
-  like a repeat offender on its first load in each fresh cache.
+- Fix the cold-import transform cost ([#56](https://github.com/jdtzmn/light/issues/56)) first: it would otherwise
+  make every extension with a large dependency look like a repeat offender on its first load in each fresh cache.
 
 ## Limits
 
