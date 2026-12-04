@@ -1,0 +1,33 @@
+// Child for isolate-transform.test.mjs: compiles the files named on the command line through transpile-cache.mjs
+// (LIGHT_VM_CACHE set by the test), waits until the transform process has gone idle and exited, and prints this
+// process's memory and its remaining children as JSON.
+import { execFileSync } from 'node:child_process';
+import { compile } from '../../../isolate/transpile-cache.mjs';
+
+const children = () => {
+  try {
+    return execFileSync('pgrep', ['-P', String(process.pid)], { encoding: 'utf8' })
+      .trim()
+      .split('\n')
+      .map(Number);
+  } catch {
+    return []; // pgrep exits 1 when there are none
+  }
+};
+
+for (const file of process.argv.slice(2)) compile(file, 'esm');
+const busy = children();
+// The relay and its child stop 5 s after the last miss (IDLE_MS); leave time for the exit and V8's memory reducer.
+await new Promise(resolve => setTimeout(resolve, 8000));
+globalThis.gc();
+globalThis.gc();
+let footprint;
+if (process.platform === 'darwin') {
+  const [, value, unit] = /phys_footprint:\s*([\d.]+)\s*([KMG]?B)/.exec(
+    execFileSync('footprint', ['-p', String(process.pid)], { encoding: 'utf8' }),
+  );
+  footprint = Number(value) * { B: 1, KB: 1024, MB: 1024 ** 2, GB: 1024 ** 3 }[unit];
+}
+process.stdout.write(
+  JSON.stringify({ busy, idle: children(), rss: process.memoryUsage().rss, footprint: footprint ?? null }),
+);
