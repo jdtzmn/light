@@ -429,27 +429,18 @@ fn unchecked(path: &Path, reason: &str) {
 }
 
 pub(super) fn exchange(path: &Path, request: &Value) -> io::Result<Value> {
-    const TIMEOUT: Duration = Duration::from_secs(2);
+    exchange_by(path, request, Instant::now() + Duration::from_secs(2))
+}
+
+/// One request and its one-line reply, given up on at `deadline`.
+pub(super) fn exchange_by(path: &Path, request: &Value, deadline: Instant) -> io::Result<Value> {
     const MAX_RESPONSE: usize = 4096;
-    let mut stream = UnixStream::connect(path)?;
-    if !private::own_peer(&stream) {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "invalid host socket peer",
-        ));
-    }
-    stream.set_write_timeout(Some(TIMEOUT))?;
-    writeln!(stream, "{request}")?;
-    let deadline = Instant::now() + TIMEOUT;
+    let mut stream = connect(path, request, deadline)?;
     let mut response = Vec::new();
     let mut bytes = [0; 1024];
     loop {
-        let timeout = deadline.saturating_duration_since(Instant::now());
-        if timeout.is_zero() {
-            return Err(io::Error::new(io::ErrorKind::TimedOut, "host control timed out"));
-        }
-        stream.set_read_timeout(Some(timeout))?;
-        let count = stream.read(&mut bytes)?;
+        stream.set_read_timeout(Some(remaining(deadline)?))?;
+        let count = stream.read(&mut bytes).map_err(timed_out)?;
         if count == 0 {
             return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "incomplete host response"));
         }
@@ -465,9 +456,56 @@ pub(super) fn exchange(path: &Path, request: &Value) -> io::Result<Value> {
     }
 }
 
+/// A connection to the host at `path` with `request` sent, reads timing out at `deadline`.
+pub(super) fn connect(path: &Path, request: &Value, deadline: Instant) -> io::Result<UnixStream> {
+    let mut stream = UnixStream::connect(path)?;
+    if !private::own_peer(&stream) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "invalid host socket peer",
+        ));
+    }
+    stream.set_read_timeout(Some(remaining(deadline)?))?;
+    stream.set_write_timeout(Some(remaining(deadline)?))?;
+    writeln!(stream, "{request}").map_err(timed_out)?;
+    Ok(stream)
+}
+
+fn remaining(deadline: Instant) -> io::Result<Duration> {
+    Some(deadline.saturating_duration_since(Instant::now()))
+        .filter(|left| !left.is_zero())
+        .ok_or_else(|| timed_out(io::ErrorKind::WouldBlock.into()))
+}
+
+/// A socket timeout surfaces as WouldBlock, which reads as "Resource temporarily unavailable (os error 35)".
+pub(super) fn timed_out(error: io::Error) -> io::Error {
+    if error.kind() == io::ErrorKind::WouldBlock {
+        io::Error::new(io::ErrorKind::TimedOut, "host control timed out")
+    } else {
+        error
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_host_that_does_not_answer_in_time_times_out() {
+        let path = env::temp_dir().join(format!("light-exchange-test-{}", std::process::id()));
+        let _ = fs::remove_file(&path);
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let error = exchange_by(
+            &path,
+            &json!({"op":"spawn"}),
+            Instant::now() + Duration::from_millis(100),
+        )
+        .unwrap_err();
+        drop(listener);
+        fs::remove_file(&path).unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(error.to_string(), "host control timed out");
+    }
 
     #[test]
     fn default_script_prefers_the_host_installed_beside_the_binary() {

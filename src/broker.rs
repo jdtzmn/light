@@ -171,7 +171,7 @@ struct Quit {
 }
 
 /// Where a session's Pi runs: its own host process on a PTY, or a worker in a shard. A session waits
-/// in Starting, keeping its input, until its shard listens.
+/// in Starting, keeping its input, until its shard listens and then until the shard answers its spawn.
 enum Term {
     Pty {
         pty: Pty,
@@ -188,6 +188,8 @@ enum Term {
         shard: ShardId,
         pid: u32,
         argv: Vec<String>,
+        /// The spawn in flight and the size it carries; dropping it kills the session in the shard.
+        spawning: Option<(Receiver<io::Result<Remote>>, Size)>,
     },
 }
 
@@ -776,22 +778,17 @@ impl Broker {
         };
         let host = &self.shards[&shard];
         let placed = Control::new(host.control.clone(), Some(id.into())).and_then(|control| {
-            if !host.ready {
-                return Ok((
-                    control,
-                    Term::Starting {
-                        shard,
-                        pid: host.pid(),
-                        argv: argv.to_vec(),
-                    },
-                ));
-            }
+            let spawning = match host.ready {
+                true => Some((host.spawn(id, launch, argv)?, launch.size)),
+                false => None,
+            };
             Ok((
                 control,
-                Term::Shard {
+                Term::Starting {
                     shard,
                     pid: host.pid(),
-                    remote: host.spawn(id, launch, argv)?,
+                    argv: argv.to_vec(),
+                    spawning,
                 },
             ))
         });
@@ -813,8 +810,8 @@ impl Broker {
         }
     }
 
-    /// Spawns the sessions waiting on shards that have started listening; one that never does is
-    /// killed, and recovery ends its sessions.
+    /// Spawns the sessions waiting on shards that have started listening, and connects those whose spawn
+    /// the shard answered; a shard that never listens is killed, and recovery ends its sessions.
     fn start_shards(&mut self) {
         let mut ready = Vec::new();
         for (&id, shard) in &mut self.shards {
@@ -826,15 +823,38 @@ impl Broker {
         }
         let mut failed = Vec::new();
         for (&slot, session) in &mut self.sessions {
-            let Term::Starting { shard, pid, argv } = &session.term else {
+            let Term::Starting {
+                shard,
+                pid,
+                argv,
+                spawning,
+            } = &mut session.term
+            else {
                 continue;
             };
-            if !ready.contains(shard) {
-                continue;
-            }
             let (shard, pid) = (*shard, *pid);
-            match self.shards[&shard].spawn(&session.id, &session.launch, argv) {
-                Ok(remote) => session.term = Term::Shard { shard, pid, remote },
+            let Some((receiver, size)) = spawning else {
+                if ready.contains(&shard) {
+                    match self.shards[&shard].spawn(&session.id, &session.launch, argv) {
+                        Ok(receiver) => *spawning = Some((receiver, session.launch.size)),
+                        Err(error) => failed.push((slot, error)),
+                    }
+                }
+                continue;
+            };
+            let remote = match receiver.try_recv() {
+                Err(TryRecvError::Empty) => continue,
+                Err(TryRecvError::Disconnected) => Err(io::Error::other("worker host did not answer")),
+                Ok(result) => result,
+            };
+            match remote {
+                Ok(remote) => {
+                    let sent = (size.cols, size.rows);
+                    session.term = Term::Shard { shard, pid, remote };
+                    if sent != (session.launch.size.cols, session.launch.size.rows) {
+                        let _ = session.resize(session.launch.size);
+                    }
+                }
                 Err(error) => failed.push((slot, error)),
             }
         }
@@ -1424,7 +1444,7 @@ impl Broker {
             while !self.drain_pty(slot) {}
             let session = self.sessions.get_mut(&slot).unwrap();
             let Term::Shard { remote, .. } = &mut session.term else {
-                // Its shard never started.
+                // Its shard never started, or died before answering its spawn.
                 if let Some(writer) = session.writer {
                     self.output(
                         writer,

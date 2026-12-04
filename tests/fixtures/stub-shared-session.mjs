@@ -55,7 +55,12 @@ export default function setup() {
           process.stdout.write(`${'x'.repeat(Number(arg))}\n<burst-end>\n`);
           process.exit(0);
         } else if (command === 'late') session.progress({ index: 3, name: 'late' });
-        else if (command === 'env') {
+        else if (command === 'block') {
+          // Holds the host's one event loop for `arg` ms, as a session loading its extensions does.
+          say('blocking');
+          const end = Date.now() + Number(arg);
+          while (Date.now() < end);
+        } else if (command === 'env') {
           const env = Object.fromEntries(
             Object.entries(process.env).filter(
               ([key]) =>

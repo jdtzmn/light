@@ -1,13 +1,10 @@
 //! A shard process running several sessions: one Node worker each (host/worker-host.mjs), or all on
 //! one thread (host/shared-host.mjs). Both speak the same control protocol.
-use super::{
-    host::{self, Host, Model, Prepared},
-    private,
-};
+use super::host::{self, Host, Model, Prepared};
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::{self, BufRead, BufReader, PipeWriter, Read, Write},
+    io::{self, BufRead, BufReader, PipeWriter, Read},
     os::{
         fd::AsRawFd,
         unix::{
@@ -27,7 +24,9 @@ use std::{
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 /// However steadily it reports progress, a host that does not listen within this is reported.
 const START_LIMIT: Duration = Duration::from_secs(120);
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long a session's spawn may wait on a running shard: a shared host answers between other sessions' work,
+/// and a session loading its extensions holds it for seconds, longer under load. Giving up loses the session.
+const SPAWN_TIMEOUT: Duration = Duration::from_secs(60);
 /// The shard's end of its lifeline, which reaches end of file once lightd is gone, however it died.
 const LIFELINE_FD: libc::c_int = 3;
 /// How long a hung-up shard may take to end its sessions: the hosts' own 5 s deadline, and a second to exit.
@@ -156,101 +155,105 @@ impl Shard {
         self.lifeline = None;
     }
 
-    /// Starts a session in this shard and connects its terminal and exit reports.
-    pub fn spawn(&self, id: &str, launch: &Prepared, argv: &[String]) -> io::Result<Remote> {
-        let reply = host::exchange(
-            &self.control,
-            &json!({"op":"spawn", "session":id, "args":argv, "cwd":launch.cwd,
-            "env":launch.env, "columns":launch.size.cols, "rows":launch.size.rows}),
-        )?;
-        if reply["ok"] != true {
-            return Err(io::Error::other(
-                reply["reason"]
-                    .as_str()
-                    .unwrap_or("worker host refused spawn")
-                    .to_owned(),
-            ));
-        }
-        // Ask for the exit report before attaching: the host has the wait request before any input that ends the
-        // session, which would otherwise race it and leave the wait for an unknown session.
-        let wait = self.connect(&json!({"op":"wait", "session":id}))?;
-        wait.set_read_timeout(None)?;
-        let stream = self.connect(&json!({"op":"attach", "session":id}))?;
-        // The reply is one line; read it a byte at a time so terminal bytes after it stay in the socket.
-        let mut line = Vec::new();
-        let mut byte = [0];
-        while byte[0] != b'\n' {
-            if (&stream).read(&mut byte)? == 0 || line.len() > 4096 {
-                return Err(io::ErrorKind::UnexpectedEof.into());
-            }
-            line.push(byte[0]);
-        }
-        if serde_json::from_slice::<Value>(&line).map_err(io::Error::other)?["ok"] != true {
-            return Err(io::Error::other("worker host refused attach"));
-        }
-        stream.set_read_timeout(None)?;
-        stream.set_nonblocking(true)?;
-        let (sender, events) = mpsc::channel();
-        let (steps, progress) = mpsc::channel();
-        thread::Builder::new().name("light-shard-wait".into()).spawn(move || {
-            for line in BufReader::new(wait).lines() {
-                let Ok(value) = line.and_then(|line| serde_json::from_str::<Value>(&line).map_err(io::Error::other))
-                else {
-                    break;
-                };
-                if let Some(claim) = host::claim(&value) {
-                    if sender.send(Event::Claim(claim)).is_err() {
-                        break;
-                    }
-                    continue;
-                }
-                if let Some(step) = host::step(&value) {
-                    // Only a client watching the start wants these.
-                    let _ = steps.send(step);
-                    continue;
-                }
-                if host::warn(&value) {
-                    continue;
-                }
-                let event = match (&value["relaunch"], value["exitCode"].as_i64()) {
-                    (Value::Object(relaunch), _) => match (
-                        relaunch.get("session").and_then(Value::as_str),
-                        serde_json::from_value(relaunch["args"].clone()),
-                    ) {
-                        (Some(session), Ok(args)) => Event::Relaunch(session.into(), args),
-                        _ => continue,
-                    },
-                    (_, Some(code)) => Event::Exit(code as i32),
-                    _ => Event::Exit(1),
-                };
-                if sender.send(event).is_err() {
-                    break;
-                }
+    /// Starts a session in this shard and connects its terminal and exit reports, off the broker's loop: the
+    /// host answers between other sessions' work, and a session loading its extensions holds the host for
+    /// seconds. The result arrives on the returned channel by SPAWN_TIMEOUT. A session given up on (the
+    /// channel dropped, or the handshake failed) is killed in the host after its spawn, so the host runs no
+    /// session the broker does not know.
+    pub fn spawn(&self, id: &str, launch: &Prepared, argv: &[String]) -> io::Result<Receiver<io::Result<Remote>>> {
+        let (control, id) = (self.control.clone(), id.to_owned());
+        let request = json!({"op":"spawn", "session":id, "args":argv, "cwd":launch.cwd,
+            "env":launch.env, "columns":launch.size.cols, "rows":launch.size.rows});
+        // A rendezvous, so a result the broker never takes counts as given up on.
+        let (sender, receiver) = mpsc::sync_channel(0);
+        thread::Builder::new().name("light-shard-spawn".into()).spawn(move || {
+            let deadline = Instant::now() + SPAWN_TIMEOUT;
+            let result = handshake(&control, &id, &request, deadline);
+            let failed = result.is_err();
+            if sender.send(result).is_err() || failed {
+                let kill = json!({"op":"kill", "session":id});
+                let _ = host::exchange_by(&control, &kill, Instant::now() + SPAWN_TIMEOUT);
             }
         })?;
-        Ok(Remote {
-            stream,
-            events,
-            progress,
-            relaunch: None,
-            claims: Vec::new(),
-            exit: None,
-        })
+        Ok(receiver)
     }
+}
 
-    fn connect(&self, request: &Value) -> io::Result<UnixStream> {
-        let mut stream = UnixStream::connect(&self.control)?;
-        if !private::own_peer(&stream) {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "invalid host socket peer",
-            ));
-        }
-        stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
-        stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT))?;
-        writeln!(stream, "{request}")?;
-        Ok(stream)
+/// The spawn, wait and attach requests that start session `id`, each on its own connection, by `deadline`.
+fn handshake(control: &Path, id: &str, request: &Value, deadline: Instant) -> io::Result<Remote> {
+    let reply = host::exchange_by(control, request, deadline)?;
+    if reply["ok"] != true {
+        return Err(io::Error::other(
+            reply["reason"]
+                .as_str()
+                .unwrap_or("worker host refused spawn")
+                .to_owned(),
+        ));
     }
+    // Ask for the exit report before attaching: the host has the wait request before any input that ends the
+    // session, which would otherwise race it and leave the wait for an unknown session.
+    let wait = host::connect(control, &json!({"op":"wait", "session":id}), deadline)?;
+    wait.set_read_timeout(None)?;
+    let stream = host::connect(control, &json!({"op":"attach", "session":id}), deadline)?;
+    // The reply is one line; read it a byte at a time so terminal bytes after it stay in the socket.
+    let mut line = Vec::new();
+    let mut byte = [0];
+    while byte[0] != b'\n' {
+        if (&stream).read(&mut byte).map_err(host::timed_out)? == 0 || line.len() > 4096 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        line.push(byte[0]);
+    }
+    if serde_json::from_slice::<Value>(&line).map_err(io::Error::other)?["ok"] != true {
+        return Err(io::Error::other("worker host refused attach"));
+    }
+    stream.set_read_timeout(None)?;
+    stream.set_nonblocking(true)?;
+    let (sender, events) = mpsc::channel();
+    let (steps, progress) = mpsc::channel();
+    thread::Builder::new().name("light-shard-wait".into()).spawn(move || {
+        for line in BufReader::new(wait).lines() {
+            let Ok(value) = line.and_then(|line| serde_json::from_str::<Value>(&line).map_err(io::Error::other)) else {
+                break;
+            };
+            if let Some(claim) = host::claim(&value) {
+                if sender.send(Event::Claim(claim)).is_err() {
+                    break;
+                }
+                continue;
+            }
+            if let Some(step) = host::step(&value) {
+                // Only a client watching the start wants these.
+                let _ = steps.send(step);
+                continue;
+            }
+            if host::warn(&value) {
+                continue;
+            }
+            let event = match (&value["relaunch"], value["exitCode"].as_i64()) {
+                (Value::Object(relaunch), _) => match (
+                    relaunch.get("session").and_then(Value::as_str),
+                    serde_json::from_value(relaunch["args"].clone()),
+                ) {
+                    (Some(session), Ok(args)) => Event::Relaunch(session.into(), args),
+                    _ => continue,
+                },
+                (_, Some(code)) => Event::Exit(code as i32),
+                _ => Event::Exit(1),
+            };
+            if sender.send(event).is_err() {
+                break;
+            }
+        }
+    })?;
+    Ok(Remote {
+        stream,
+        events,
+        progress,
+        relaunch: None,
+        claims: Vec::new(),
+        exit: None,
+    })
 }
 
 impl Drop for Shard {
