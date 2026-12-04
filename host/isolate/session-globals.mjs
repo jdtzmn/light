@@ -1,8 +1,9 @@
 // Per-session bindings that shadow globals inside extension modules: transpile-cache.mjs wraps every module in a
 // function taking NAMES as parameters, and vm-loader.mjs passes these. Bare identifiers in extension code resolve
 // to them; Node built-ins, Pi core and shared modules still see the real ones.
-// cwd, chdir and exit are the real process's, so a host that shims those per session (session-shims.mjs) has one
-// answer for the extension, Pi and Node's own path.resolve().
+// cwd, chdir and exit forward to the real process, so a host that shims those per session (session-shims.mjs) has
+// one answer for the extension, Pi and Node's own path.resolve(). cwd and chdir are still the session's own
+// properties: graceful-fs, for one, replaces process.chdir with a wrapper of the one it found.
 import { EventEmitter } from 'node:events';
 import { hooks, withSid } from './ledger.mjs';
 
@@ -95,6 +96,8 @@ function makeProcess(s, pkg) {
   };
   const overrides = {
     env,
+    cwd: () => realProcess.cwd(),
+    chdir: directory => realProcess.chdir(directory),
     getBuiltinModule: id => hooks.builtinModule(s.sid, pkg, id),
     on: on('on'),
     addListener: on('addListener'),
