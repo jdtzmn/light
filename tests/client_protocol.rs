@@ -203,6 +203,19 @@ impl Pty {
         );
     }
 
+    /// The output still to come, once none has arrived for a while.
+    fn settled_output(&mut self) -> Vec<u8> {
+        let mut seen = usize::MAX;
+        loop {
+            let length = self.output.lock().unwrap().len();
+            if length == seen {
+                return self.output.lock().unwrap().drain(..).collect();
+            }
+            seen = length;
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
     fn output_through(&mut self, token: &[u8]) -> Vec<u8> {
         let deadline = Instant::now() + WAIT;
         loop {
@@ -413,8 +426,11 @@ fn new_keeps_argv_and_bytes_sizes_and_id_notification_separate() {
     send(&mut socket, json!({"op":"exit", "code":17}));
     code(client.finish(), 17);
     pty.assert_restored(saved);
-    let cleanup = pty.output_through(b"\x1b[?7;25h");
+    let mut cleanup = pty.output_through(b"\x1b[?7;25h");
     assert!(cleanup.windows(8).any(|bytes| bytes == b"\x1b[?2031l"));
+    // On the normal screen, leaving the alternate screen would move the cursor back over Pi's last lines.
+    cleanup.extend(pty.settled_output());
+    assert!(!cleanup.windows(8).any(|bytes| bytes == b"\x1b[?1049l"));
 }
 
 #[test]
@@ -562,6 +578,9 @@ fn detach_key_detaches_and_restores() {
     let client = pty.spawn(&mut broker.client(&["attach", "slot-A"]), None);
     let (mut socket, _) = broker.request();
     grant(&mut socket);
+    let screen = b"\x1b[?1049hscreen";
+    send(&mut socket, json!({"op":"output", "epoch":42, "data":STANDARD.encode(screen)}));
+    pty.output_through(screen);
     pty.raw();
     pty.master.write_all(b"hi\x1c\x1c\x1cd").unwrap();
     let frame = receive(&mut socket);
@@ -570,7 +589,8 @@ fn detach_key_detaches_and_restores() {
     send(&mut socket, json!({"op":"ok", "id":"slot-A"}));
     code(client.finish(), 0);
     pty.assert_restored(saved);
-    pty.output_through(b"\x1b[?7;25h");
+    // Pi is on the alternate screen, so the reset leaves it.
+    pty.output_through(b"\x1b[?7;25h\x1b[?1049l");
 }
 
 #[test]

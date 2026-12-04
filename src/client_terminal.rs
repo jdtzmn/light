@@ -13,8 +13,6 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 const RESET: &[u8] = b"\x1b[<16u\x1b[=0;1u\x1b[>4;0m\x1b[?2004;1000;1002;1003;1004;1006l\x1b[?2031l\x1b[?7;25h";
-/// Also restores the cursor, so it is sent only if the session left the terminal on the alternate screen.
-const LEAVE_ALTERNATE_SCREEN: &[u8] = b"\x1b[?1049l";
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 static STOP: AtomicI32 = AtomicI32::new(0);
 static RESIZE: AtomicBool = AtomicBool::new(true);
@@ -139,7 +137,7 @@ impl Terminal {
         let mut raw = saved;
         unsafe { libc::cfmakeraw(&mut raw) };
         // As in Node's raw mode, which Pi expects: a bare newline still returns the cursor to column 0.
-        raw.c_oflag = saved.c_oflag | libc::ONLCR;
+        raw.c_oflag = saved.c_oflag | libc::OPOST | libc::ONLCR;
         set_termios(fd, &raw)?;
         Ok(Raw {
             tty: &mut self.0,
@@ -285,11 +283,11 @@ impl DetachKey {
     }
 }
 
-/// Whether the session's output has left the terminal on the alternate screen: the last `CSI ? Pm h/l` naming
-/// mode 47, 1047 or 1049, followed across output frames.
+/// Whether the session's output has left the terminal on the alternate screen, and by which mode: the last
+/// `CSI ? Pm h/l` naming mode 47, 1047 or 1049, followed across output frames.
 #[derive(Default)]
 struct AlternateScreen {
-    on: bool,
+    on: Option<u16>,
     escape: bool,
     /// The parameter and intermediate bytes of the control sequence being read.
     sequence: Option<Vec<u8>>,
@@ -311,11 +309,13 @@ impl AlternateScreen {
                     0x40..=0x7e => {
                         if matches!(byte, b'h' | b'l')
                             && let Some(modes) = sequence.strip_prefix(b"?")
-                            && modes
+                            && let Some(mode) = modes
                                 .split(|&b| b == b';')
-                                .any(|mode| matches!(mode, b"47" | b"1047" | b"1049"))
+                                .filter_map(|mode| std::str::from_utf8(mode).ok()?.parse().ok())
+                                .filter(|mode| matches!(mode, 47 | 1047 | 1049))
+                                .last()
                         {
-                            self.on = byte == b'h';
+                            self.on = (byte == b'h').then_some(mode);
                         }
                         self.sequence = None;
                     }
@@ -327,11 +327,12 @@ impl AlternateScreen {
         }
     }
 
-    /// What restores the terminal after the session.
+    /// What restores the terminal after the session. Leaving the alternate screen by 1049 also restores the
+    /// cursor, so it is sent only if the session is still there.
     fn reset(&self) -> Vec<u8> {
         let mut reset = RESET.to_vec();
-        if self.on {
-            reset.extend(LEAVE_ALTERNATE_SCREEN);
+        if let Some(mode) = self.on {
+            reset.extend(format!("\x1b[?{mode}l").as_bytes());
         }
         reset
     }
@@ -370,8 +371,11 @@ impl Relay<'_> {
                         .map_err(|_| super::protocol("invalid base64 output"))?;
                     // Dropping the spinner erases it, so it never mixes with Pi's screen.
                     self.spinner = None;
-                    self.screen.feed(&bytes);
-                    write_until(self.tty, &bytes, IO_TIMEOUT, true)?;
+                    // Only what reached the terminal counts as its state.
+                    let mut written = 0;
+                    let result = write_counted(self.tty, &bytes, IO_TIMEOUT, true, &mut written);
+                    self.screen.feed(&bytes[..written]);
+                    result?;
                 }
                 // A new session's extension starting, before its first output.
                 Some("progress") => {
@@ -477,7 +481,18 @@ impl Read for Relay<'_> {
     }
 }
 
-fn write_until(fd: &mut (impl Write + AsRawFd), mut bytes: &[u8], timeout: Duration, stop: bool) -> io::Result<()> {
+fn write_until(fd: &mut (impl Write + AsRawFd), bytes: &[u8], timeout: Duration, stop: bool) -> io::Result<()> {
+    write_counted(fd, bytes, timeout, stop, &mut 0)
+}
+
+/// write_until, adding to `written` what was written, also when it fails partway.
+fn write_counted(
+    fd: &mut (impl Write + AsRawFd),
+    mut bytes: &[u8],
+    timeout: Duration,
+    stop: bool,
+    written: &mut usize,
+) -> io::Result<()> {
     let deadline = Instant::now() + timeout;
     while !bytes.is_empty() {
         if stop {
@@ -488,7 +503,10 @@ fn write_until(fd: &mut (impl Write + AsRawFd), mut bytes: &[u8], timeout: Durat
         }
         match fd.write(bytes) {
             Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-            Ok(count) => bytes = &bytes[count..],
+            Ok(count) => {
+                *written += count;
+                bytes = &bytes[count..];
+            }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => poll(&mut [poll_fd(fd, libc::POLLOUT)])?,
             Err(e) => return Err(e),
@@ -539,23 +557,29 @@ mod tests {
     fn alternate_screen_follows_mode_changes_split_across_frames() {
         let mut screen = AlternateScreen::default();
         screen.feed(b"text\x1b[?2004h\x1b[?10");
-        assert!(!screen.on);
+        assert_eq!(screen.on, None);
         screen.feed(b"49h");
-        assert!(screen.on, "a mode change split across frames");
+        assert_eq!(screen.on, Some(1049), "a mode change split across frames");
         screen.feed(b"\x1b[?2004;1049");
         screen.feed(b"l");
-        assert!(!screen.on, "a mode among others");
-        for (mode, on) in [(&b"\x1b[?1047h"[..], true), (b"\x1b[?47l", false), (b"\x1b[?47h", true)] {
+        assert_eq!(screen.on, None, "a mode among others");
+        for (mode, on) in [
+            (&b"\x1b[?1047h"[..], Some(1047)),
+            (b"\x1b[?47l", None),
+            (b"\x1b[?47h", Some(47)),
+            (b"\x1b[?01049h", Some(1049)),
+        ] {
             screen.feed(mode);
             assert_eq!(screen.on, on, "{mode:?}");
         }
         screen.feed(b"\x1b[1049l\x1b[?10491l\x1b]0;?1049l\x07\x1b[?1049\x18l");
-        assert!(
+        assert_eq!(
             screen.on,
+            Some(1049),
             "not DEC private, other modes, text and cancelled sequences leave it alone"
         );
         screen.feed(b"\x1b[?1049\x1b[?1049l");
-        assert!(!screen.on, "an escape restarts the sequence");
+        assert_eq!(screen.on, None, "an escape restarts the sequence");
     }
 
     #[test]
@@ -565,7 +589,9 @@ mod tests {
         assert_eq!(screen.reset(), super::RESET, "the normal screen keeps its cursor");
         screen.feed(b"\x1b[?1049h\x1b[2J");
         assert!(screen.reset().ends_with(b"\x1b[?1049l"));
-        screen.feed(b"\x1b[?1049l");
+        screen.feed(b"\x1b[?1049l\x1b[?1047h");
+        assert!(screen.reset().ends_with(b"\x1b[?1047l"), "by the mode it entered with");
+        screen.feed(b"\x1b[?1047l");
         assert_eq!(screen.reset(), super::RESET);
     }
 
