@@ -129,7 +129,7 @@ Shared CJS files reached from tagged parents, per session:
 |---|---|
 | `globalThis` / `global` | Proxy whose target is the session overlay. Writes and defines go to the overlay; reads fall back to the session bindings, then the real global. Revoked on close (`:106`). |
 | `console` | `Object.create(realConsole)` per session, so `console.warn = fn` patches only that session. |
-| `process` | Per-session `cwd()`/`chdir()` and an env overlay. `exit()` records and closes only this session. `exit`/`beforeExit`/signal listeners go to a per-session emitter (`:18`), which runs on close. Everything else passes through (methods unbound, so `hrtime.bigint` works). |
+| `process` | An env overlay; `cwd()`/`chdir()` are the host's per-session shims since #8, and `getBuiltinModule()` returns the session's built-ins. `exit()` records and closes only this session. `exit`/`beforeExit`/signal listeners go to a per-session emitter (`:18`), which runs on close. Everything else passes through (methods unbound, so `hrtime.bigint` works). |
 | `Symbol` | `for(k)` returns `Symbol.for(sid + ':' + k)` (`:93`) except protocol prefixes `nodejs.`, `TypeBox.`, `Symbol.`. `keyFor` strips the prefix. |
 | timers, `setImmediate`, `fetch` | Run under the session's ALS context, so the ledger attributes and drains them. |
 

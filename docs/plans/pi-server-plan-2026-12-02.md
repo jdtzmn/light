@@ -144,8 +144,9 @@ Each phase gets its own tests and a commit. A phase starts only when the previou
   checks that another session is unaffected.
 - **Synchronous work blocks every session.** `spawnSync`, large sync fs and CPU-heavy extensions stall the whole
   isolate. Not measured with real extensions yet. This is the main argument left for dedicated or worker fallback.
-- **`process.chdir`, `/dev/tty`, process-group signals** can't be routed per session. Decide whether to ignore them
-  with a per-session warning, or move the session to a dedicated host. A list-based block is off the table.
+- **`/dev/tty`, process-group signals** can't be routed per session. Decide whether to ignore them with a
+  per-session warning, or move the session to a dedicated host. A list-based block is off the table.
+  `process.chdir` is routed per session since #8, and relative paths in extensions' `fs` calls follow it.
 - **Two context-injection misses** in the eager set came from Pi's `before_agent_start` queueing window
   (`core/agent-session.js:1490-1494`), not from cross-talk. They need a repro against stock Pi.
 - **Per-session `browse` MCP** (~60 MiB per session) is now the biggest per-session cost. Sharing it needs isolated
