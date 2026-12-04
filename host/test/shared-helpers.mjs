@@ -18,8 +18,9 @@ export async function startSharedHost({ env = {} } = {}) {
   const dir = mkdtempSync('/tmp/light-shared-host-');
   const socket = join(dir, 'host.sock');
   const child = spawn(process.execPath, [...sharedNodeArgs, sharedHost], {
-    env: { ...process.env, ...env, LIGHT_HOST_CONTROL: socket },
-    stdio: ['ignore', 'ignore', 'pipe'],
+    // fd 3 is the lifeline lightd holds (src/broker/shard.rs).
+    env: { ...process.env, ...env, LIGHT_HOST_CONTROL: socket, LIGHT_HOST_LIFELINE: '3' },
+    stdio: ['ignore', 'ignore', 'pipe', 'pipe'],
   });
   let stderr = '';
   child.stderr.on('data', data => {
@@ -45,6 +46,8 @@ export async function startSharedHost({ env = {} } = {}) {
     alive: () => child.exitCode === null && child.signalCode === null,
     stderr: () => stderr,
     signal: name => child.kill(name),
+    // What the host sees when lightd dies.
+    cutLifeline: () => child.stdio[3].destroy(),
     call: request => call(socket, request),
     async spawn(id, slot, { columns = 100, rows = 28 } = {}) {
       const reply = await call(socket, {

@@ -98,3 +98,19 @@ test("shared bash: SIGTERM to the shared host kills every session's commands bef
   const exited = async () => assert.deepEqual(await host.exited, { code: 0, signal: null });
   assert.deepEqual(await terminated({ cwd: slot.cwd, tty }, () => host.signal('SIGTERM'), exited), ['started']);
 });
+
+// lightd killed outright cannot signal its shards; the host sees its lifeline close and shuts down the same way.
+test("shared bash: losing lightd kills every session's commands before a slow shutdown", {
+  timeout: 60000,
+}, async t => {
+  const sandbox = createSandbox();
+  t.after(() => sandbox.dispose());
+  const host = await startSharedHost();
+  t.after(() => host.dispose());
+  const slot = sandbox.session('a');
+  const tty = await host.spawn('a', { ...slot, args: [...slot.args, ...slowShutdown] });
+  t.after(() => tty.dispose());
+  await ready(tty, 'a');
+  const exited = async () => assert.deepEqual(await host.exited, { code: 0, signal: null });
+  assert.deepEqual(await terminated({ cwd: slot.cwd, tty }, host.cutLifeline, exited), ['started']);
+});
