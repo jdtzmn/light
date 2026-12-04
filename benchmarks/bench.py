@@ -238,7 +238,6 @@ class Cohort:
             "PI_SKIP_VERSION_CHECK": "1",
             "LIGHT_SOCKET": str(self.root / "l.sock"),
             "LIGHT_NODE": str(args.node),
-            "LIGHT_STORAGE_ROOT": str(self.root / "storage"),
             "LIGHT_HOST_MODEL": host if host != "stock" else "dedicated",
             "LIGHT_VM_CACHE": str(sandbox.cache),
             "PATH": f"{args.node.parent}:/usr/bin:/bin:/usr/sbin:/sbin",
