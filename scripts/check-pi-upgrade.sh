@@ -87,10 +87,11 @@ if [ "$version" != "$pinned" ]; then
       for (const name in p.dependencies) if (name.startsWith("@earendil-works/")) p.dependencies[name] = process.argv[1];
       fs.writeFileSync("package.json", JSON.stringify(p, null, 2) + "\n");' "$version")
   done
-  # host/ needs no install scripts. tests/harness/ keeps them: node-pty builds itself where it has no prebuild
-  # (Linux), and the package's postinstall fixes node-pty's spawn-helper.
-  step "install Pi $version in host" "$root/host" npm install --no-audit --no-fund --ignore-scripts
-  step "install Pi $version in tests/harness" "$root/tests/harness" npm install --no-audit --no-fund
+  # Install scripts stay on: both packages depend on node-pty, which builds itself where it has no prebuild (Linux),
+  # and tests/harness's postinstall fixes node-pty's spawn-helper.
+  for dir in host tests/harness; do
+    step "install Pi $version in $dir" "$root/$dir" npm install --no-audit --no-fund
+  done
 fi
 
 for dir in host tests/harness; do
