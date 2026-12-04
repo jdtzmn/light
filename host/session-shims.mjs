@@ -6,7 +6,7 @@
 //
 // Not covered: sync child_process calls get the session cwd but `stdio: 'inherit'` there still means
 // the host's real stdio. Relative fs paths resolve against the session's cwd only in extension code
-// (isolate/vm-loader.mjs); Pi resolves its own paths against process.cwd().
+// (isolate/session-fs.mjs); Pi resolves its own paths against process.cwd().
 import childProcess from 'node:child_process';
 import { accessSync, closeSync, constants, realpathSync, statSync } from 'node:fs';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
