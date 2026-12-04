@@ -35,11 +35,20 @@ if [ "$(node --version)" != "v$node_pin" ]; then
   exit 2
 fi
 pinned=$(node -p "require('./host/package.json').dependencies['@earendil-works/pi-coding-agent']")
+if [ -n "$version" ]; then
+  # Resolve a tag or range (latest, 1.8) to the one release npm would install.
+  if ! found=$(npm view "@earendil-works/pi-coding-agent@$version" version --json 2>/dev/null); then
+    echo "no published Pi matches $version" >&2
+    exit 2
+  fi
+  version=$(node -p '[].concat(JSON.parse(process.argv[1])).at(-1)' "$found")
+fi
 version=${version:-$pinned}
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/light-pi-upgrade.XXXXXX")
 logs=$work/logs
 mkdir -p "$logs"
+trap 'echo; echo "interrupted; logs and the copy under test are in $work" >&2; exit 130' INT TERM
 results=()
 failed=0
 
@@ -69,14 +78,19 @@ if [ "$version" != "$pinned" ]; then
   mkdir -p "$root"
   rsync -a --exclude node_modules --exclude artifacts host tests scripts "$root/"
   ln -s "$repo/target" "$root/target"
-  sed -i.orig "s/pi: '$pinned'/pi: '$version'/" "$root/tests/harness/sandbox.mjs"
+  node -e 'const fs = require("fs"), [file, from, to] = process.argv.slice(1), text = fs.readFileSync(file, "utf8");
+    if (!text.includes(from)) throw new Error(file + " has no " + from);
+    fs.writeFileSync(file, text.replace(from, to));' \
+    "$root/tests/harness/sandbox.mjs" "pi: '$pinned'" "pi: '$version'"
   for dir in host tests/harness; do
-    # Pin the copy, then a plain install, which also runs the package's postinstall (tests/harness fixes node-pty).
-    (cd "$root/$dir" && node -e "const fs = require('fs'), p = JSON.parse(fs.readFileSync('package.json'));
-      for (const name in p.dependencies) if (name.startsWith('@earendil-works/')) p.dependencies[name] = '$version';
-      fs.writeFileSync('package.json', JSON.stringify(p, null, 2) + '\\n');")
-    step "install Pi $version in $dir" "$root/$dir" npm install --no-audit --no-fund
+    (cd "$root/$dir" && node -e 'const fs = require("fs"), p = JSON.parse(fs.readFileSync("package.json"));
+      for (const name in p.dependencies) if (name.startsWith("@earendil-works/")) p.dependencies[name] = process.argv[1];
+      fs.writeFileSync("package.json", JSON.stringify(p, null, 2) + "\n");' "$version")
   done
+  # host/ needs no install scripts. tests/harness/ keeps them: node-pty builds itself where it has no prebuild
+  # (Linux), and the package's postinstall fixes node-pty's spawn-helper.
+  step "install Pi $version in host" "$root/host" npm install --no-audit --no-fund --ignore-scripts
+  step "install Pi $version in tests/harness" "$root/tests/harness" npm install --no-audit --no-fund
 fi
 
 for dir in host tests/harness; do
@@ -107,7 +121,9 @@ echo
 echo "Pi $version (pinned $pinned):"
 printf '  %s\n' "${results[@]}"
 if [ $failed -gt 0 ]; then
-  echo "$failed step(s) failed; logs and the copy under test are in $work"
+  # Keep the logs and the copy's sources, not its installs.
+  [ "$root" != "$repo" ] && rm -rf "$root/host/node_modules" "$root/tests/harness/node_modules"
+  echo "$failed step(s) failed; logs are in $logs"
   exit 1
 fi
 rm -rf "$work"
