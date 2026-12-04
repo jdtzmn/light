@@ -337,6 +337,27 @@ struct Broker {
     idle_since: Option<Instant>,
 }
 
+impl Drop for Broker {
+    /// However lightd ends (an error or a panic, as well as a stop), shards still running sessions end them
+    /// through Pi before any is killed: Pi's `!` commands have process groups of their own.
+    fn drop(&mut self) {
+        let busy: Vec<ShardId> = self
+            .shards
+            .keys()
+            .copied()
+            .filter(|&shard| self.load(shard) > 0)
+            .collect();
+        let mut busy: Vec<Shard> = busy.iter().filter_map(|shard| self.shards.remove(shard)).collect();
+        for shard in &mut busy {
+            shard.hang_up();
+        }
+        let deadline = Instant::now() + shard::SHUTDOWN_TIMEOUT;
+        while busy.iter_mut().any(|shard| shard.exited().is_none()) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
 extern "C" fn stop(_: libc::c_int) {
     STOP_REQUESTS.fetch_add(1, Ordering::Relaxed);
 }

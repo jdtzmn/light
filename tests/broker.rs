@@ -1605,6 +1605,55 @@ fn real_host_ends_commands_when_lightd_is_killed(model: &str, variable: &str, sc
     outlive_none(&pids);
 }
 
+#[test]
+fn real_worker_host_ends_commands_when_lightd_fails() {
+    real_host_ends_commands_when_lightd_fails("worker", "LIGHT_WORKER_HOST", "host/worker-host.mjs");
+}
+
+#[test]
+fn real_shared_host_ends_commands_when_lightd_fails() {
+    real_host_ends_commands_when_lightd_fails("shared", "LIGHT_SHARED_HOST", "host/shared-host.mjs");
+}
+
+/// lightd failing on an error, here accept() out of descriptors, still has its shards end Pi's commands.
+fn real_host_ends_commands_when_lightd_fails(model: &str, variable: &str, script: &str) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dir = Daemon::dir(0o700);
+    let mut command = Daemon::command(&dir, model);
+    command.env(variable, root.join(script));
+    // Only the soft limit: Node raises its own to the hard one.
+    unsafe {
+        command.pre_exec(|| {
+            let mut limit: libc::rlimit = std::mem::zeroed();
+            if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            limit.rlim_cur = 32;
+            if libc::setrlimit(libc::RLIMIT_NOFILE, &limit) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut daemon = Daemon::launch(dir, model, command);
+    let (dir, mut conn, _, _) = real_pi(&daemon);
+    let command = run_sleep(&dir, &mut conn);
+    let mut pids = daemon.hosts();
+    pids.push(command);
+    let socket = daemon.socket();
+    let lightd = daemon.child.as_mut().unwrap();
+    let mut clients = Vec::new();
+    until("lightd to fail", || {
+        clients.push(UnixStream::connect(&socket));
+        lightd.try_wait().unwrap().is_some()
+    });
+    outlive_none(&pids);
+    // Read once the shards, which share lightd's stderr, are gone.
+    let mut stderr = String::new();
+    lightd.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
+    assert!(stderr.contains("Too many open files"), "{stderr}");
+}
+
 /// Runs `!sleep` in the session, returning its pid once it runs.
 fn run_sleep(dir: &Path, conn: &mut Conn) -> u64 {
     conn.input("!echo $$ > sleep.pid; exec sleep 30");

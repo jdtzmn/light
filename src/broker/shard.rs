@@ -26,6 +26,8 @@ const START_TIMEOUT: Duration = Duration::from_secs(10);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 /// The shard's end of its lifeline, which reaches end of file once lightd is gone, however it died.
 const LIFELINE_FD: libc::c_int = 3;
+/// How long a hung-up shard may take to end its sessions: the hosts' own 5 s deadline, and a second to exit.
+pub const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(6);
 
 pub(super) struct Shard {
     child: Child,
@@ -33,7 +35,7 @@ pub(super) struct Shard {
     /// Listening on `control`; until then the broker holds the shard's sessions (see `poll`).
     pub ready: bool,
     deadline: Instant,
-    _lifeline: PipeWriter,
+    lifeline: Option<PipeWriter>,
 }
 
 impl Shard {
@@ -88,7 +90,7 @@ impl Shard {
             control,
             ready: false,
             deadline: Instant::now() + START_TIMEOUT,
-            _lifeline: lifeline,
+            lifeline: Some(lifeline),
         })
     }
 
@@ -119,6 +121,11 @@ impl Shard {
 
     pub fn kill(&mut self) {
         let _ = self.child.kill();
+    }
+
+    /// Has the shard shut down as if lightd had died, ending its sessions through Pi.
+    pub fn hang_up(&mut self) {
+        self.lifeline = None;
     }
 
     /// Starts a session in this shard and connects its terminal and exit reports.
