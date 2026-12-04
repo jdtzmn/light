@@ -3,6 +3,9 @@ pub mod wire;
 
 use std::{env, io, path::PathBuf};
 
+/// lightd's exit status when another lightd already holds the socket, so a starting `light` waits for it.
+pub const ALREADY_RUNNING: i32 = 3;
+
 pub fn socket_path() -> io::Result<PathBuf> {
     let path = match env::var_os("LIGHT_SOCKET") {
         Some(path) => PathBuf::from(path),

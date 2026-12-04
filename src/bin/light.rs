@@ -1,22 +1,32 @@
+#[path = "../client_cli.rs"]
+mod client_cli;
+#[path = "../client_picker.rs"]
+mod client_picker;
+#[path = "../client_table.rs"]
+mod client_table;
 #[path = "../client_terminal.rs"]
 mod client_terminal;
 
-use light::{socket_path, wire};
+use client_cli::{Route, Verb};
+use light::{broker::pi_command, socket_path, wire};
 use serde_json::{Map, Value, json};
 use std::env;
 use std::ffi::OsString;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
-use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
-use std::process::ExitCode;
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::{Child, Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
-const USAGE: &str = "usage: light new -- [pi args...] | light attach ID | light list | light {status,detach,kill,nap,wake} ID\n\
-    while attached, press Ctrl-\\ then d to detach (Ctrl-\\ twice sends one Ctrl-\\)";
+/// How long `light` waits for a lightd it started to accept connections.
+const START_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn main() -> ExitCode {
+    restore_user_environment();
     match run() {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
@@ -26,73 +36,145 @@ fn main() -> ExitCode {
     }
 }
 
+/// Inside a Light session the host points Pi at the session's private storage, and the broker saves the
+/// user's own setting in LIGHT_USER_SESSION_DIR (empty when unset). Pi that `light` runs from there, directly
+/// or in a new session, gets the user's setting back.
+fn restore_user_environment() {
+    let Some(user) = env::var_os("LIGHT_USER_SESSION_DIR") else {
+        return;
+    };
+    // SAFETY: no other thread exists yet.
+    unsafe {
+        if user.is_empty() {
+            env::remove_var("PI_CODING_AGENT_SESSION_DIR");
+        } else {
+            env::set_var("PI_CODING_AGENT_SESSION_DIR", user);
+        }
+        env::remove_var("LIGHT_USER_SESSION_DIR");
+    }
+}
+
 fn run() -> io::Result<u8> {
-    let mut args = env::args_os().skip(1);
-    let op = args.next().and_then(|arg| arg.into_string().ok());
-    let mut request = match op.as_deref() {
-        Some("new") if args.next().as_deref() == Some("--".as_ref()) => launch(args)?,
-        Some("list") if args.next().is_none() => json!({"op":"list"}),
-        Some(op @ ("attach" | "status" | "detach" | "kill" | "nap" | "wake")) => {
-            let id = args.next().and_then(|arg| arg.into_string().ok());
-            match id {
-                Some(id) if !id.is_empty() && args.next().is_none() => json!({"op":op, "id":id}),
-                _ => return Err(usage()),
-            }
+    let terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
+    let route = client_cli::route(env::args_os().skip(1).collect(), terminal).unwrap_or_else(|error| error.exit());
+    let (op, session) = match route {
+        Route::Help => {
+            print!("{}", client_cli::help());
+            return Ok(0);
         }
-        _ => return Err(usage()),
+        Route::Version => return version(),
+        Route::Pi(args) => {
+            let error = pi_command()?.args(args).exec();
+            return Err(io::Error::new(error.kind(), format!("could not run Pi: {error}")));
+        }
+        Route::New(args) => return attach(launch(args)?),
+        Route::Verb(Verb::Attach { session }) => {
+            let id = match session {
+                Some(session) => session,
+                None => match pick_session()? {
+                    Some(id) => id,
+                    None => return Ok(1),
+                },
+            };
+            return attach(json!({"op":"attach", "id":id}));
+        }
+        Route::Verb(Verb::Ls { json: true }) => return print_json(&sessions()?),
+        Route::Verb(Verb::Ls { json: false }) => {
+            print_table(sessions()?["sessions"].as_array().unwrap());
+            return Ok(0);
+        }
+        Route::Verb(Verb::Kill { session }) => ("kill", session),
+        Route::Verb(Verb::Detach { session }) => ("detach", session),
+        Route::Verb(Verb::Nap { session }) => ("nap", session),
+        Route::Verb(Verb::Wake { session }) => ("wake", session),
+        Route::Verb(Verb::Status { session }) => ("status", session),
     };
+    let (_, response) = exchange(&json!({"op":op, "id":session}), "ok", false)?;
+    print_json(&response)
+}
 
-    let attachment = if matches!(op.as_deref(), Some("new" | "attach")) {
-        let id_fd = id_fd()?;
-        let tty = client_terminal::Terminal::open()?;
-        let (cols, rows) = tty.size()?;
-        request["cols"] = json!(cols);
-        request["rows"] = json!(rows);
-        Some((tty, (cols, rows), id_fd))
-    } else {
-        None
-    };
-
-    let expected = match op.as_deref() {
-        Some("new" | "attach") => "grant",
-        Some("list") => "list",
-        _ => "ok",
-    };
-    let (socket, response) = exchange(&request, expected)?;
-    if let Some((tty, size, id_fd)) = attachment {
-        let grant = response;
-        let id = grant["id"]
-            .as_str()
-            .filter(|id| !id.is_empty() && !id.chars().any(char::is_control))
-            .ok_or_else(|| protocol("invalid attachment ID in grant"))?;
-        if op.as_deref() == Some("attach") && Some(id) != request["id"].as_str() {
-            return Err(protocol("unexpected attachment ID in grant"));
-        }
-        let epoch = grant["epoch"].as_u64().ok_or_else(|| protocol("invalid grant epoch"))?;
-        if let Some(mut fd) = id_fd {
-            fd.write_all(format!("{id}\n").as_bytes())?;
-        }
-        return client_terminal::run(tty, size, socket, epoch);
+fn version() -> io::Result<u8> {
+    println!("light {}", env!("CARGO_PKG_VERSION"));
+    let output = pi_command()?.arg("--version").output()?;
+    if !output.status.success() {
+        return Err(io::Error::other(format!("Pi --version failed: {}", output.status)));
     }
+    println!("pi {}", String::from_utf8_lossy(&output.stdout).trim());
+    Ok(0)
+}
 
-    if op.as_deref() == Some("list") {
-        let valid = response["sessions"].as_array().is_some_and(|sessions| {
-            sessions
-                .iter()
-                .all(|session| session["id"].as_str().is_some_and(|id| !id.is_empty()))
-        });
-        if !valid {
-            return Err(protocol("invalid sessions in list response"));
+/// The broker's session list, checked to name every session.
+fn sessions() -> io::Result<Value> {
+    let (_, response) = match exchange(&json!({"op":"list"}), "list", false) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(json!({"op":"list", "sessions":[]})),
+        exchanged => exchanged?,
+    };
+    let valid = response["sessions"].as_array().is_some_and(|sessions| {
+        sessions
+            .iter()
+            .all(|session| session["id"].as_str().is_some_and(|id| !id.is_empty()))
+    });
+    if !valid {
+        return Err(protocol("invalid sessions in list response"));
+    }
+    Ok(response)
+}
+
+/// The session a bare `light attach` means: the only one, or the one picked in a terminal.
+fn pick_session() -> io::Result<Option<String>> {
+    let list = sessions()?;
+    let sessions = list["sessions"].as_array().unwrap();
+    match sessions.as_slice() {
+        [] => Err(io::Error::new(io::ErrorKind::NotFound, "no sessions to attach")),
+        [session] => Ok(Some(session["id"].as_str().unwrap().to_owned())),
+        _ if io::stdin().is_terminal() && io::stdout().is_terminal() => {
+            client_picker::pick(sessions, env::var("HOME").ok().as_deref())
+        }
+        _ => {
+            print_table(sessions);
+            Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "several sessions; name one: light attach SESSION",
+            ))
         }
     }
+}
+
+fn print_table(sessions: &[Value]) {
+    for line in client_table::lines(sessions, env::var("HOME").ok().as_deref()) {
+        println!("{line}");
+    }
+}
+
+fn print_json(value: &Value) -> io::Result<u8> {
     let mut stdout = io::stdout().lock();
-    serde_json::to_writer(&mut stdout, &response)?;
+    serde_json::to_writer(&mut stdout, value)?;
     stdout.write_all(b"\n")?;
     stdout.flush()?;
     Ok(0)
 }
 
-fn launch(args: impl Iterator<Item = OsString>) -> io::Result<Value> {
+/// Sends a create or attach request and relays the granted session to this terminal.
+fn attach(mut request: Value) -> io::Result<u8> {
+    let id_fd = id_fd()?;
+    let tty = client_terminal::Terminal::open()?;
+    let size @ (cols, rows) = tty.size()?;
+    request["cols"] = json!(cols);
+    request["rows"] = json!(rows);
+    // Only a new session starts lightd; there is nothing to attach to without one.
+    let (socket, grant) = exchange(&request, "grant", request["op"] == "create")?;
+    let id = grant["id"]
+        .as_str()
+        .filter(|id| !id.is_empty() && !id.chars().any(char::is_control))
+        .ok_or_else(|| protocol("invalid attachment ID in grant"))?;
+    let epoch = grant["epoch"].as_u64().ok_or_else(|| protocol("invalid grant epoch"))?;
+    if let Some(mut fd) = id_fd {
+        fd.write_all(format!("{id}\n").as_bytes())?;
+    }
+    client_terminal::run(tty, size, socket, epoch)
+}
+
+fn launch(args: Vec<OsString>) -> io::Result<Value> {
     fn utf8(value: OsString) -> io::Result<String> {
         value.into_string().map_err(|_| {
             io::Error::new(
@@ -102,7 +184,7 @@ fn launch(args: impl Iterator<Item = OsString>) -> io::Result<Value> {
         })
     }
 
-    let argv = args.map(utf8).collect::<io::Result<Vec<_>>>()?;
+    let argv = args.into_iter().map(utf8).collect::<io::Result<Vec<_>>>()?;
     let cwd = utf8(env::current_dir()?.into_os_string())?;
     let mut environment = Map::new();
     for (key, value) in env::vars_os() {
@@ -142,17 +224,33 @@ fn id_fd() -> io::Result<Option<fs::File>> {
 }
 
 /// Sends one request and returns its first reply, retrying while another control holds the session.
-fn exchange(request: &Value, expected: &str) -> io::Result<(UnixStream, Value)> {
+/// With `start`, a missing lightd is started first.
+fn exchange(request: &Value, expected: &str, start: bool) -> io::Result<(UnixStream, Value)> {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        let mut socket = connect()?;
-        wire::write_frame(&mut socket, &json!({"op":"hello", "version":wire::VERSION}))?;
-        let hello = response(&mut socket, "hello")?;
+        let mut socket = if start { start_or_connect()? } else { connect()? };
+        let greeting = wire::write_frame(&mut socket, &json!({"op":"hello", "version":wire::VERSION}))
+            .and_then(|()| response(&mut socket, "hello"));
+        let hello = match greeting {
+            // A lightd exiting idle closes connections it never answered; the next try starts another.
+            Err(error) if start && gone(&error) && Instant::now() < deadline => continue,
+            greeting => greeting?,
+        };
         if hello["version"].as_u64() != Some(wire::VERSION) {
             return Err(protocol("unsupported broker protocol version"));
         }
+        // lightd takes its settings from whichever `light` started it.
+        let wanted = env::var("LIGHT_HOST_MODEL").unwrap_or_else(|_| "dedicated".into());
+        if start
+            && let Some(running) = hello["model"].as_str()
+            && running != wanted
+        {
+            eprintln!(
+                "light: lightd is running {running} hosts, not {wanted}; LIGHT_HOST_MODEL and other lightd settings apply when it next starts"
+            );
+        }
         wire::write_frame(&mut socket, request)?;
-        let reply = wire::read_frame(&mut socket)?.ok_or_else(|| protocol("broker disconnected"))?;
+        let reply = wire::read_frame(&mut socket)?.ok_or_else(disconnected)?;
         if reply["op"] == "error" && reply["message"] == wire::BUSY && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
             continue;
@@ -161,25 +259,122 @@ fn exchange(request: &Value, expected: &str) -> io::Result<(UnixStream, Value)> 
     }
 }
 
-fn connect() -> io::Result<UnixStream> {
-    let path = socket_path()?;
-    let directory = fs::symlink_metadata(path.parent().expect("validated socket parent"))?;
-    let node = fs::symlink_metadata(&path)?;
-    let uid = unsafe { libc::geteuid() };
-    if !directory.is_dir()
-        || directory.uid() != uid
-        || directory.mode() & 0o077 != 0
-        || !node.file_type().is_socket()
-        || node.uid() != uid
-        || node.mode() & 0o077 != 0
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "light requires a same-user socket in a private directory",
-        ));
+/// Connects to lightd, starting it when none is running; of several starting at once, one wins the socket.
+fn start_or_connect() -> io::Result<UnixStream> {
+    let deadline = Instant::now() + START_TIMEOUT;
+    let log = socket_path()?.with_file_name("lightd.log");
+    let mut daemon: Option<Child> = None;
+    loop {
+        match connect() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            connected => return connected,
+        }
+        let starting = match daemon.as_mut().map(Child::try_wait).transpose()? {
+            Some(None) => true,
+            Some(Some(status)) if status.code() != Some(light::ALREADY_RUNNING) => {
+                return Err(start_failed(
+                    io::ErrorKind::Other,
+                    format!("lightd exited ({status}) before accepting connections"),
+                    &log,
+                ));
+            }
+            // None started yet, or another lightd held the socket and may since have exited.
+            _ => false,
+        };
+        if Instant::now() >= deadline {
+            return Err(start_failed(
+                io::ErrorKind::TimedOut,
+                "lightd did not start in time".into(),
+                &log,
+            ));
+        }
+        if !starting {
+            daemon = Some(spawn_daemon(&log)?);
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
-    let socket = UnixStream::connect(&path)?;
-    if peer_uid(&socket)? != uid {
+}
+
+/// Starts lightd beside this binary, detached from this terminal so it outlives the client, with its
+/// stderr appended to a log beside the socket, which the lightd that wins the socket empties.
+fn spawn_daemon(log: &Path) -> io::Result<Child> {
+    let parent = log.parent().expect("validated socket parent");
+    match fs::DirBuilder::new().mode(0o700).create(parent) {
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
+        _ => {}
+    }
+    if !private(&fs::symlink_metadata(parent)?) {
+        return Err(insecure());
+    }
+    // Appending keeps the lines of lightds racing to start whole.
+    let stderr = fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(log)?;
+    // Beside the real binary, so a `light` symlinked onto PATH still finds it.
+    let path = fs::canonicalize(env::current_exe()?)?.with_file_name("lightd");
+    let mut command = Command::new(&path);
+    command
+        .current_dir("/")
+        .env_remove("OSC7577_TOKEN")
+        .env_remove("LIGHT_ID_FD")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(stderr);
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    command
+        .spawn()
+        .map_err(|error| io::Error::new(error.kind(), format!("could not start {}: {error}", path.display())))
+}
+
+/// A start failure, with the end of lightd's log when it said why.
+fn start_failed(kind: io::ErrorKind, message: String, log: &Path) -> io::Error {
+    let text = fs::read_to_string(log).unwrap_or_default();
+    let lines: Vec<&str> = text.lines().collect();
+    let tail = lines[lines.len().saturating_sub(10)..].join("\n");
+    if tail.is_empty() {
+        io::Error::new(kind, message)
+    } else {
+        io::Error::new(kind, format!("{message}; {}:\n{tail}", log.display()))
+    }
+}
+
+/// Owned by this user and closed to everyone else.
+fn private(metadata: &fs::Metadata) -> bool {
+    metadata.uid() == unsafe { libc::geteuid() } && metadata.mode() & 0o077 == 0
+}
+
+fn insecure() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "light requires a same-user socket in a private directory",
+    )
+}
+
+fn connect() -> io::Result<UnixStream> {
+    let not_running = |error: io::Error| match error.kind() {
+        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => {
+            io::Error::new(io::ErrorKind::NotFound, "lightd is not running")
+        }
+        _ => error,
+    };
+    let path = socket_path()?;
+    let directory = fs::symlink_metadata(path.parent().expect("validated socket parent")).map_err(not_running)?;
+    let node = fs::symlink_metadata(&path).map_err(not_running)?;
+    if !directory.is_dir() || !private(&directory) || !node.file_type().is_socket() || !private(&node) {
+        return Err(insecure());
+    }
+    let socket = UnixStream::connect(&path).map_err(not_running)?;
+    if peer_uid(&socket)? != unsafe { libc::geteuid() } {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "light broker is not running as the current user",
@@ -244,10 +439,7 @@ fn peer_uid(_: &UnixStream) -> io::Result<libc::uid_t> {
 }
 
 fn response(socket: &mut UnixStream, expected: &str) -> io::Result<Value> {
-    expect(
-        wire::read_frame(socket)?.ok_or_else(|| protocol("broker disconnected"))?,
-        expected,
-    )
+    expect(wire::read_frame(socket)?.ok_or_else(disconnected)?, expected)
 }
 
 fn expect(frame: Value, expected: &str) -> io::Result<Value> {
@@ -265,10 +457,17 @@ fn broker_error(frame: &Value) -> io::Error {
     }
 }
 
-fn protocol(message: &'static str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message)
+fn disconnected() -> io::Error {
+    io::Error::new(io::ErrorKind::ConnectionAborted, "broker disconnected")
 }
 
-fn usage() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, USAGE)
+fn gone(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::ConnectionAborted | io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe
+    )
+}
+
+fn protocol(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
 }

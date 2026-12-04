@@ -81,7 +81,7 @@ export async function createAdapter(target, sandbox, diagnostics, cleanup) {
     return stdout.trim();
   };
   const list = async () => {
-    const value = JSON.parse(await command('list'));
+    const value = JSON.parse(await command('ls', '--json'));
     return Array.isArray(value) ? value : value.sessions;
   };
   const status = async live => JSON.parse(await command('status', live.id));
@@ -95,7 +95,7 @@ export async function createAdapter(target, sandbox, diagnostics, cleanup) {
   return {
     async open(slot, label) {
       const before = new Set((await list()).map(item => item.id));
-      const tty = start(label, light, ['new', '--', ...slot.args], slot);
+      const tty = start(label, light, slot.args, slot);
       const item = await eventually(`${label}: unique light slot`, async () =>
         (await list()).find(entry => !before.has(entry.id)),
       );

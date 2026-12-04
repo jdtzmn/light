@@ -87,7 +87,12 @@ impl Socket {
             ));
         }
         if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } < 0 {
-            return Err(io::Error::last_os_error());
+            let error = io::Error::last_os_error();
+            return Err(if error.kind() == io::ErrorKind::WouldBlock {
+                io::Error::new(io::ErrorKind::AddrInUse, "another lightd holds the light socket")
+            } else {
+                error
+            });
         }
         match fs::symlink_metadata(&path) {
             Ok(metadata)

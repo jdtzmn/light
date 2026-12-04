@@ -52,50 +52,71 @@ The binaries are `target/release/light` and `target/release/lightd`; they find t
 
 ```sh
 export PATH="$PWD/target/release:$PATH"
-lightd &                         # the broker; one per user
-light new                        # start Pi here, in your cwd with your env
+light                            # start Pi here, in your cwd with your env
                                  # ...work, then press Ctrl-\ d to detach
-light list
-light attach <id>
+light ls
+light attach                     # pick a session, or name one: light attach 1
 ```
 
-Pass Pi arguments after `--`, for example `light new -- --continue`. A real `light list` with one detached
-session looks like this:
+The first `light` starts the broker, `lightd`, and `lightd` exits a few seconds after its last session ends. Every
+argument Light does not use goes to Pi, so `light --continue` is `pi --continue` in a session you can detach from,
+and `alias pi=light` works. `light ls` with two sessions looks like this:
 
 ```console
-$ light list
-{"op":"list","sessions":[{"activity":"unknown","attached":false,"hostPid":20368,"id":"hc3YPng-3","renderer":"awake"}]}
+$ light ls
+SESSION       FOLDER                   MODEL      STATE  ACTIVITY  ATTACHED  AGE
+1 alpha-work  …ate/tmp/l28/proj/alpha  dedicated  awake  unknown   no        21s
+2             …vate/tmp/l28/proj/beta  dedicated  awake  unknown   no        9s
 ```
 
 ## Commands
 
 | Command | Does |
 |---|---|
-| `light new -- [pi args]` | Start a Pi session in the current directory and attach to it |
-| `light attach ID` | Attach to a session (and wake it if it is napped) |
-| `light list` | List sessions as JSON: id, attached, renderer, activity, host pid |
-| `light status ID` | One session's status |
-| `light detach ID` | Detach whichever client is attached |
-| `light nap ID` | Drop the session's renderer. The agent keeps running |
-| `light wake ID` | Rebuild the renderer |
-| `light kill ID` | Quit the session (forced after 5 s) |
+| `light [pi args]` | Start a Pi session in the current directory and attach to it |
+| `light attach [SESSION]` | Attach to a session (and wake it if it is napped). Without SESSION, pick one with the arrow keys |
+| `light ls [--json]` | List sessions as a table, or as JSON |
+| `light status SESSION` | One session's status as JSON |
+| `light detach SESSION` | Detach whichever client is attached |
+| `light nap SESSION` | Drop the session's renderer. The agent keeps running |
+| `light wake SESSION` | Rebuild the renderer |
+| `light kill SESSION` | Quit the session (forced after 5 s) |
+| `light -- [pi args]` | The same as `light [pi args]`, with every argument going to Pi, even `attach` or `--help` |
+
+SESSION is the session's number from `light ls`, its Pi session name (`-n`), its folder name, or a prefix of its
+ID, tried in that order. The first of these that matches any session decides, so a number wins over a name that
+looks like one, and a reference that matches several sessions of that kind is an error that lists them. Numbers
+count up from 1 for each run of `lightd` and are not reused while it runs, and an ended session's number is an
+error rather than a name or folder.
+
+Pi's commands (`install`, `remove`, `uninstall`, `update`, `list`, `config`, `auth`, `mcp`), its non-interactive
+modes (`-p`, `--mode json|rpc`, `--export`, `--list-models`) and any run whose stdin or stdout is not a terminal
+(where Pi prints instead of starting its TUI) run Pi directly, without a session. `light --help` shows Light's
+help; `light -- --help` shows Pi's. Pi run from inside a session gets your own `PI_CODING_AGENT_SESSION_DIR` back,
+not the session's.
 
 While attached, press **Ctrl-\ then d** to detach. Press Ctrl-\ twice to send one Ctrl-\. One broker holds up to
 32 sessions.
 
 ## Configuration
 
-All configuration is through environment variables. The variables marked with `lightd` are read when the daemon starts.
+All configuration is through environment variables. The variables marked with `lightd` are read when the daemon
+starts, from the environment of the `light` that starts it. A running `lightd` keeps its settings until it exits;
+`light` warns when your `LIGHT_HOST_MODEL` differs from the running daemon's. `lightd` writes its errors to
+`lightd.log` beside the socket, and `light` prints the end of that log when `lightd` fails to start.
 
 | Variable | Default | |
 |---|---|---|
 | `LIGHT_SOCKET` | `$XDG_RUNTIME_DIR/light/light.sock`, else `/tmp/light-<uid>/light.sock` | Broker socket. It must sit in a private (0700) directory |
-| `LIGHT_NODE` | `node` on `PATH` | `lightd`: absolute path to the Node binary for hosts |
+| `LIGHT_NODE` | `node` on `PATH` | `lightd`: absolute path to the Node binary for hosts. `light` runs Pi directly with it too |
 | `LIGHT_HOST_MODEL` | `dedicated` | `lightd`: `dedicated`, `worker`, or `shared` (see below) |
 | `LIGHT_SESSIONS_PER_HOST` | 5 (`worker`), 50 (`shared`) | `lightd`: sessions per shard process |
 | `LIGHT_STORAGE_ROOT` | `<socket dir>/storage` | `lightd`: private per-session storage |
-| `LIGHT_PI_HOST`, `LIGHT_WORKER_HOST`, `LIGHT_SHARED_HOST` | `host/*.mjs` in the build checkout | `lightd`: host script for each model |
-| `LIGHT_ID_FD` | none | `light new`/`attach`: write the session id to this fd (≥ 3), for scripts |
+| `LIGHT_PI_HOST`, `LIGHT_WORKER_HOST`, `LIGHT_SHARED_HOST` | `host/*.mjs` in the build checkout | `lightd`: host script for each model. `light` runs Pi directly through `LIGHT_PI_HOST` |
+| `LIGHT_ID_FD` | none | New sessions and `light attach`: write the session id to this fd (≥ 3), for scripts |
+
+You can still run `lightd` yourself, for example in the foreground to watch its errors. It then stays up until
+its first session has come and gone.
 
 ### Host models
 

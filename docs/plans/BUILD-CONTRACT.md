@@ -23,11 +23,26 @@ The default host is **one dedicated Pi Node process per session, on its own PTY,
 
 - Socket: `$LIGHT_SOCKET`, else `$XDG_RUNTIME_DIR/light/light.sock`, else `/tmp/light-<uid>/light.sock` (dir 0700).
 - Frames: 4-byte big-endian length + JSON, max 1 MiB (`src/wire.rs`).
-- Messages: `hello{version:1}`; `create{cwd,env,argv,cols,rows}` → `grant{id,epoch,hostPid}`; `attach{id,cols,rows}`;
-  `input{epoch,data(base64)}` / `output{epoch,data(base64)}`; `resize{cols,rows}`;
-  `list` → `{sessions:[{id,attached,renderer,activity,reason?}]}`; `ok`, `error{message}`, `revoke{epoch,reason}`, `exit{code}`.
-- CLI: `light new -- [pi args]`, `light attach ID`, `light list`, `light status|detach|kill|nap|wake ID`; `lightd` runs the broker.
-  `LIGHT_ID_FD=<fd≥3>` makes `light new` write the granted id to that fd (for scripts/tests).
+- Messages: `hello{version:1}` → `hello{version:1,model}` (the daemon's host model); `create{cwd,env,argv,cols,rows}` →
+  `grant{id,epoch,hostPid}`; `attach{id,cols,rows}`; `input{epoch,data(base64)}` / `output{epoch,data(base64)}`;
+  `resize{cols,rows}`; `list` → `{sessions:[{id,number,name,cwd,model,age,attached,renderer,activity,hostPid,reason?}]}`;
+  `ok`, `error{message}`, `revoke{epoch,reason}`, `exit{code}`.
+- Sessions: `number` counts from 1 per `lightd` run and is never reused while it runs; `name` is the Pi `-n`/`--name`
+  from argv (or null); `age` is seconds since create. The `id` of `attach`, `status`, `detach`, `nap`, `wake` and `kill`
+  is a reference, matched as an exact id, then a number, a name, a cwd basename and a non-empty id prefix: the first
+  kind with any match decides, and several matches of that kind are an error naming them. An ended session's number
+  is the error `session N has ended`.
+- CLI: `light [pi args]` creates a session; `light attach [SESSION]` (no SESSION: the only session, a picker on a
+  terminal, else the table and exit 1); `light ls [--json]`; `light status|detach|kill|nap|wake SESSION`. `light --
+  [args]` skips Light's verbs and flags. Pi's commands, its non-interactive modes and any run without a terminal on
+  stdin and stdout (Pi prints then) exec Pi directly (`node $LIGHT_PI_HOST`) without the broker. A create's host env
+  gets `LIGHT_USER_SESSION_DIR` (the client's `PI_CODING_AGENT_SESSION_DIR`, empty if unset); `light` started with
+  it restores that value (unset if empty) so Pi run inside a session does not write into the session's storage.
+  `LIGHT_ID_FD=<fd≥3>` makes a new session or attach write the granted id to that fd (for scripts/tests).
+- Daemon lifecycle: a create with no broker listening starts `lightd` (setsid, cwd `/`, stderr appended to
+  `lightd.log` beside the socket, which the lightd that wins the socket lock empties). Concurrent starters race on
+  the socket's lock; losers exit 3 and their clients connect to the winner. Once it has had a create, `lightd` exits `IDLE_EXIT` (3 s) after it last had no sessions and
+  no clients, stopping the spare shard.
 - Attach semantics: a new attach redraws for the new client **before** revoking the old writer (old client gets `revoke`).
   Detach leaves the host running. Exactly one writer at a time.
 
@@ -54,7 +69,7 @@ extensions load per session through `host/isolate/`. `spawn` replies `{ok, sessi
 shard receives signals; SIGTERM/SIGINT/SIGHUP quit every session like the worker host. `LIGHT_SHARED_SESSION` (tests
 only) swaps the per-session program. `lightd` starts one shard when it starts (the spare), so the first session lands on
 a loaded host; a session that arrives while the spare loads waits for it. The last shard stays running when its last
-session ends. If the spare fails to start or dies while empty, `lightd` logs it to stderr and starts shards on demand.
+session ends, until `lightd` exits. If the spare fails to start or dies while empty, `lightd` logs it to stderr and starts shards on demand.
 
 **Dedicated.** Broker spawns `$LIGHT_NODE $LIGHT_PI_HOST(=host/light-host.mjs) ...piArgs` on a fresh PTY (setsid + controlling tty)
 with env:

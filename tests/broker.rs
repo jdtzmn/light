@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::fs::{self, DirBuilder, File};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -39,12 +39,48 @@ fn until(what: &str, mut predicate: impl FnMut() -> bool) {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn peer_pid(stream: &UnixStream) -> libc::pid_t {
+    let mut pid: libc::pid_t = 0;
+    let mut len = std::mem::size_of_val(&pid) as libc::socklen_t;
+    let result = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_LOCAL,
+            libc::LOCAL_PEERPID,
+            (&raw mut pid).cast(),
+            &mut len,
+        )
+    };
+    assert_eq!(result, 0);
+    pid
+}
+
+#[cfg(target_os = "linux")]
+fn peer_pid(stream: &UnixStream) -> libc::pid_t {
+    let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
+    let mut len = std::mem::size_of_val(&cred) as libc::socklen_t;
+    let result = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&raw mut cred).cast(),
+            &mut len,
+        )
+    };
+    assert_eq!(result, 0);
+    cred.pid
+}
+
 fn alive(pid: u64) -> bool {
     unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
 }
 
 struct Daemon {
     dir: PathBuf,
+    model: String,
+    /// The lightd this test started; `None` when `light` starts its own.
     child: Option<Child>,
 }
 
@@ -64,21 +100,43 @@ impl Daemon {
     /// lightd hosting the stub as `model`: "dedicated" (stub-host.mjs on a PTY), "worker" (stub-shard.mjs)
     /// or "shared" (stub-shared.mjs).
     fn command(dir: &Path, model: &str) -> Command {
-        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
         let mut command = Command::new(env!("CARGO_BIN_EXE_lightd"));
-        command
-            .env_clear()
-            .env("LIGHT_SOCKET", dir.join("s"))
-            .env("LIGHT_NODE", node())
-            .env("LIGHT_HOST_MODEL", model)
-            .env("LIGHT_PI_HOST", fixtures.join("stub-host.mjs"))
-            .env("LIGHT_WORKER_HOST", fixtures.join("stub-shard.mjs"))
-            .env("LIGHT_SHARED_HOST", fixtures.join("stub-shared.mjs"))
-            .env("PATH", "/usr/bin:/bin")
+        Self::environment(&mut command, dir, model)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
         command
+    }
+
+    /// A clean environment configuring lightd, whether a test or `light` starts it. An empty `model`
+    /// leaves LIGHT_HOST_MODEL unset.
+    fn environment<'a>(command: &'a mut Command, dir: &Path, model: &str) -> &'a mut Command {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        command.env_clear();
+        if !model.is_empty() {
+            command.env("LIGHT_HOST_MODEL", model);
+        }
+        command
+            .env("LIGHT_SOCKET", dir.join("s"))
+            .env("LIGHT_NODE", node())
+            .env("LIGHT_PI_HOST", fixtures.join("stub-host.mjs"))
+            .env("LIGHT_WORKER_HOST", fixtures.join("stub-shard.mjs"))
+            .env("LIGHT_SHARED_HOST", fixtures.join("stub-shared.mjs"))
+            .env("PATH", "/usr/bin:/bin")
+    }
+
+    /// No lightd yet: the first `light` that needs one starts it.
+    fn absent(model: &str) -> Self {
+        Self {
+            dir: Self::dir(0o700),
+            model: model.to_owned(),
+            child: None,
+        }
+    }
+
+    /// The pid of whichever lightd serves the socket, if one does.
+    fn pid(&self) -> Option<libc::pid_t> {
+        UnixStream::connect(self.socket()).ok().map(|stream| peer_pid(&stream))
     }
 
     fn start(model: &str) -> Self {
@@ -90,6 +148,7 @@ impl Daemon {
         let child = Self::command(&dir, model).envs(env.iter().copied()).spawn().unwrap();
         let daemon = Self {
             dir,
+            model: model.to_owned(),
             child: Some(child),
         };
         // The socket file appears at bind(), slightly before listen() accepts connections.
@@ -106,13 +165,19 @@ impl Daemon {
         stream.set_read_timeout(Some(WAIT)).unwrap();
         wire::write_frame(&mut stream, &json!({"op":"hello", "version":1})).unwrap();
         let mut conn = Conn { stream, epoch: 0 };
-        assert_eq!(conn.next(), json!({"op":"hello", "version":1}));
+        assert_eq!(conn.next(), json!({"op":"hello", "version":1, "model":self.model}));
         conn
     }
 
     fn create(&self, argv: &[&str], env: Value, cols: u16, rows: u16) -> (Conn, String, u64) {
+        self.create_in(&self.dir, argv, env, cols, rows)
+    }
+
+    fn create_in(&self, cwd: &Path, argv: &[&str], env: Value, cols: u16, rows: u16) -> (Conn, String, u64) {
         let mut conn = self.connect();
-        conn.send(json!({"op":"create", "cwd":self.dir.canonicalize().unwrap(), "env":env, "argv":argv, "cols":cols, "rows":rows}));
+        conn.send(
+            json!({"op":"create", "cwd":cwd.canonicalize().unwrap(), "env":env, "argv":argv, "cols":cols, "rows":rows}),
+        );
         let grant = conn.next();
         assert_eq!(grant["op"], "grant", "{grant}");
         conn.epoch = grant["epoch"].as_u64().unwrap();
@@ -138,6 +203,10 @@ impl Daemon {
     }
 
     fn light(&self, args: &[&str]) -> Value {
+        serde_json::from_str(&self.light_text(args)).unwrap()
+    }
+
+    fn light_text(&self, args: &[&str]) -> String {
         let output = Command::new(env!("CARGO_BIN_EXE_light"))
             .env_clear()
             .env("LIGHT_SOCKET", self.socket())
@@ -150,11 +219,18 @@ impl Daemon {
             "light {args:?}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        serde_json::from_slice(&output.stdout).unwrap()
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    /// Sends one request on a fresh connection and returns the reply.
+    fn request(&self, frame: Value) -> Value {
+        let mut conn = self.connect();
+        conn.send(frame);
+        conn.next()
     }
 
     fn list(&self) -> Vec<Value> {
-        self.light(&["list"])["sessions"].as_array().unwrap().clone()
+        self.light(&["ls", "--json"])["sessions"].as_array().unwrap().clone()
     }
 
     /// Host processes lightd has started (its direct children).
@@ -193,6 +269,12 @@ impl Drop for Daemon {
                 let mut captured = Vec::new();
                 let _ = stderr.read_to_end(&mut captured);
                 eprintln!("lightd stderr:\n{}", String::from_utf8_lossy(&captured));
+            }
+        } else if let Some(pid) = self.pid() {
+            unsafe { libc::kill(pid, libc::SIGTERM) };
+            let deadline = Instant::now() + WAIT;
+            while self.socket().exists() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
             }
         }
         let _ = fs::remove_dir_all(&self.dir);
@@ -257,7 +339,7 @@ fn find<'a>(sessions: &'a [Value], id: &str) -> Option<&'a Value> {
 fn create_relays_io_and_scrubs_host_environment(model: &str) {
     let daemon = Daemon::start(model);
     let env = json!({"PATH":"/usr/bin:/bin", "STUB_KEPT":"yes", "LIGHT_SLOT_ID":"forged", "LIGHT_EXTRA":"x",
-        "OSC7577_TOKEN":"secret", "NODE_OPTIONS":"--require /nonexistent"});
+        "OSC7577_TOKEN":"secret", "NODE_OPTIONS":"--require /nonexistent", "PI_CODING_AGENT_SESSION_DIR":"/mine"});
     let mut conn = daemon.connect();
     conn.send(json!({"op":"create", "cwd":daemon.dir.canonicalize().unwrap(), "env":env, "argv":["--model", "a b", ""], "cols":91, "rows":33}));
     let grant = conn.next();
@@ -274,7 +356,8 @@ fn create_relays_io_and_scrubs_host_environment(model: &str) {
     let line = String::from_utf8_lossy(&output);
     let report: Value = serde_json::from_str(line[line.find("env {").unwrap() + 4..].trim()).unwrap();
     let storage = daemon.dir.canonicalize().unwrap().join("storage").join(&id);
-    let mut expected = json!({"STUB_KEPT":"yes", "LIGHT_SLOT_ID":id, "LIGHT_STORAGE_ROOT":storage});
+    let mut expected = json!({"STUB_KEPT":"yes", "LIGHT_SLOT_ID":id, "LIGHT_STORAGE_ROOT":storage,
+        "LIGHT_USER_SESSION_DIR":"/mine"});
     // Only a dedicated host serves its own control socket; a shard's is not the session's business.
     if model == "dedicated" {
         expected["LIGHT_HOST_CONTROL"] = report["env"]["LIGHT_HOST_CONTROL"].clone();
@@ -489,6 +572,79 @@ fn oversized_frame_is_rejected_and_broker_keeps_serving(model: &str) {
     assert_eq!(daemon.list(), Vec::<Value>::new());
 }
 
+fn sessions_are_numbered_and_resolved_by_reference(model: &str) {
+    let daemon = Daemon::start(model);
+    let (alpha, beta) = (daemon.dir.join("alpha"), daemon.dir.join("beta"));
+    fs::create_dir(&alpha).unwrap();
+    fs::create_dir(&beta).unwrap();
+    let (_one, first, _) = daemon.create_in(&alpha, &["-n", "fixer"], json!({}), 80, 24);
+    let (_two, second, _) = daemon.create_in(&beta, &["--name", "2"], json!({}), 80, 24);
+
+    let sessions = daemon.list();
+    let entry = find(&sessions, &first).unwrap();
+    assert_eq!(
+        (&entry["number"], &entry["name"], &entry["cwd"], &entry["model"]),
+        (
+            &json!(1),
+            &json!("fixer"),
+            &json!(alpha.canonicalize().unwrap()),
+            &json!(model)
+        ),
+        "{entry}"
+    );
+    assert!(entry["age"].is_u64(), "{entry}");
+    assert_eq!(find(&sessions, &second).unwrap()["number"], 2);
+    let table = daemon.light_text(&["ls"]);
+    let lines: Vec<&str> = table.lines().collect();
+    assert_eq!(lines.len(), 3, "{table}");
+    assert!(lines[0].starts_with("SESSION  "), "{table}");
+    let line = |label: &str, folder: &str| {
+        lines.iter().any(|line| {
+            let columns: Vec<&str> = line.split("  ").filter(|cell| !cell.is_empty()).collect();
+            columns[0].trim() == label && columns[1].trim().ends_with(folder) && columns[2].trim() == model
+        })
+    };
+    assert!(line("1 fixer", "/alpha") && line("2 2", "/beta"), "{table}");
+
+    let status = |reference: &str| daemon.request(json!({"op":"status", "id":reference}));
+    assert_eq!(status(&first)["id"], first.as_str());
+    assert_eq!(status("fixer")["id"], first.as_str());
+    assert_eq!(status("alpha")["id"], first.as_str());
+    assert_eq!(status("beta")["id"], second.as_str());
+    // A number beats a name or folder that looks like one.
+    assert_eq!(status("1")["id"], first.as_str());
+    assert_eq!(status("2")["id"], second.as_str());
+    assert_eq!(status("9")["message"], "unknown session \"9\"");
+    // Both IDs share the daemon's runtime prefix.
+    let prefix = &first[..first.find('-').unwrap() + 1];
+    let ambiguous = status(prefix)["message"].as_str().unwrap().to_owned();
+    assert!(
+        ambiguous.starts_with(&format!("ambiguous session \"{prefix}\"")),
+        "{ambiguous}"
+    );
+    assert!(ambiguous.contains(&first) && ambiguous.contains(&second), "{ambiguous}");
+
+    // Numbers are never reused while the daemon runs.
+    assert_eq!(daemon.request(json!({"op":"kill", "id":"1"}))["id"], first.as_str());
+    let (_three, third, _) = daemon.create_in(&beta, &["-n", "alpha"], json!({}), 80, 24);
+    let entry = find(&daemon.list(), &third).cloned().unwrap();
+    assert_eq!((&entry["number"], &entry["name"]), (&json!(3), &json!("alpha")));
+
+    // A name beats a folder; a reference is ambiguous only within one kind of match.
+    assert_eq!(status("alpha")["id"], third.as_str());
+    let ambiguous = status("beta")["message"].as_str().unwrap().to_owned();
+    assert!(ambiguous.contains(&second) && ambiguous.contains(&third), "{ambiguous}");
+    // An ended session's number names no other session, even one in a folder or with a name that matches.
+    let one = daemon.dir.join("1");
+    fs::create_dir(&one).unwrap();
+    let (_four, fourth, _) = daemon.create_in(&one, &["-n", "1"], json!({}), 80, 24);
+    assert_eq!(
+        daemon.request(json!({"op":"kill", "id":"1"})),
+        json!({"op":"error", "message":"session 1 has ended"})
+    );
+    assert!(find(&daemon.list(), &fourth).is_some());
+}
+
 macro_rules! all_hosts {
     ($($name:ident),* $(,)?) => {$(
         mod $name {
@@ -512,7 +668,10 @@ all_hosts!(
     session_survives_client_crash,
     oversized_frame_is_rejected_and_broker_keeps_serving,
     sigterm_quits_hosts_and_removes_socket,
-    cli_new_detach_key_and_attach
+    cli_new_detach_key_and_attach,
+    sessions_are_numbered_and_resolved_by_reference,
+    lightd_exits_after_its_last_session,
+    light_starts_lightd_and_numbering_restarts_with_it
 );
 
 #[test]
@@ -526,6 +685,98 @@ fn refuses_shared_socket_directory() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[test]
+fn pi_commands_and_non_interactive_modes_run_pi_directly() {
+    let dir = Daemon::dir(0o700);
+    let pi_with = |args: &[&str], env: &[(&str, &str)]| {
+        Command::new(env!("CARGO_BIN_EXE_light"))
+            .env_clear()
+            .env("LIGHT_SOCKET", dir.join("s"))
+            .env("LIGHT_NODE", node())
+            .env(
+                "LIGHT_PI_HOST",
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/stub-pi.mjs"),
+            )
+            .env("LIGHT_HOST_CONTROL", dir.join("control"))
+            .envs(env.iter().copied())
+            .current_dir(&dir)
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let pi = |args: &[&str]| pi_with(args, &[]);
+    let report = |output: Output| -> Value {
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    for (args, argv) in [
+        (&["-p", "hi"][..], &["-p", "hi"][..]),
+        (&["list"], &["list"]),
+        (&["--mode", "json", "go"], &["--mode", "json", "go"]),
+        (&["--", "attach", "1"], &["attach", "1"]),
+        // Without a terminal Pi prints, so it never needs a session.
+        (&["fix it"], &["fix it"]),
+        (&[], &[]),
+    ] {
+        let output = pi(args);
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+            json!({"argv":argv, "cwd":dir.canonicalize().unwrap(), "control":null, "sessionDir":null, "token":null}),
+            "{args:?}"
+        );
+    }
+    // Inside a session, Pi run directly gets the user's session directory back, not the session's storage.
+    let inside = [
+        ("PI_CODING_AGENT_SESSION_DIR", "/storage/slot"),
+        ("OSC7577_TOKEN", "secret"),
+    ];
+    let unset = report(pi_with(
+        &["-p", "x"],
+        &[inside[0], inside[1], ("LIGHT_USER_SESSION_DIR", "")],
+    ));
+    assert_eq!((&unset["sessionDir"], &unset["token"]), (&Value::Null, &Value::Null));
+    let own = report(pi_with(&["-p", "x"], &[inside[0], ("LIGHT_USER_SESSION_DIR", "/mine")]));
+    assert_eq!(own["sessionDir"], "/mine");
+    let outside = report(pi_with(&["-p", "x"], &[("PI_CODING_AGENT_SESSION_DIR", "/mine")]));
+    assert_eq!(outside["sessionDir"], "/mine");
+    assert_eq!(pi(&["-p", "fail"]).status.code(), Some(3));
+    let output = pi(&["--version"]);
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        format!("light {}\npi 9.9.9\n", env!("CARGO_PKG_VERSION"))
+    );
+    assert!(!dir.join("s").exists(), "running Pi directly must not start lightd");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+fn lightd_exits_after_its_last_session(model: &str) {
+    let mut daemon = Daemon::start(model);
+    // Clients that only look, such as `light ls` against a hand-started lightd, do not start the countdown.
+    assert_eq!(daemon.list(), Vec::<Value>::new());
+    std::thread::sleep(Duration::from_millis(3500));
+    assert!(daemon.child.as_mut().unwrap().try_wait().unwrap().is_none());
+    let (conn, _, _) = daemon.create(&[], json!({}), 80, 24);
+    let hosts = daemon.hosts();
+    assert!(!hosts.is_empty());
+    let killed = daemon.light(&["kill", "1"]);
+    assert_eq!(killed["op"], "ok", "{killed}");
+    drop(conn);
+    let child = daemon.child.as_mut().unwrap();
+    until("lightd to exit", || child.try_wait().unwrap().is_some());
+    let output = daemon.child.take().unwrap().wait_with_output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(!daemon.socket().exists());
+    for pid in hosts {
+        assert!(!alive(pid), "host {pid} outlived lightd");
+    }
 }
 
 fn sigterm_quits_hosts_and_removes_socket(model: &str) {
@@ -586,10 +837,12 @@ impl Pty {
     }
 
     fn spawn(&self, daemon: &Daemon, args: &[&str], id_fd: Option<RawFd>) -> Child {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_light"));
-        command
-            .env_clear()
-            .env("LIGHT_SOCKET", daemon.socket())
+        self.spawn_light(Path::new(env!("CARGO_BIN_EXE_light")), daemon, args, id_fd)
+    }
+
+    fn spawn_light(&self, light: &Path, daemon: &Daemon, args: &[&str], id_fd: Option<RawFd>) -> Child {
+        let mut command = Command::new(light);
+        Daemon::environment(&mut command, &daemon.dir, &daemon.model)
             .current_dir(&daemon.dir)
             .args(args)
             .stdin(self.slave.try_clone().unwrap())
@@ -628,16 +881,138 @@ fn finish(mut child: Child) -> Output {
     child.wait_with_output().unwrap()
 }
 
+fn light_starts_lightd_and_numbering_restarts_with_it(model: &str) {
+    let daemon = Daemon::absent(model);
+    assert_eq!(daemon.list(), Vec::<Value>::new());
+    let output = Command::new(env!("CARGO_BIN_EXE_light"))
+        .env_clear()
+        .env("LIGHT_SOCKET", daemon.socket())
+        .args(["kill", "1"])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&output.stderr).contains("lightd is not running"));
+    assert!(!daemon.socket().exists(), "only a new session starts lightd");
+    let log = daemon.dir.join("lightd.log");
+    for _ in 0..2 {
+        fs::write(&log, "lightd: stale\n").unwrap();
+        let mut pty = Pty::open();
+        let client = pty.spawn(&daemon, &[], None);
+        pty.wait_for("ready size 77x22");
+        let pid = daemon.pid().unwrap();
+        // The lightd that owns the socket starts its log afresh.
+        assert_eq!(fs::read_to_string(&log).unwrap(), "");
+        pty.type_keys(b"\x1cd");
+        let output = finish(client);
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let sessions = daemon.list();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0]["number"], 1);
+        assert_eq!(daemon.light(&["kill", "1"])["op"], "ok");
+        until("lightd to exit", || !alive(pid as u64));
+        assert!(!daemon.socket().exists());
+    }
+}
+
+#[test]
+fn a_light_whose_lightd_loses_the_race_keeps_the_winners_log() {
+    let daemon = Daemon::absent("dedicated");
+    let log = daemon.dir.join("lightd.log");
+    fs::write(&log, "lightd: the winner's error\n").unwrap();
+    // Another lightd owns the socket but has not bound it yet.
+    let lock = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(daemon.dir.join("s.lock"))
+        .unwrap();
+    assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) }, 0);
+    let mut pty = Pty::open();
+    let client = pty.spawn(&daemon, &[], None);
+    until("a lightd to lose", || {
+        fs::read_to_string(&log)
+            .unwrap()
+            .contains("another lightd holds the light socket")
+    });
+    let text = fs::read_to_string(&log).unwrap();
+    assert!(text.starts_with("lightd: the winner's error\n"), "{text}");
+    drop(lock);
+    pty.wait_for("ready size 77x22");
+    pty.type_keys(b"exit 0\r");
+    let output = finish(client);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}
+
+#[test]
+fn a_symlinked_light_starts_the_lightd_beside_its_target() {
+    let daemon = Daemon::absent("dedicated");
+    let link = daemon.dir.join("light");
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_light"), &link).unwrap();
+    let mut pty = Pty::open();
+    let client = pty.spawn_light(&link, &daemon, &[], None);
+    pty.wait_for("ready size 77x22");
+    pty.type_keys(b"exit 0\r");
+    let output = finish(client);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}
+
+#[test]
+fn concurrent_lights_share_the_lightd_one_of_them_starts() {
+    let daemon = Daemon::absent("dedicated");
+    let mut ptys: Vec<Pty> = (0..4).map(|_| Pty::open()).collect();
+    let clients: Vec<Child> = ptys.iter().map(|pty| pty.spawn(&daemon, &[], None)).collect();
+    for pty in &ptys {
+        pty.wait_for("ready size 77x22");
+    }
+    let mut numbers: Vec<_> = daemon.list().iter().map(|session| session["number"].as_u64()).collect();
+    numbers.sort();
+    assert_eq!(numbers, [Some(1), Some(2), Some(3), Some(4)]);
+    for pty in &mut ptys {
+        pty.type_keys(b"exit 0\r");
+    }
+    for client in clients {
+        let output = finish(client);
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    }
+    until("lightd to exit", || !daemon.socket().exists());
+}
+
+#[test]
+fn light_reports_why_lightd_did_not_start() {
+    let daemon = Daemon::absent("bogus");
+    let pty = Pty::open();
+    let output = finish(pty.spawn(&daemon, &[], None));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(stderr.contains("lightd exited"), "{stderr}");
+    assert!(stderr.contains("lightd.log"), "{stderr}");
+    assert!(stderr.contains("LIGHT_HOST_MODEL must be"), "{stderr}");
+}
+
+#[test]
+fn light_warns_when_lightd_runs_another_host_model() {
+    let mut daemon = Daemon::start("shared");
+    // Unset means dedicated hosts.
+    daemon.model = String::new();
+    let mut pty = Pty::open();
+    let client = pty.spawn(&daemon, &[], None);
+    pty.wait_for("ready size 77x22");
+    pty.type_keys(b"exit 0\r");
+    let output = finish(client);
+    assert!(output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("lightd is running shared hosts, not dedicated;"),
+        "{stderr}"
+    );
+}
+
 fn cli_new_detach_key_and_attach(model: &str) {
     let daemon = Daemon::start(model);
     let mut pty = Pty::open();
     let (mut id_reader, id_writer) = UnixStream::pair().unwrap();
     id_reader.set_read_timeout(Some(WAIT)).unwrap();
-    let client = pty.spawn(
-        &daemon,
-        &["new", "--", "--flag", "two words"],
-        Some(id_writer.as_raw_fd()),
-    );
+    let client = pty.spawn(&daemon, &["--flag", "two words"], Some(id_writer.as_raw_fd()));
     drop(id_writer);
     let mut id = String::new();
     id_reader.read_to_string(&mut id).unwrap();
@@ -656,6 +1031,51 @@ fn cli_new_detach_key_and_attach(model: &str) {
     pty.type_keys(b"exit 3\r");
     assert_eq!(finish(client).status.code(), Some(3));
     assert!(find(&daemon.list(), &id).is_none());
+}
+
+#[test]
+fn attach_without_a_session_picks_one() {
+    let daemon = Daemon::start("dedicated");
+    let mut ids = Vec::new();
+    for name in ["first", "second"] {
+        let (_, id, _) = daemon.create(&["-n", name], json!({}), 80, 24);
+        ids.push(id);
+    }
+    // Without a terminal, light lists the sessions and asks for one.
+    let output = Command::new(env!("CARGO_BIN_EXE_light"))
+        .env_clear()
+        .env("LIGHT_SOCKET", daemon.socket())
+        .arg("attach")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stdout.contains("1 first") && stdout.contains("2 second"), "{stdout}");
+    assert!(stderr.contains("light attach SESSION"), "{stderr}");
+
+    // In a terminal, the arrow keys pick one.
+    let mut pty = Pty::open();
+    let client = pty.spawn(&daemon, &["attach"], None);
+    pty.wait_for("second");
+    pty.type_keys(b"\x1b[B\r");
+    pty.wait_for("[redraw 1] size 77x22");
+    pty.type_keys(b"exit 3\r");
+    assert_eq!(finish(client).status.code(), Some(3));
+    let sessions = daemon.list();
+    assert!(find(&sessions, &ids[0]).is_some() && find(&sessions, &ids[1]).is_none());
+
+    // Escape picks nothing.
+    let (_, third, _) = daemon.create(&[], json!({}), 80, 24);
+    let mut pty = Pty::open();
+    let client = pty.spawn(&daemon, &["attach"], None);
+    pty.wait_for("first");
+    pty.type_keys(b"\x1b");
+    assert_eq!(finish(client).status.code(), Some(1));
+    assert_eq!(find(&daemon.list(), &third).unwrap()["attached"], false);
 }
 
 fn grant_of(conn: &mut Conn, id: &str) -> u64 {

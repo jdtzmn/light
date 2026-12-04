@@ -5,6 +5,7 @@ mod shard;
 
 use crate::wire::{self, Decoder};
 use base64::{Engine, engine::general_purpose::STANDARD};
+pub use host::pi_command;
 use host::{Control, Host, Launch, Model, Prepared, Report};
 use pty::{Pty, Size};
 use serde_json::{Value, json};
@@ -14,10 +15,10 @@ use std::{
     fs,
     io::{self, Read, Write},
     os::{
-        fd::{AsRawFd, RawFd},
-        unix::net::UnixStream,
+        fd::{AsFd, AsRawFd, RawFd},
+        unix::{fs::MetadataExt, net::UnixStream},
     },
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicUsize, Ordering},
         mpsc::{Receiver, TryRecvError},
@@ -33,6 +34,8 @@ const REDRAW_LIMIT: usize = 512 * 1024;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
 const IO_CHUNK: usize = 16 * 1024;
+/// How long a broker that has had a session lingers with no sessions and no clients before it exits.
+const IDLE_EXIT: Duration = Duration::from_secs(3);
 static STOP_REQUESTS: AtomicUsize = AtomicUsize::new(0);
 
 type ClientId = u64;
@@ -197,6 +200,11 @@ impl Term {
 
 struct Session {
     id: String,
+    /// Per-daemon, starting at 1 and never reused while lightd runs.
+    number: u64,
+    /// Pi's `--name` from the launch arguments.
+    name: Option<String>,
+    started: Instant,
     launch: Prepared,
     control: Control,
     term: Term,
@@ -210,7 +218,8 @@ struct Session {
 
 impl Session {
     fn info(&self, op: &str) -> Value {
-        let mut value = json!({"op":op,"id":self.id,"attached":self.writer.is_some(),
+        let mut value = json!({"op":op,"id":self.id,"number":self.number,"name":self.name,
+            "cwd":self.launch.cwd,"age":self.started.elapsed().as_secs(),"attached":self.writer.is_some(),
             "renderer":self.report.renderer,"activity":self.report.activity,"hostPid":self.pid()});
         if let Some(reason) = &self.report.reason {
             value["reason"] = json!(reason);
@@ -306,7 +315,11 @@ struct Broker {
     runtime: private::Workspace,
     socket: private::Socket,
     serial: u64,
+    numbers: u64,
     stopping: bool,
+    // Set by the first create, so a hand-started lightd waits for its first session.
+    used: bool,
+    idle_since: Option<Instant>,
 }
 
 extern "C" fn stop(_: libc::c_int) {
@@ -319,8 +332,11 @@ pub fn run() -> io::Result<()> {
             return Err(io::Error::last_os_error());
         }
     }
-    let socket = private::Socket::bind(&crate::socket_path()?)?;
-    let host = Host::resolve(socket.parent())?;
+    let path = crate::socket_path()?;
+    // Configuration errors come before the socket appears, so a `light` starting lightd sees it exit.
+    let host = Host::resolve(&private::directory(path.parent().expect("validated socket path"))?)?;
+    let socket = private::Socket::bind(&path)?;
+    restart_log(&path.with_file_name("lightd.log"));
     let runtime = private::Workspace::create(socket.parent())?;
     let mut broker = Broker {
         sessions: BTreeMap::new(),
@@ -330,12 +346,28 @@ pub fn run() -> io::Result<()> {
         runtime,
         socket,
         serial: 0,
+        numbers: 0,
         stopping: false,
+        used: false,
+        idle_since: None,
     };
     if broker.host.model == Model::Shared {
         broker.start_spare();
     }
     broker.event_loop()
+}
+
+/// Empties the log `light` sends lightd's stderr to, once this lightd owns the socket: every starter
+/// appends, so one that loses a race to start cannot wipe the winner's lines.
+fn restart_log(log: &Path) {
+    let Ok(stderr) = io::stderr().as_fd().try_clone_to_owned().map(fs::File::from) else {
+        return;
+    };
+    if let (Ok(ours), Ok(log)) = (stderr.metadata(), fs::metadata(log))
+        && (ours.dev(), ours.ino()) == (log.dev(), log.ino())
+    {
+        let _ = stderr.set_len(0);
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -369,6 +401,9 @@ impl Broker {
                 for client in self.clients.values_mut() {
                     let _ = client.flush();
                 }
+                return Ok(());
+            }
+            if self.idle()? {
                 return Ok(());
             }
             let mut poll = Vec::new();
@@ -434,6 +469,21 @@ impl Broker {
             self.reap_clients();
             self.supervise(stops > 1);
         }
+    }
+
+    /// Whether the broker has sat unused for `IDLE_EXIT`; exiting also stops the spare shard.
+    fn idle(&mut self) -> io::Result<bool> {
+        if !self.used || !self.sessions.is_empty() || !self.clients.is_empty() {
+            self.idle_since = None;
+            return Ok(false);
+        }
+        let since = *self.idle_since.get_or_insert_with(Instant::now);
+        if since.elapsed() < IDLE_EXIT {
+            return Ok(false);
+        }
+        // A client that connected just now keeps the broker alive.
+        self.accept()?;
+        Ok(self.clients.is_empty())
     }
 
     fn accept(&mut self) -> io::Result<()> {
@@ -528,11 +578,12 @@ impl Broker {
 
     fn handle(&mut self, client: ClientId, frame: Value) {
         let op = frame["op"].as_str().unwrap();
+        let model = self.host.model.name();
         let peer = self.clients.get_mut(&client).unwrap();
         if !peer.hello {
             if op == "hello" && frame["version"].as_u64() == Some(wire::VERSION) {
                 peer.hello = true;
-                peer.send(json!({"op":"hello","version":wire::VERSION}), None);
+                peer.send(json!({"op":"hello","version":wire::VERSION,"model":model}), None);
             } else {
                 peer.send(json!({"op":"error","message":"expected hello version 1"}), None);
                 let _ = peer.flush();
@@ -541,7 +592,10 @@ impl Broker {
             return;
         }
         let result = match op {
-            "create" if !self.stopping => self.create(client, frame),
+            "create" if !self.stopping => {
+                self.used = true;
+                self.create(client, frame)
+            }
             "attach" if !self.stopping => self.attach(client, &frame),
             "create" | "attach" => Err("broker is shutting down".into()),
             "input" | "resize" => self.terminal(client, op, &frame),
@@ -553,6 +607,7 @@ impl Broker {
                     .map(|s| {
                         let mut entry = s.info("status");
                         entry.as_object_mut().unwrap().remove("op");
+                        entry["model"] = json!(self.host.model.name());
                         entry
                     })
                     .collect();
@@ -614,10 +669,14 @@ impl Broker {
             }
         };
         let (control, term) = launched.map_err(|error| format!("could not launch Pi host: {error}"))?;
+        self.numbers += 1;
         self.sessions.insert(
             slot,
             Session {
                 id,
+                number: self.numbers,
+                name: name(&launch.argv),
+                started: Instant::now(),
                 launch,
                 control,
                 term,
@@ -739,14 +798,54 @@ impl Broker {
         }
     }
 
+    /// The session a request names by ID, number, name, folder name or ID prefix, in that order, else the
+    /// client's attachment. A reference that matches several sessions of the first kind it matches is ambiguous,
+    /// and an ended session's number is an error rather than a name or folder.
     fn target(&self, client: ClientId, frame: &Value) -> Result<SessionId, String> {
-        if let Some(id) = frame.get("id") {
-            let id = id.as_str().ok_or("invalid session id")?;
-            return self
-                .sessions
+        if let Some(reference) = frame.get("id") {
+            let reference = reference.as_str().ok_or("invalid session id")?;
+            let find = |matches: &dyn Fn(&Session) -> bool| {
+                self.sessions
+                    .iter()
+                    .filter(|(_, session)| matches(session))
+                    .map(|(&slot, _)| slot)
+                    .collect::<Vec<_>>()
+            };
+            // A number that named a session never names another.
+            if let Ok(number) = reference.parse::<u64>()
+                && (1..=self.numbers).contains(&number)
+                && !self.sessions.values().any(|s| s.number == number)
+            {
+                return Err(format!("session {number} has ended"));
+            }
+            // The first kind of match with any sessions decides.
+            let kinds: [&dyn Fn(&Session) -> bool; 5] = [
+                &|s| s.id == reference,
+                &|s| reference.parse() == Ok(s.number),
+                &|s| s.name.as_deref() == Some(reference),
+                &|s| s.launch.cwd.file_name().is_some_and(|folder| folder == reference),
+                &|s| !reference.is_empty() && s.id.starts_with(reference),
+            ];
+            let found = kinds
                 .iter()
-                .find_map(|(&slot, s)| (s.id == id).then_some(slot))
-                .ok_or_else(|| "unknown session".into());
+                .map(|kind| find(kind))
+                .find(|found| !found.is_empty())
+                .unwrap_or_default();
+            return match found[..] {
+                [slot] => Ok(slot),
+                [] => Err(format!("unknown session {reference:?}")),
+                _ => Err(format!(
+                    "ambiguous session {reference:?} matches: {}",
+                    found
+                        .iter()
+                        .map(|slot| {
+                            let s = &self.sessions[slot];
+                            format!("{} {} {}", s.number, s.id, s.launch.cwd.display())
+                        })
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                )),
+            };
         }
         self.clients[&client]
             .attachment
@@ -1222,6 +1321,19 @@ impl Broker {
             }
         }
     }
+}
+
+/// Pi's session display name, from the last `--name NAME` or `-n NAME` before any `--`.
+fn name(argv: &[String]) -> Option<String> {
+    // Pi keeps the last one.
+    let mut name = None;
+    let mut args = argv.iter().take_while(|arg| *arg != "--");
+    while let Some(arg) = args.next() {
+        if arg == "--name" || arg == "-n" {
+            name = args.next().cloned().or(name);
+        }
+    }
+    name
 }
 
 fn size(frame: &Value) -> Result<Size, String> {

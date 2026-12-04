@@ -265,7 +265,7 @@ fn list_and_every_control_keep_broker_json() {
     for op in ["list", "status", "detach", "kill", "nap", "wake"] {
         let (args, request, reply) = if op == "list" {
             (
-                vec![op],
+                vec!["ls", "--json"],
                 json!({"op":op}),
                 json!({"op":"list", "sessions":[{"id":"slot-A", "state":"detached"}]}),
             )
@@ -289,16 +289,17 @@ fn list_and_every_control_keep_broker_json() {
 #[test]
 fn rejects_invalid_invocation_or_insecure_socket_before_connecting() {
     let broker = Broker::fixture();
-    for args in [&["new", "--flag"][..], &["attach", "slot-A"], &["list", "extra"]] {
-        code(Client::spawn(&mut broker.client(args)).finish(), 1);
+    for args in [&["kill"][..], &["ls", "extra"], &["attach", "1", "2"]] {
+        code(Client::spawn(&mut broker.client(args)).finish(), 2);
     }
+    code(Client::spawn(&mut broker.client(&["attach", "slot-A"])).finish(), 1);
     let pty = Pty::open();
     let client = pty.spawn(&mut broker.client(&["attach", "slot-A"]), Some(libc::STDOUT_FILENO));
     let output = client.finish();
     assert!(String::from_utf8_lossy(&output.stderr).contains("LIGHT_ID_FD"));
     code(output, 1);
     fs::set_permissions(broker.dir.join("s"), Permissions::from_mode(0o666)).unwrap();
-    let output = Client::spawn(&mut broker.client(&["list"])).finish();
+    let output = Client::spawn(&mut broker.client(&["ls"])).finish();
     assert!(String::from_utf8_lossy(&output.stderr).contains("private directory"));
     code(output, 1);
     broker.listener.set_nonblocking(true).unwrap();
@@ -309,7 +310,7 @@ fn rejects_invalid_invocation_or_insecure_socket_before_connecting() {
 fn rejects_wrong_version_oversize_or_broker_error() {
     let broker = Broker::fixture();
     for reply in [Some(json!({"op":"hello", "version":2})), None] {
-        let client = Client::spawn(&mut broker.client(&["list"]));
+        let client = Client::spawn(&mut broker.client(&["ls"]));
         let mut socket = broker.accept();
         assert_eq!(receive(&mut socket), json!({"op":"hello", "version":1}));
         if let Some(reply) = reply {
@@ -351,7 +352,7 @@ fn new_keeps_argv_and_bytes_sizes_and_id_notification_separate() {
     let saved = pty.mode();
     let (mut id_reader, id_writer) = UnixStream::pair().unwrap();
     id_reader.set_read_timeout(Some(WAIT)).unwrap();
-    let mut cmd = broker.client(&["new", "--", "--model", "fixture model", "", "--", "@one"]);
+    let mut cmd = broker.client(&["--model", "fixture model", "", "--", "@one"]);
     cmd.env("OSC7577_TOKEN", "synthetic-local-only")
         .env("SYNTHETIC_ENV", "launch value");
     let client = pty.spawn(&mut cmd, Some(id_writer.as_raw_fd()));
