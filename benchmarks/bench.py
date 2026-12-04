@@ -213,8 +213,9 @@ class Sandbox:
 class Cohort:
     """One broker (Light) or none (stock), one tmux server, and the sessions opened in it, each in its own pane."""
 
-    def __init__(self, args, sandbox, host, tag):
+    def __init__(self, args, sandbox, host, tag, extensions=()):
         self.args, self.sandbox, self.host = args, sandbox, host
+        self.extensions = [arg for path in extensions for arg in ("--extension", path)]
         self.root = Path(tempfile.mkdtemp(prefix=f"{tag}-", dir=sandbox.root))
         self.broker = None
         self.slots, self.seen = [], set()
@@ -341,6 +342,7 @@ class Cohort:
             "--no-context-files",
             "--extension",
             PROVIDER,
+            *self.extensions,
             "--provider",
             "light-fixture",
             "--model",
