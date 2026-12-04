@@ -176,7 +176,7 @@ enum Term {
         pty: Pty,
         control: PathBuf,
         /// What the host reports on its `events` stream.
-        claims: Receiver<Claim>,
+        events: host::Events,
     },
     Shard {
         shard: ShardId,
@@ -218,6 +218,9 @@ struct Session {
     pty_closed: bool,
     /// The session files Pi has open, as its host claimed them: one, or two while it switches.
     files: Vec<PathBuf>,
+    /// The grant of the client that asked to hear the start, until Pi first draws; another attachment (or a
+    /// regrant) never hears of it.
+    progress: Option<u64>,
 }
 
 impl Session {
@@ -304,7 +307,7 @@ impl Session {
 
     fn claims(&mut self) -> Vec<Claim> {
         match &mut self.term {
-            Term::Pty { claims, .. } => claims.try_iter().collect(),
+            Term::Pty { events, .. } => events.claims.try_iter().collect(),
             Term::Shard { remote, .. } => remote.claims(),
             Term::Starting { .. } => Vec::new(),
         }
@@ -457,6 +460,8 @@ impl Broker {
                 }
                 return Err(error);
             }
+            // Before the output read below, which ends the start these report.
+            self.forward_progress();
             for (source, fd) in sources.into_iter().zip(poll) {
                 if fd.revents == 0 {
                     continue;
@@ -654,6 +659,7 @@ impl Broker {
         if self.sessions.len() >= MAX_SESSIONS {
             return Err("session limit reached".into());
         }
+        let progress = frame["progress"] == true;
         let launch: Launch = serde_json::from_value(frame).map_err(|_| "invalid launch request")?;
         let slot = self.next_id();
         let id = format!("{}-{slot:x}", self.runtime.0.file_name().unwrap().to_string_lossy());
@@ -669,8 +675,8 @@ impl Broker {
                     .command(&launch, &control)
                     .map_err(|_| "invalid or unavailable launch configuration")?;
                 Pty::spawn(command, launch.size).and_then(|pty| {
-                    let claims = host::events(control.clone())?;
-                    Ok((Control::new(control.clone(), None)?, Term::Pty { pty, control, claims }))
+                    let events = host::events(control.clone())?;
+                    Ok((Control::new(control.clone(), None)?, Term::Pty { pty, control, events }))
                 })
             }
             Model::Worker | Model::Shared => {
@@ -706,9 +712,13 @@ impl Broker {
                 quit: None,
                 pty_closed: false,
                 files: Vec::new(),
+                progress: None,
             },
         );
-        self.grant(client, slot);
+        let epoch = self.grant(client, slot);
+        if progress {
+            self.sessions.get_mut(&slot).unwrap().progress = Some(epoch);
+        }
         Ok(())
     }
 
@@ -1024,6 +1034,28 @@ impl Broker {
         Ok(())
     }
 
+    fn forward_progress(&mut self) {
+        for session in self.sessions.values_mut() {
+            let events = match &session.term {
+                Term::Pty { events, .. } => &events.steps,
+                Term::Shard { remote, .. } => &remote.progress,
+                Term::Starting { .. } => continue,
+            };
+            // Drained either way: a host reports only while it starts, but nobody may be listening.
+            while let Ok((index, name)) = events.try_recv() {
+                if let Some(epoch) = session.progress
+                    && let Some(writer) = session.writer.filter(|writer| writer.epoch == epoch)
+                    && let Some(client) = self.clients.get_mut(&writer.client)
+                {
+                    client.send(
+                        json!({"op":"progress","epoch":epoch,"index":index,"name":name}),
+                        Some(epoch),
+                    );
+                }
+            }
+        }
+    }
+
     fn output(&mut self, writer: Writer, data: &[u8]) {
         if let Some(client) = self.clients.get_mut(&writer.client) {
             client.send(
@@ -1071,6 +1103,8 @@ impl Broker {
                     *overflow = true;
                 }
             }
+            // Pi has drawn: whatever was starting is done.
+            session.progress = None;
             if let Some(writer) = session.writer {
                 self.output(writer, &buffer[..read]);
             }

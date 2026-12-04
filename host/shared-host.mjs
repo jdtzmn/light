@@ -181,6 +181,7 @@ function spawnSession({ session: id, args = [], cwd, env = hostEnv, columns = 80
     pendingBytes: 0,
     waiters: new Set(),
     relaunch: undefined,
+    step: undefined,
     ended: false,
     done: new Promise(resolve => {
       resolveDone = resolve;
@@ -202,6 +203,11 @@ function spawnSession({ session: id, args = [], cwd, env = hostEnv, columns = 80
           for (const socket of state.waiters) socket.write(line);
         }
       : undefined,
+    // An extension loading as the session starts, for the client's spinner; see worker-host.mjs.
+    progress: step => {
+      state.step = step;
+      for (const socket of state.waiters) socket.write(`${JSON.stringify({ progress: step })}\n`);
+    },
   };
   state.resolveDone = resolveDone;
   sessions.set(id, state);
@@ -325,6 +331,7 @@ async function handle(request, socket) {
     case 'wait':
       if (state.relaunch) socket.write(`${JSON.stringify({ relaunch: state.relaunch })}\n`);
       socket.write(state.unsent.splice(0).join(''));
+      if (state.step) socket.write(`${JSON.stringify({ progress: state.step })}\n`);
       state.waiters.add(socket);
       socket.on('close', () => state.waiters.delete(socket));
       return undefined;

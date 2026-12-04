@@ -11,7 +11,10 @@ use std::{
     },
     path::{Path, PathBuf},
     process::Command,
-    sync::mpsc::{self, Receiver, Sender, SyncSender},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, Sender, SyncSender},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -331,12 +334,40 @@ pub(super) fn claim(line: &Value) -> Option<Claim> {
     })
 }
 
+/// An extension a starting host is loading, the `index`th of its start: `{"progress":{index, name}}`.
+pub(super) type Step = (u64, String);
+
+pub(super) fn step(line: &Value) -> Option<Step> {
+    const MAX_NAME: usize = 200;
+    let progress = &line["progress"];
+    let name = progress["name"].as_str()?.chars().take(MAX_NAME).collect();
+    Some((progress["index"].as_u64()?, name))
+}
+
+/// Logs a host's `{"warning"}` line, once per lightd: every host would say the same.
+pub(super) fn warn(line: &Value) -> bool {
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    let Some(warning) = line["warning"].as_str() else {
+        return false;
+    };
+    if !WARNED.swap(true, Ordering::Relaxed) {
+        eprintln!("lightd: {warning}");
+    }
+    true
+}
+
 /// What a dedicated host reports, streamed from its control socket (`{"op":"events"}`) from when it listens
 /// until it exits.
-pub(super) fn events(path: PathBuf) -> io::Result<Receiver<Claim>> {
+pub(super) struct Events {
+    pub steps: Receiver<Step>,
+    pub claims: Receiver<Claim>,
+}
+
+pub(super) fn events(path: PathBuf) -> io::Result<Events> {
     // A host loads Pi before it listens; one that takes longer than this never reports.
     const START_TIMEOUT: Duration = Duration::from_secs(60);
-    let (sender, receiver) = mpsc::channel();
+    let (sender, claims) = mpsc::channel();
+    let (steps, progress) = mpsc::channel();
     thread::Builder::new().name("light-host-events".into()).spawn(move || {
         let deadline = Instant::now() + START_TIMEOUT;
         let stream = loop {
@@ -368,9 +399,17 @@ pub(super) fn events(path: PathBuf) -> io::Result<Receiver<Claim>> {
             {
                 break;
             }
+            if let Some(step) = step(&line) {
+                // Only a client watching the start wants these.
+                let _ = steps.send(step);
+            }
+            warn(&line);
         }
     })?;
-    Ok(receiver)
+    Ok(Events {
+        steps: progress,
+        claims,
+    })
 }
 
 fn unchecked(path: &Path, reason: &str) {

@@ -412,6 +412,38 @@ fn new_keeps_argv_and_bytes_sizes_and_id_notification_separate() {
 }
 
 #[test]
+fn new_shows_startup_progress_until_the_first_output() {
+    let broker = Broker::fixture();
+    let mut pty = Pty::open();
+    let saved = pty.mode();
+    let client = pty.spawn(&mut broker.client(&[]), None);
+    let (mut socket, request) = broker.request();
+    assert_eq!((&request["op"], &request["progress"]), (&json!("create"), &json!(true)));
+    grant(&mut socket);
+    send(
+        &mut socket,
+        json!({"op":"progress", "epoch":42, "index":3, "name":"alpha\x1b[2J"}),
+    );
+    let line = "Loading extensions (3) · alpha[2J".as_bytes();
+    pty.output_through(line);
+    send(
+        &mut socket,
+        json!({"op":"output", "epoch":42, "data":STANDARD.encode(b"screen>")}),
+    );
+    // The spinner's line is erased before the first output and never drawn again.
+    assert!(pty.output_through(b"screen>").ends_with(b"\r\x1b[2Kscreen>"));
+    send(
+        &mut socket,
+        json!({"op":"progress", "epoch":42, "index":4, "name":"late"}),
+    );
+    send(&mut socket, json!({"op":"exit", "code":0}));
+    code(client.finish(), 0);
+    pty.assert_restored(saved);
+    let cleanup = pty.output_through(b"\x1b[?7;25h");
+    assert!(!cleanup.windows(4).any(|bytes| bytes == b"late"));
+}
+
+#[test]
 fn attach_restores_on_revoke_bad_epoch_eof_and_term() {
     let broker = Broker::fixture();
     for action in ["revoke", "stale", "eof", "term"] {

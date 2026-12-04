@@ -762,6 +762,37 @@ fn a_session_file_is_matched_through_symlinks(model: &str) {
     other.output_until(b"verdict 1");
 }
 
+/// A client that asks for progress hears each extension load until the first output; one that did not, nothing.
+fn create_reports_startup_progress_to_a_client_that_asks(model: &str) {
+    let daemon = Daemon::start(model);
+    // The stub reports these loads, then stays quiet until input, so they surely come before any output.
+    let env = json!({"STUB_PROGRESS":"alpha,beta"});
+    let cwd = daemon.dir.canonicalize().unwrap();
+    let mut conn = daemon.connect();
+    conn.send(json!({"op":"create", "cwd":cwd, "env":env, "argv":[], "cols":80, "rows":24, "progress":true}));
+    let grant = conn.next();
+    conn.epoch = grant["epoch"].as_u64().unwrap();
+    let epoch = conn.epoch;
+    // A host repeats only the latest step to a broker that starts listening late.
+    let mut steps = vec![conn.next()];
+    if steps[0]["index"] == 1 {
+        steps.push(conn.next());
+    }
+    assert_eq!(
+        steps.last(),
+        Some(&json!({"op":"progress", "epoch":epoch, "index":2, "name":"beta"})),
+        "{steps:?}"
+    );
+    conn.input("hi\r");
+    conn.output_until(b"echo:hi");
+
+    let mut quiet = daemon.connect();
+    quiet.send(json!({"op":"create", "cwd":cwd, "env":env, "argv":[], "cols":80, "rows":24}));
+    quiet.epoch = quiet.next()["epoch"].as_u64().unwrap();
+    quiet.input("hi\r");
+    quiet.output_until(b"echo:hi");
+}
+
 macro_rules! all_hosts {
     ($($name:ident),* $(,)?) => {$(
         mod $name {
@@ -773,6 +804,7 @@ macro_rules! all_hosts {
 }
 
 all_hosts!(
+    create_reports_startup_progress_to_a_client_that_asks,
     slow_writer_holds_back_output_instead_of_losing_it,
     create_relays_io_and_scrubs_host_environment,
     reattach_redraws_before_revoking_previous_writer,

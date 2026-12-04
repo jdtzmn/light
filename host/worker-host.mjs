@@ -8,7 +8,9 @@
 //   {op:'wait', session} -> a {relaunch: {session, args}} line whenever the session file, model or
 //     thinking level changes (how to resume it elsewhere if this process dies), then {ok, exitCode}
 //     once the session's worker has exited; a {claim: {serial, file, attach}} line when the session opens a
-//     session file, held until a wait comes (the broker answers with {op:'claimed', session, serial, owner})
+//     session file, held until a wait comes (the broker answers with {op:'claimed', session, serial, owner});
+//     while the session starts, a {progress: {index, name}} line for each extension it loads (the latest is
+//     repeated to a wait that comes later)
 //   {op:'kill', session} -> {ok}: terminates the worker without Pi's shutdown
 //   {op:'list'} -> {ok, sessions: [{session, threadId}]}
 import { createServer } from 'node:net';
@@ -55,6 +57,7 @@ function spawnSession({ session, args = [], cwd, env = process.env, columns = 80
     serial: 0,
     exitCode: undefined,
     relaunch: undefined,
+    progress: undefined,
     waiters: new Set(),
     claims: [],
   };
@@ -68,6 +71,11 @@ function spawnSession({ session, args = [], cwd, env = process.env, columns = 80
       return;
     }
     if (message.type === 'claim') return claim(state, message.claim);
+    if (message.type === 'progress') {
+      state.progress = { index: message.index, name: message.name };
+      for (const socket of state.waiters) socket.write(`${JSON.stringify({ progress: state.progress })}\n`);
+      return;
+    }
     if (message.type !== 'reply') return;
     state.replies.get(message.id)?.(message.reply);
     state.replies.delete(message.id);
@@ -140,6 +148,7 @@ async function handle(request, socket) {
     case 'wait':
       if (state.relaunch) socket.write(`${JSON.stringify({ relaunch: state.relaunch })}\n`);
       socket.write(state.claims.splice(0).join(''));
+      if (state.progress) socket.write(`${JSON.stringify({ progress: state.progress })}\n`);
       state.waiters.add(socket);
       socket.on('close', () => state.waiters.delete(socket));
       return undefined;
