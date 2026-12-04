@@ -290,8 +290,13 @@ export const liveSessions = () => [...sessions.keys()];
 // (the importer's scope), everything else for the session's lifetime.
 const transformed = ({ format, native }) => format === 'esm' && !native;
 const scopeOf = (S, file, scope) => (transformed(formatOf(file)) && scope) || S.records;
-// file -> the extension entry whose load first reached it, for blaming a stack on an extension.
+// file -> the entries of the extensions whose loads reached it, for blaming a stack on an extension. A dependency
+// several extensions share (one hoisted zod) names none of them.
 const owners = new Map();
+const soleOwner = file => {
+  const set = owners.get(file);
+  return set?.size === 1 ? set.values().next().value : undefined;
+};
 // The module whose compile or top-level code is running now: what a stall in a cold import is blamed on.
 let evaluating;
 function newRecord(S, file, parent, records) {
@@ -300,8 +305,9 @@ function newRecord(S, file, parent, records) {
   m.paths = Module._nodeModulePaths(path.dirname(file));
   const rec = { file, pkg: infoOf(file)?.pkg ?? 'other', ...formatOf(file), module: m, status: 'loading', parent };
   rec.scope = transformed(rec) ? records : S.records;
-  rec.owner = parent?.owner ?? owners.get(parent?.file) ?? file;
-  if (!owners.has(file)) owners.set(file, rec.owner);
+  rec.owner = parent?.owner ?? soleOwner(parent?.file) ?? file;
+  if (!owners.has(file)) owners.set(file, new Set());
+  owners.get(file).add(rec.owner);
   m.require = makeRequire(S, file, rec);
   records.set(file, rec);
   S.evaluated.add(file);
@@ -329,12 +335,16 @@ function run(S, rec, mode) {
   }
 }
 
-// The extension behind a stack ([{file, line}], innermost first): the innermost frame in a file an extension
-// loaded, else the module being compiled or evaluated. {extension: its entry file, at: 'file:line'} or undefined.
+// The extension behind a stack ([{file, line}], innermost first): the innermost frame in a file only one extension
+// loaded, else the module being compiled or evaluated. `at` is the innermost frame in any extension's file, a
+// shared dependency included. {extension?: its entry file, at?: 'file:line'} or undefined.
 export function blame(frames) {
-  const frame = frames.find(f => owners.has(f.file));
-  if (frame) return { extension: owners.get(frame.file), at: `${frame.file}:${frame.line}` };
-  if (evaluating) return { extension: evaluating.owner, at: evaluating.file };
+  const known = frames.find(f => owners.has(f.file));
+  const at = known && `${known.file}:${known.line}`;
+  const sole = frames.find(f => soleOwner(f.file));
+  if (sole) return { extension: soleOwner(sole.file), at };
+  if (evaluating) return { extension: evaluating.owner, at: at ?? evaluating.file };
+  if (at) return { at };
 }
 function resolveUrl(parent, specifier) {
   const r = resolve(specifier, parent, 'import');

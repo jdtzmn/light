@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { createSandbox, eventually } from '../../tests/harness/sandbox.mjs';
-import { watchStalls } from '../stall-watch.mjs';
+import { verdict, watchStalls } from '../stall-watch.mjs';
 import { has, typeAndSubmit } from './helpers.mjs';
 import { startSharedHost } from './shared-helpers.mjs';
 
@@ -25,25 +25,45 @@ test('stall-watch: a busy loop is measured and sampled inside its own async cont
     onError: message => errors.push(message),
   });
   try {
-    await settle(200);
+    await watch.ready;
     als.run('blocker', () => busy(400));
-    await eventually('stall reported', () => stalls.find(stall => stall.store === 'blocker'));
-    const stall = stalls.find(s => s.store === 'blocker');
+    const blamed = stall => verdict(stall.samples, s => s.store).store === 'blocker';
+    const stall = await eventually('stall reported', () => stalls.find(blamed));
     assert.ok(stall.ms >= 300, `stall of ${stall.ms} ms`);
-    assert.equal(stall.file, fileURLToPath(import.meta.url));
+    const found = verdict(stall.samples, s => s.store);
+    assert.ok(found.confirmed, JSON.stringify(stall.samples));
+    assert.equal(found.file, fileURLToPath(import.meta.url));
     assert.deepEqual(errors, []);
   } finally {
     await watch.stop();
   }
 });
 
-test('stall-watch: without the inspector, stalls are still measured, unattributed, and the error is reported once', () => {
+test('stall-watch: a stall is blamed only on what two or more of its samples agree on', () => {
+  const key = s => s.session;
+  assert.deepEqual(verdict([], key), {});
+  assert.deepEqual(verdict([{ session: 'a' }], key), { session: 'a', confirmed: false });
+  assert.deepEqual(verdict([{ session: 'a' }, { session: 'a' }, { session: 'b' }], key), {
+    session: 'a',
+    confirmed: true,
+  });
+  // Short callbacks from several sessions summed into one stall.
+  assert.deepEqual(verdict([{ session: 'a' }, { session: 'b' }], key), { mixed: true });
+  assert.deepEqual(verdict([{ session: 'a' }, { session: 'a' }, { session: 'b' }, { session: 'b' }], key), {
+    mixed: true,
+  });
+});
+
+test('stall-watch: without the inspector, stalls are still measured, unattributed, and the error is reported', () => {
   // The permission model denies the inspector unless --allow-inspector is given.
   const script = `
     import { watchStalls } from ${JSON.stringify(new URL('../stall-watch.mjs', import.meta.url).href)};
     const out = { stalls: [], errors: [] };
-    watchStalls({ sample: () => ({ sampled: true }), onStall: s => out.stalls.push(s), onError: m => out.errors.push(m) });
-    await new Promise(resolve => setTimeout(resolve, 200));
+    const watch = watchStalls({ sample: () => ({ sampled: true }), onStall: s => out.stalls.push(s), onError: e => out.errors.push(e) });
+    // The watchdog is unref'd: hold the loop open while it starts.
+    const open = setInterval(() => {}, 1000);
+    await watch.ready;
+    clearInterval(open);
     for (let i = 0; i < 2; i++) {
       const end = Date.now() + 300;
       while (Date.now() < end);
@@ -59,17 +79,21 @@ test('stall-watch: without the inspector, stalls are still measured, unattribute
       { encoding: 'utf8' },
     ),
   );
-  assert.equal(out.errors.length, 1);
-  assert.match(out.errors[0], /allow-inspector/);
+  assert.ok(out.errors.length >= 1, JSON.stringify(out.errors));
+  for (const error of out.errors) {
+    assert.equal(error.kind, 'connect');
+    assert.match(error.message, /allow-inspector/);
+  }
   const long = out.stalls.filter(stall => stall.ms >= 250);
   assert.ok(long.length >= 2, JSON.stringify(out.stalls));
   assert.ok(
-    long.every(stall => !stall.sampled),
+    long.every(stall => stall.samples.length === 0),
     'a stall was attributed without the inspector',
   );
 });
 
 const blockFixture = fileURLToPath(new URL('./fixtures/block.mjs', import.meta.url));
+const alsoBusyFixture = fileURLToPath(new URL('./fixtures/also-busy.mjs', import.meta.url));
 const WARNING = 'blocked the shared Light host';
 // The warning names the fixture by its full path, so it wraps at a point that depends on the checkout's path.
 const shows = (screen, text) =>
@@ -83,9 +107,9 @@ async function setup(t) {
   t.after(() => sandbox.dispose());
   const host = await startSharedHost();
   t.after(() => host.dispose());
-  const start = async label => {
+  const start = async (label, extension = blockFixture) => {
     const slot = sandbox.session(label);
-    const tty = await host.spawn(label, { ...slot, args: [...slot.args, '--extension', blockFixture] });
+    const tty = await host.spawn(label, { ...slot, args: [...slot.args, '--extension', extension] });
     t.after(() => tty.dispose());
     await tty.waitForScreen(`${label} ready`, screen => has(screen, 'FIXTURE-READY'), { ms: 20000 });
     await eventually(`${label} awake`, async () => (await tty.request('status')).renderer === 'awake' || undefined, {
@@ -108,17 +132,19 @@ test('shared: an extension that blocks the loop is logged, and warned about in i
   timeout: 90000,
 }, async t => {
   const { start, logged } = await setup(t);
-  const [a, b] = [await start('a'), await start('b')];
+  // b loads busy.mjs first, through another extension: the stall in it is still a's extension's.
+  const b = await start('b', alsoBusyFixture);
+  const a = await start('a');
   await typeAndSubmit(a, '/block 600');
   const line = await eventually('stall logged', () => logged('a'), { ms: 20000 });
   assert.match(
     line,
-    /^shared-host: event loop blocked \d+ ms \(\d+ ms cpu\) by extension \S*block\.mjs in session a at \S*block\.mjs:\d+; 1 other session\(s\) waited$/,
+    /^shared-host: event loop blocked \d+ ms \(\d+ ms cpu\) by extension \S*\/block\.mjs in session a at \S*\/busy\.mjs:\d+; 1 other session\(s\) waited$/,
   );
   await a.waitForScreen('warning in a', screen => shows(screen, WARNING) && shows(screen, 'block.mjs'));
   const status = await a.request('status');
   assert.ok(status.blocked?.count >= 1 && status.blocked.worstMs >= 400, JSON.stringify(status.blocked));
-  await settle(500);
+  await settle(2000);
   assert.ok(!shows(b.screen(), WARNING), 'the warning reached a session that only waited');
 });
 
@@ -130,6 +156,6 @@ test('shared: with no other session live, a blocking extension is logged but not
   await typeAndSubmit(a, '/block 600');
   const line = await eventually('stall logged', () => logged('a'), { ms: 20000 });
   assert.match(line, /; 0 other session\(s\) waited$/);
-  await settle(500);
+  await settle(2000);
   assert.ok(!shows(a.screen(), WARNING), 'warned with no session frozen');
 });

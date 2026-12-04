@@ -1383,14 +1383,14 @@ fn dead_spare_falls_back_to_on_demand_shards() {
 fn shared_host_reports_a_session_that_blocks_its_shard() {
     let mut daemon = Daemon::start("shared");
     let (mut conn, id, _) = daemon.create(&[], json!({}), 80, 24);
-    conn.input("spin 400\r");
+    conn.input("spin 800\r");
     conn.output_until(b"spun");
     let mut blocked = Value::Null;
     until("stall in status", || {
         blocked = daemon.light(&["status", &id])["blocked"].clone();
         blocked["count"].as_u64() >= Some(1)
     });
-    assert!(blocked["worstMs"].as_u64() >= Some(300), "{blocked}");
+    assert!(blocked["worstMs"].as_u64() >= Some(600), "{blocked}");
     let output = daemon.stop();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
