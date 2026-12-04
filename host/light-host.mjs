@@ -4,11 +4,14 @@ const bundle = `${new URL('./', import.meta.resolve('@earendil-works/pi-coding-a
 const control = process.env.LIGHT_HOST_CONTROL;
 
 if (control) {
+  const { BUNDLE_DRIFT, installBundleImporter } = await import('./isolate/extension-importer.mjs');
+  const { HostController } = await import('./controller.mjs');
+  const controller = new HostController();
+  const patched = installBundleImporter(file => void controller.loading(file), bundle);
   // Same chunk as the CLI's main, so wrapping its prototype sees the instance main() creates.
   const pi = await import(`${bundle}index.js`);
   const { InteractiveMode } = pi;
-  const { HostController } = await import('./controller.mjs');
-  const controller = new HostController();
+  if (!patched()) controller.warning = BUNDLE_DRIFT;
   // Set by lightd, which reads the claims on the events stream; Pi's own children do not inherit it.
   if (process.env.LIGHT_HOST_CLAIMS === '1') {
     const { SessionClaims, installClaims } = await import('./session-claim.mjs');

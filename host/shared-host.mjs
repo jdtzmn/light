@@ -23,7 +23,10 @@ const current = () => als.getStore();
 // Each session kills only its own bash commands; like extension isolation, it must be in place before Pi loads.
 const detachedChildren = installDetachedChildren(current);
 // Extension isolation hooks Pi's unbundled extension loader, so it must be installed before anything imports Pi.
-const isolation = await installExtensionIsolation({ sessionOf: () => current()?.id });
+const isolation = await installExtensionIsolation({
+  sessionOf: () => current()?.id,
+  loading: file => current()?.controller?.loading(file),
+});
 // However the host ends, every session's bash commands end with it, as each Pi's own shutdown would end its own.
 // Loading shell.js now also refuses to start on a Pi whose tracking changed, rather than at the first session.
 const { killTrackedDetachedChildren } = await import(shellFileUrl());
@@ -250,6 +253,8 @@ function terminal(state, columns, rows) {
 }
 
 function output(state, data) {
+  // Pi has drawn, so its start is over: a later wait hears no stale step.
+  state.step = undefined;
   if (state.ended) return;
   if (state.client) return state.client.write(data);
   const size = typeof data === 'string' ? Buffer.byteLength(data) : data.byteLength;

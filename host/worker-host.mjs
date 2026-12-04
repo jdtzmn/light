@@ -34,6 +34,8 @@ const resourceLimits = { maxOldGenerationSizeMb: Number(process.env.LIGHT_WORKER
 // On SIGTERM or SIGHUP each session gets Pi's own quit (session_shutdown runs) before this deadline.
 const SHUTDOWN_TIMEOUT = 5000;
 const sessions = new Map();
+// Every session would warn alike; lightd's log needs it once.
+let warned = false;
 
 function spawnSession({ session, args = [], cwd, env = process.env, columns = 80, rows = 24 }) {
   if (typeof session !== 'string' || !session || sessions.has(session)) throw new Error('session id missing or in use');
@@ -71,6 +73,11 @@ function spawnSession({ session, args = [], cwd, env = process.env, columns = 80
       return;
     }
     if (message.type === 'claim') return claim(state, message.claim);
+    if (message.type === 'warning') {
+      if (!warned) process.stderr.write(`light worker host: ${message.message}\n`);
+      warned = true;
+      return;
+    }
     if (message.type === 'progress') {
       state.progress = { index: message.index, name: message.name };
       for (const socket of state.waiters) socket.write(`${JSON.stringify({ progress: state.progress })}\n`);
@@ -94,6 +101,8 @@ function spawnSession({ session, args = [], cwd, env = process.env, columns = 80
 }
 
 function output(state, data) {
+  // Pi has drawn, so its start is over: a later wait hears no stale step.
+  state.progress = undefined;
   if (state.client) return state.client.write(data);
   const size = typeof data === 'string' ? Buffer.byteLength(data) : data.byteLength;
   if (state.pendingBytes + size > DETACHED_OUTPUT_LIMIT) return;

@@ -1,5 +1,6 @@
 import { createServer } from 'node:net';
 import { rmSync } from 'node:fs';
+import { basename, dirname } from 'node:path';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 
@@ -16,8 +17,15 @@ export class HostController {
   // Plugin widgets by key, as set: napping disposes their views and wake rebuilds them from these.
   widgets = new Map();
 
-  // Open `events` streams to the broker.
+  // Open `events` streams to the broker: each hears every line the host emits until it exits.
   events = new Set();
+  // A problem to report once a listener connects (the broker logs it).
+  warning = undefined;
+  // How many extensions Pi has begun loading as it starts, and the latest, for the client's spinner.
+  loaded = 0;
+  step = undefined;
+  // Where a step goes: the dedicated host's `events` stream; the shard hosts pass it to their `wait`.
+  progress = step => this.emit({ progress: step });
 
   // Broker notices for whoever is looking, held while the view is not drawn.
   notices = [];
@@ -46,6 +54,13 @@ export class HostController {
       this.launchNotices = [...mode.chatContainer.children];
       renderInitial();
     };
+  }
+
+  // Pi is about to load the extension at file; only the start's loads are progress, not a /reload.
+  loading(file) {
+    if (this.renderer !== 'starting') return;
+    this.step = { index: ++this.loaded, name: extensionName(file) };
+    this.progress(this.step);
   }
 
   ready(mode) {
@@ -273,13 +288,16 @@ export class HostController {
     });
   }
 
-  // The broker's events stream: one JSON line per event, open until the host exits.
+  // The broker's events stream: one JSON line per event, open until the host exits. A listener that comes late
+  // hears the warning and the latest step, not every one it missed.
   listenEvents(socket) {
     this.events.add(socket);
     // Like the server, the stream alone does not keep the host running.
     socket.unref();
     socket.on('close', () => this.events.delete(socket));
     socket.on('error', () => {});
+    if (this.warning) socket.write(`${JSON.stringify({ warning: this.warning })}\n`);
+    if (this.step && this.renderer === 'starting') socket.write(`${JSON.stringify({ progress: this.step })}\n`);
   }
 
   // Lost when no stream is open: claims check for one first.
@@ -287,4 +305,19 @@ export class HostController {
     const line = `${JSON.stringify(event)}\n`;
     for (const socket of this.events) socket.write(line);
   }
+}
+
+// What the spinner calls an extension: its package, else its file or (for an index file) its directory.
+export function extensionName(file) {
+  const parts = file.split('/');
+  const modules = parts.lastIndexOf('node_modules');
+  if (modules !== -1 && parts[modules + 1]) {
+    const scope = parts[modules + 1].startsWith('@');
+    return parts.slice(modules + 1, modules + (scope ? 3 : 2)).join('/');
+  }
+  const name = basename(file).replace(/\.[cm]?[jt]sx?$/, '');
+  if (name !== 'index') return name;
+  let dir = dirname(file);
+  while (['dist', 'src', 'lib', 'build'].includes(basename(dir))) dir = dirname(dir);
+  return basename(dir) || name;
 }
