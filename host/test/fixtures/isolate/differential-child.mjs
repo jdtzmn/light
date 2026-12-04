@@ -101,6 +101,20 @@ out.cache.A.push(await cachedTyped('A'));
 await clear(undefined);
 out.cache.pi.push(await cachedTyped(undefined));
 
+// Compatibility with Pi's loader: import.meta (#32) and an entry named by its directory (#33).
+out.compat = {};
+for (const name of ['meta.mjs', 'entry-dir']) {
+  out.compat[name] = {};
+  for (const sid of [undefined, 'A', 'B']) {
+    const { extension, errors } = await load(sid, path.join(dir, name));
+    out.compat[name][sid ?? 'pi'] = {
+      shape: shape(extension),
+      errors,
+      meta: extension?.tools.has('meta') ? await run(sid, extension, 'meta') : undefined,
+    };
+  }
+}
+
 out.closeA = isolation.closeSession('A');
 out.afterCloseA = {
   liveSessions: vmLoader.liveSessions(),
