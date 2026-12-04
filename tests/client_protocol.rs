@@ -408,7 +408,8 @@ fn new_keeps_argv_and_bytes_sizes_and_id_notification_separate() {
     socket.write_all(&frame[..2]).unwrap();
     socket.write_all(&frame[2..7]).unwrap();
     socket.write_all(&frame[7..]).unwrap();
-    assert_eq!(pty.output_through(rendered), rendered);
+    // Like Node's raw mode, the client keeps ONLCR so a bare \n starts a new line.
+    assert_eq!(pty.output_through(b"screen>\r\n\xff"), b"screen>\r\n\xff");
     send(&mut socket, json!({"op":"exit", "code":17}));
     code(client.finish(), 17);
     pty.assert_restored(saved);
