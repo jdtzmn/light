@@ -579,7 +579,10 @@ fn detach_key_detaches_and_restores() {
     let (mut socket, _) = broker.request();
     grant(&mut socket);
     let screen = b"\x1b[?1049hscreen";
-    send(&mut socket, json!({"op":"output", "epoch":42, "data":STANDARD.encode(screen)}));
+    send(
+        &mut socket,
+        json!({"op":"output", "epoch":42, "data":STANDARD.encode(screen)}),
+    );
     pty.output_through(screen);
     pty.raw();
     pty.master.write_all(b"hi\x1c\x1c\x1cd").unwrap();

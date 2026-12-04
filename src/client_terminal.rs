@@ -312,8 +312,7 @@ impl AlternateScreen {
                             && let Some(mode) = modes
                                 .split(|&b| b == b';')
                                 .filter_map(|mode| std::str::from_utf8(mode).ok()?.parse().ok())
-                                .filter(|mode| matches!(mode, 47 | 1047 | 1049))
-                                .last()
+                                .rfind(|mode| matches!(mode, 47 | 1047 | 1049))
                         {
                             self.on = (byte == b'h').then_some(mode);
                         }
