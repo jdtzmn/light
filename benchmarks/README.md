@@ -178,7 +178,8 @@ what it finished. The exit status is 1 if any cell failed; the report lists the 
 victim session with `blocker.mjs` loaded, types into the victim throughout, and has the offender run `/stall` with a
 CPU loop, `spawnSync`, sync file I/O and a cold import, `--rounds` times each, after a quiet baseline window. The
 report gives the victim's key-to-paint p50/p99/max per kind against the 100 ms gate, and on the shared host how many
-stall lines `lightd.log` got and how many of them named `blocker.mjs`. Same setup and sandboxing as `bench.py`.
+stall lines `lightd.log` got, how many stalls `light status` blamed on the offender, and whether the last one named
+`blocker.mjs`. Same setup and sandboxing as `bench.py`.
 
 ```sh
 python3 benchmarks/stalls.py run                                # both hosts, 10 rounds (~5 min; quiet machine)
