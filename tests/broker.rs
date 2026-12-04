@@ -1043,7 +1043,7 @@ impl Pty {
             command.pre_exec(move || {
                 if libc::setsid() == -1
                     || libc::ioctl(0, libc::TIOCSCTTY as libc::c_ulong, 0) == -1
-                    || id_fd.is_some_and(|fd| libc::dup2(fd, 9) == -1)
+                    || id_fd.is_some_and(|fd| inherit(fd, 9) == -1)
                 {
                     return Err(std::io::Error::last_os_error());
                 }
@@ -1567,4 +1567,14 @@ fn cli_client_follows_a_crash_relaunch() {
     pty.wait_for(r#"history ["noted"]"#);
     pty.type_keys(b"exit 6\r");
     assert_eq!(finish(client).status.code(), Some(6));
+}
+
+/// Makes `fd` the child's `target`. dup2 onto itself is a no-op that leaves FD_CLOEXEC set, so the
+/// child would lose the descriptor whenever the test's socket happens to already be `target`.
+fn inherit(fd: RawFd, target: RawFd) -> libc::c_int {
+    if fd == target {
+        unsafe { libc::fcntl(fd, libc::F_SETFD, 0) }
+    } else {
+        unsafe { libc::dup2(fd, target) }
+    }
 }

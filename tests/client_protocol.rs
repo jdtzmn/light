@@ -148,8 +148,13 @@ impl Pty {
                 if libc::setsid() == -1 || libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY as libc::c_ulong, 0) == -1 {
                     return Err(io::Error::last_os_error());
                 }
+                // dup2 onto itself would leave FD_CLOEXEC set, losing the descriptor at exec.
                 if let Some(fd) = notification
-                    && libc::dup2(fd, NOTIFY_FD) == -1
+                    && (if fd == NOTIFY_FD {
+                        libc::fcntl(fd, libc::F_SETFD, 0)
+                    } else {
+                        libc::dup2(fd, NOTIFY_FD)
+                    }) == -1
                 {
                     return Err(io::Error::last_os_error());
                 }
