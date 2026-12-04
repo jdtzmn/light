@@ -2,12 +2,15 @@
 mod client_cli;
 #[path = "../client_picker.rs"]
 mod client_picker;
+#[path = "../client_progress.rs"]
+mod client_progress;
 #[path = "../client_table.rs"]
 mod client_table;
 #[path = "../client_terminal.rs"]
 mod client_terminal;
 
 use client_cli::{Route, Verb};
+use client_progress::Spinner;
 use light::{broker::pi_command, socket_path, wire};
 use serde_json::{Map, Value, json};
 use std::env;
@@ -70,7 +73,7 @@ fn run() -> io::Result<u8> {
         Route::Verb(Verb::Wake { session }) => ("wake", session),
         Route::Verb(Verb::Status { session }) => ("status", session),
     };
-    let (_, response) = exchange(&json!({"op":op, "id":session}), "ok", false)?;
+    let (_, response) = exchange(&json!({"op":op, "id":session}), "ok", None)?;
     print_json(&response)
 }
 
@@ -86,7 +89,7 @@ fn version() -> io::Result<u8> {
 
 /// The broker's session list, checked to name every session.
 fn sessions() -> io::Result<Value> {
-    let (_, response) = match exchange(&json!({"op":"list"}), "list", false) {
+    let (_, response) = match exchange(&json!({"op":"list"}), "list", None) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(json!({"op":"list", "sessions":[]})),
         exchanged => exchanged?,
     };
@@ -142,8 +145,12 @@ fn attach(mut request: Value) -> io::Result<u8> {
     let size @ (cols, rows) = tty.size()?;
     request["cols"] = json!(cols);
     request["rows"] = json!(rows);
-    // Only a new session starts lightd; there is nothing to attach to without one.
-    let (socket, grant) = exchange(&request, "grant", request["op"] == "create")?;
+    // Only a new session starts lightd, and only its start is worth watching; reattaching is quick.
+    let mut spinner = match request["op"] == "create" {
+        true => Some(Spinner::new(tty.writer()?, Instant::now(), cols, "Starting Pi…")),
+        false => None,
+    };
+    let (socket, grant) = exchange(&request, "grant", spinner.as_mut())?;
     let id = grant["id"]
         .as_str()
         .filter(|id| !id.is_empty() && !id.chars().any(char::is_control))
@@ -152,7 +159,10 @@ fn attach(mut request: Value) -> io::Result<u8> {
     if let Some(mut fd) = id_fd {
         fd.write_all(format!("{id}\n").as_bytes())?;
     }
-    client_terminal::run(tty, size, socket, epoch)
+    if let Some(spinner) = spinner.as_mut() {
+        spinner.step("Starting Pi…".into());
+    }
+    client_terminal::run(tty, size, socket, epoch, spinner)
 }
 
 fn launch(args: Vec<OsString>) -> io::Result<Value> {
@@ -173,7 +183,7 @@ fn launch(args: Vec<OsString>) -> io::Result<Value> {
             environment.insert(utf8(key)?, Value::String(utf8(value)?));
         }
     }
-    Ok(json!({"op":"create", "cwd":cwd, "env":environment, "argv":argv}))
+    Ok(json!({"op":"create", "cwd":cwd, "env":environment, "argv":argv, "progress":true}))
 }
 
 fn id_fd() -> io::Result<Option<fs::File>> {
@@ -205,11 +215,19 @@ fn id_fd() -> io::Result<Option<fs::File>> {
 }
 
 /// Sends one request and returns its first reply, retrying while another control holds the session.
-/// With `start`, a missing lightd is started first.
-fn exchange(request: &Value, expected: &str, start: bool) -> io::Result<(UnixStream, Value)> {
+/// With a spinner, a missing lightd is started first, and the spinner shows it starting.
+fn exchange(
+    request: &Value,
+    expected: &str,
+    mut spinner: Option<&mut Spinner<fs::File>>,
+) -> io::Result<(UnixStream, Value)> {
+    let start = spinner.is_some();
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        let mut socket = if start { start_or_connect()? } else { connect()? };
+        let mut socket = match spinner.as_deref_mut() {
+            Some(spinner) => start_or_connect(spinner)?,
+            None => connect()?,
+        };
         let greeting = wire::write_frame(&mut socket, &json!({"op":"hello", "version":wire::VERSION}))
             .and_then(|()| response(&mut socket, "hello"));
         let hello = match greeting {
@@ -226,6 +244,9 @@ fn exchange(request: &Value, expected: &str, start: bool) -> io::Result<(UnixStr
             && let Some(running) = hello["model"].as_str()
             && running != wanted
         {
+            if let Some(spinner) = spinner.as_deref_mut() {
+                spinner.clear();
+            }
             eprintln!(
                 "light: lightd is running {running} hosts, not {wanted}; LIGHT_HOST_MODEL and other lightd settings apply when it next starts"
             );
@@ -241,7 +262,7 @@ fn exchange(request: &Value, expected: &str, start: bool) -> io::Result<(UnixStr
 }
 
 /// Connects to lightd, starting it when none is running; of several starting at once, one wins the socket.
-fn start_or_connect() -> io::Result<UnixStream> {
+fn start_or_connect(spinner: &mut Spinner<fs::File>) -> io::Result<UnixStream> {
     let deadline = Instant::now() + START_TIMEOUT;
     let log = socket_path()?.with_file_name("lightd.log");
     let mut daemon: Option<Child> = None;
@@ -271,7 +292,9 @@ fn start_or_connect() -> io::Result<UnixStream> {
         }
         if !starting {
             daemon = Some(spawn_daemon(&log)?);
+            spinner.step("Starting light daemon…".into());
         }
+        spinner.tick(Instant::now());
         std::thread::sleep(Duration::from_millis(20));
     }
 }

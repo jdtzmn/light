@@ -1,3 +1,4 @@
+use super::client_progress::Spinner;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use light::wire;
 use serde_json::json;
@@ -100,6 +101,11 @@ impl Terminal {
         Ok((size.ws_col, size.ws_row))
     }
 
+    /// Another handle on the terminal, for the startup spinner.
+    pub(super) fn writer(&self) -> io::Result<File> {
+        self.0.try_clone()
+    }
+
     pub(super) fn size(&self) -> io::Result<Size> {
         match self.window()? {
             (0, _) | (_, 0) => Err(io::Error::new(
@@ -162,7 +168,13 @@ fn set_termios(fd: RawFd, mode: &libc::termios) -> io::Result<()> {
     result.and(unmask)
 }
 
-pub(super) fn run(mut tty: Terminal, size: Size, socket: UnixStream, epoch: u64) -> io::Result<u8> {
+pub(super) fn run(
+    mut tty: Terminal,
+    size: Size,
+    socket: UnixStream,
+    epoch: u64,
+    spinner: Option<Spinner<File>>,
+) -> io::Result<u8> {
     install_signals()?;
     socket.set_nonblocking(true)?;
     let result = {
@@ -175,6 +187,7 @@ pub(super) fn run(mut tty: Terminal, size: Size, socket: UnixStream, epoch: u64)
             frame_started: None,
             keys: DetachKey::default(),
             detaching: false,
+            spinner,
         }
         .run()
     };
@@ -197,6 +210,8 @@ struct Relay<'a> {
     frame_started: Option<Instant>,
     keys: DetachKey,
     detaching: bool,
+    /// Shown until Pi's first output.
+    spinner: Option<Spinner<File>>,
 }
 
 /// Ctrl-\ then d detaches; Ctrl-\ twice sends one Ctrl-\; Ctrl-\ then anything else sends both.
@@ -272,7 +287,22 @@ impl Relay<'_> {
                     let bytes = STANDARD
                         .decode(data)
                         .map_err(|_| super::protocol("invalid base64 output"))?;
+                    // Dropping the spinner erases it, so it never mixes with Pi's screen.
+                    self.spinner = None;
                     write_until(self.tty, &bytes, IO_TIMEOUT, true)?;
+                }
+                // A new session's extension starting, before its first output.
+                Some("progress") => {
+                    if frame["epoch"].as_u64() != Some(self.epoch) {
+                        return Err(super::protocol("unexpected attachment epoch"));
+                    }
+                    let (Some(index), Some(name)) = (frame["index"].as_u64(), frame["name"].as_str()) else {
+                        return Err(super::protocol("invalid progress"));
+                    };
+                    if let Some(spinner) = self.spinner.as_mut() {
+                        let name: String = name.chars().filter(|c| !c.is_control()).collect();
+                        spinner.step(format!("Loading extensions ({index}) · {name}"));
+                    }
                 }
                 Some("ok") if self.detaching => return Ok(0),
                 // The session's host crashed and was relaunched: later frames carry the new epoch.
@@ -317,6 +347,9 @@ impl Read for Relay<'_> {
                     self.send(json!({"op":"resize", "epoch":self.epoch, "cols":next.0, "rows":next.1}))?;
                     self.size = next;
                 }
+            }
+            if let Some(spinner) = self.spinner.as_mut() {
+                spinner.tick(Instant::now());
             }
             let mut fds = [poll_fd(&self.socket, libc::POLLIN), poll_fd(self.tty, libc::POLLIN)];
             poll(&mut fds)?;
