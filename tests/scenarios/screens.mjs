@@ -1,17 +1,8 @@
 import { eventually } from '../harness/sandbox.mjs';
 import { typeAndSubmit } from '../harness/terminal.mjs';
-import { event, markerFor, open, quit } from './parity.mjs';
+import { event, markerFor, normalize, open, quit } from './parity.mjs';
 
 const shows = text => screen => screen.rows.some(row => row.includes(text));
-
-// The sandbox root differs per run; replace its random suffix in place so columns do not shift.
-function normalize(screen, root) {
-  const placeholder = root.replace(/[^-]{6}$/, 'XXXXXX');
-  const rows = screen.rows.map(row =>
-    row.replaceAll(`/private${root}`, `/private${placeholder}`).replaceAll(root, placeholder),
-  );
-  return { ...screen, rows };
-}
 
 // The final screen: the first cell snapshot that matches and then stays unchanged for 500 ms.
 async function finalScreen(sandbox, tty, description, predicate) {

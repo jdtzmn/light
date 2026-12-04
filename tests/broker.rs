@@ -863,6 +863,7 @@ all_hosts!(
     sigterm_quits_hosts_and_removes_socket,
     hosts_exit_when_lightd_is_killed_and_light_restarts_it,
     cli_new_detach_key_and_attach,
+    final_burst_reaches_the_terminal,
     sessions_are_numbered_and_resolved_by_reference,
     lightd_exits_after_its_last_session,
     light_starts_lightd_and_numbering_restarts_with_it,
@@ -1312,6 +1313,20 @@ fn cli_new_detach_key_and_attach(model: &str) {
     pty.type_keys(b"exit 3\r");
     assert_eq!(finish(client).status.code(), Some(3));
     assert!(find(&daemon.list(), &id).is_none());
+}
+
+/// A session's last bytes, written just before its host exits (as Pi's resume hint is, #52), all reach the
+/// user's terminal before `light` exits.
+fn final_burst_reaches_the_terminal(model: &str) {
+    let daemon = Daemon::start(model);
+    let mut pty = Pty::open();
+    let client = pty.spawn(&daemon, &[], None);
+    pty.wait_for("ready size 77x22");
+    pty.type_keys(b"burst 65536\r");
+    let output = finish(client);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    // Line by line, as on a terminal the session ran on directly.
+    pty.wait_for(&format!("{}\r\n<burst-end>\r\n", "x".repeat(65536)));
 }
 
 #[test]
