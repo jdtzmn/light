@@ -39,7 +39,7 @@ test('a head or preimage found twice is a mismatch', () => {
 test('text that diverges after the head says where', () => {
   assert.equal(
     mismatch(source.replace('return 1', 'return 3'), patch()),
-    'differs from line 2 of the preimage: expected "1;\\n}\\n", found "3;\\n}\\nexport { answer };\\n"',
+    'differs from line 2 of the preimage (line 3 of the file): expected "1;\\n}\\n", found "3;\\n}\\nexport { answer };\\n"',
   );
 });
 
@@ -59,11 +59,12 @@ test("a 'degrade' patch that does not match leaves the source as it was and is r
   });
 });
 
-test('every patch is checked before any is applied', () => {
-  // The first replacement would add the second patch's head; the original source decides.
+test('every patch is checked before any is applied, and overlapping patches throw', () => {
+  // The first replacement adds a second copy of the head, which the original source decides is not a mismatch; it
+  // also consumes the second patch's preimage, which would otherwise apply as nothing.
   const first = patch({ replacement: 'function answer() {\n  return 2;\n}\nfunction answer() {\n' });
   const second = patch({ name: 'second', preimage: 'function answer() {\n  return 1;' });
-  assert.equal(patchSource(source, [first, second], 'f').source.match(/return 2/g).length, 1);
+  assert.throws(() => patchSource(source, [first, second], 'f'), /^Error: f: second overlaps an earlier patch/);
 });
 
 test('installPatches patches files as they load, with a directory target taking the file that holds its head', async () => {

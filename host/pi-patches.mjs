@@ -105,6 +105,7 @@ export const PATCHES = {
     name: 'clearExtensionCache',
     owner: EXTENSION_IMPORTER,
     file: 'core/extensions/loader.js',
+    head: 'export function clearExtensionCache() {\n',
     preimage: `export function clearExtensionCache() {
     extensionCache.clear();
     extensionCacheCwd = undefined;
@@ -183,8 +184,9 @@ export function mismatch(source, patch) {
   let same = head.length;
   while (source[start + same] === patch.preimage[same]) same++;
   const line = patch.preimage.slice(0, same).split('\n').length;
+  const fileLine = source.slice(0, start + same).split('\n').length;
   const show = text => JSON.stringify(text.slice(0, 60));
-  return `differs from line ${line} of the preimage: expected ${show(patch.preimage.slice(same))}, found ${show(source.slice(start + same))}`;
+  return `differs from line ${line} of the preimage (line ${fileLine} of the file): expected ${show(patch.preimage.slice(same))}, found ${show(source.slice(start + same))}`;
 }
 
 // The source with every patch applied. A 'fail' patch that does not match throws; a 'degrade' one is left out and
@@ -201,7 +203,13 @@ export function patchSource(source, patches, file) {
         `${file}: ${patch.name} does not match the text Light patches; Pi changed and ${patch.owner} needs updating (${why})`,
       );
   }
-  for (const patch of applying) source = source.replace(patch.preimage, () => patch.replacement);
+  for (const patch of applying) {
+    // Patches in one file must not overlap: one whose preimage an earlier replacement consumed would apply silently
+    // as nothing.
+    if (!source.includes(patch.preimage))
+      throw new Error(`${file}: ${patch.name} overlaps an earlier patch to this file; fix ${patch.owner}`);
+    source = source.replace(patch.preimage, () => patch.replacement);
+  }
   return { source, drifted };
 }
 
@@ -215,7 +223,9 @@ export function installPatches(patches, dist = piDistUrl()) {
       const result = next(url, context);
       if (result.source == null) return result;
       for (const [target, group] of byUrl) {
-        const pending = group.filter(patch => !applied.has(patch.name));
+        // A directory target is patched in the one file that holds it; a file target every time Node loads it, so a
+        // reloaded copy is never left unpatched.
+        const pending = target.endsWith('/') ? group.filter(patch => !applied.has(patch.name)) : group;
         if (!pending.length || (target.endsWith('/') ? !url.startsWith(target) : url !== target)) continue;
         const degrade = pending.every(patch => patch.policy === 'degrade');
         // A degraded patch is never worth a load: on any surprise, Pi gets its file as it was.
