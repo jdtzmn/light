@@ -71,10 +71,11 @@ if [ "$version" != "$pinned" ]; then
   ln -s "$repo/target" "$root/target"
   sed -i.orig "s/pi: '$pinned'/pi: '$version'/" "$root/tests/harness/sandbox.mjs"
   for dir in host tests/harness; do
-    packages=$(cd "$root/$dir" && node -p "Object.keys(require('./package.json').dependencies)
-      .filter(name => name.startsWith('@earendil-works/')).map(name => name + '@$version').join(' ')")
-    # shellcheck disable=SC2086 # one word per package
-    step "install Pi $version in $dir" "$root/$dir" npm install --save-exact --no-audit --no-fund $packages
+    # Pin the copy, then a plain install, which also runs the package's postinstall (tests/harness fixes node-pty).
+    (cd "$root/$dir" && node -e "const fs = require('fs'), p = JSON.parse(fs.readFileSync('package.json'));
+      for (const name in p.dependencies) if (name.startsWith('@earendil-works/')) p.dependencies[name] = '$version';
+      fs.writeFileSync('package.json', JSON.stringify(p, null, 2) + '\\n');")
+    step "install Pi $version in $dir" "$root/$dir" npm install --no-audit --no-fund
   done
 fi
 
