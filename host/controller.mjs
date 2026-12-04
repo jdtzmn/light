@@ -293,12 +293,26 @@ export class HostController {
   // hears the warning and the latest step, not every one it missed.
   listenEvents(socket) {
     this.events.add(socket);
+    this.opened?.();
     // Like the server, the stream alone does not keep the host running.
     socket.unref();
     socket.on('close', () => this.events.delete(socket));
     socket.on('error', () => {});
     if (this.warning) socket.write(`${JSON.stringify({ warning: this.warning })}\n`);
     if (this.step && this.renderer === 'starting') socket.write(`${JSON.stringify({ progress: this.step })}\n`);
+  }
+
+  // Resolves once an events stream is open, or after ms without one.
+  eventsOpened(ms) {
+    if (this.events.size > 0) return Promise.resolve();
+    return new Promise(resolve => {
+      const timer = setTimeout(resolve, ms);
+      this.opened = () => {
+        clearTimeout(timer);
+        this.opened = undefined;
+        resolve();
+      };
+    });
   }
 
   // Lost when no stream is open: claims check for one first.

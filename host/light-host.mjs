@@ -2,6 +2,8 @@
 // Per-session entry the broker runs on a PTY: stock Pi plus a control socket on LIGHT_HOST_CONTROL.
 const bundle = `${new URL('./', import.meta.resolve('@earendil-works/pi-coding-agent')).href}bundle/`;
 const control = process.env.LIGHT_HOST_CONTROL;
+// How long Pi's start waits for lightd to read what the host reports.
+const EVENTS_TIMEOUT = 5000;
 
 if (control) {
   const { BUNDLE_DRIFT, installBundleImporter } = await import('./isolate/extension-importer.mjs');
@@ -30,6 +32,9 @@ if (control) {
     controller.ready(this);
   };
   await controller.listen(control);
+  // lightd opens its events stream as soon as the host listens, but Pi can claim its session file sooner on a
+  // loaded machine, and that claim would go unchecked.
+  if (controller.claims) await controller.eventsOpened(EVENTS_TIMEOUT);
 }
 
 await import(`${bundle}cli.js`);
