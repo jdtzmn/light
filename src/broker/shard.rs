@@ -51,8 +51,11 @@ impl Shard {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::inherit());
-        if let Some(limit) = std::env::var_os("LIGHT_WORKER_HEAP_MB") {
-            command.env("LIGHT_WORKER_HEAP_MB", limit);
+        // LIGHT_VM_CACHE: the shared host's on-disk transform cache (host/isolate/transpile-cache.mjs).
+        for key in ["LIGHT_WORKER_HEAP_MB", "LIGHT_VM_CACHE"] {
+            if let Some(value) = std::env::var_os(key) {
+                command.env(key, value);
+            }
         }
         // Not waited for here: the shared host loads Pi before it listens, seconds the broker keeps serving through.
         Ok(Self {
