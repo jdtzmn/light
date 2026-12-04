@@ -32,7 +32,7 @@ Nothing touches the network or your Pi setup. Each cell gets a new sandbox under
 (with `~/.pi/agent/settings.json` listing the cell's extensions), `TMPDIR`, Light socket and storage, tmux
 server (`tmux -L lb<pid>`), and transform cache. Pi runs `--offline` against the fixture provider in
 `tests/real-extensions/provider.mjs`, which answers every prompt with canned output, so no model is called. Every
-session is a real interactive Pi TUI in a 100×30 tmux pane: stock Pi runs `node pi`, Light runs `light new --`.
+session is a real interactive Pi TUI in a 100×30 tmux pane: stock Pi runs `node pi`, Light runs `light --`.
 
 Hosts:
 

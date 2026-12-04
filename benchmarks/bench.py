@@ -269,7 +269,7 @@ class Cohort:
         while CLOCK() < limit and self.broker.poll() is None:
             if Path(self.env["LIGHT_SOCKET"]).is_socket():
                 try:
-                    if self.light("list").get("sessions") == []:
+                    if self.light("ls", "--json").get("sessions") == []:
                         return
                 except RuntimeError:
                     pass
@@ -348,7 +348,7 @@ class Cohort:
             MODEL,
         ]
         id_file = self.root / f"{name}.id"
-        target = [self.args.node, self.args.pi] if self.host == "stock" else [self.args.light, "new", "--"]
+        target = [self.args.node, self.args.pi] if self.host == "stock" else [self.args.light, "--"]
         launcher = [sys.executable, Path(__file__).resolve(), "_launch", id_file if self.host != "stock" else "-"]
         started = CLOCK()
         pane, pid = self.tmux(
@@ -402,10 +402,10 @@ class Cohort:
         slot["closed"] = True
 
     def ids(self):
-        return {row["id"] for row in self.light("list")["sessions"]}
+        return {row["id"] for row in self.light("ls", "--json")["sessions"]}
 
     def renderer(self, slot):
-        rows = {row["id"]: row for row in self.light("list")["sessions"]}
+        rows = {row["id"]: row for row in self.light("ls", "--json")["sessions"]}
         return rows[slot["id"]].get("renderer")
 
     def nap_wake(self, slot):
@@ -927,7 +927,7 @@ ROLES = ("broker", "host", "pi", "client", "child", "daemon")
 
 
 def launch(id_file, argv):
-    """Pane entry point: hand `light new` a file descriptor for the granted session ID, then exec the target."""
+    """Pane entry point: hand `light` a file descriptor for the granted session ID, then exec the target."""
     if id_file != "-":
         fd = os.open(id_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         os.set_inheritable(fd, True)
