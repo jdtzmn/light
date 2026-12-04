@@ -47,6 +47,7 @@ impl Shard {
             .arg(&host.script)
             .env_clear()
             .env("LIGHT_HOST_CONTROL", &control)
+            .env("LIGHT_HOST_CLAIMS", "1")
             .process_group(0)
             .stdin(Stdio::null())
             .stdout(Stdio::null())

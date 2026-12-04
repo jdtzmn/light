@@ -150,7 +150,9 @@ impl Host {
             .current_dir(&launch.cwd)
             .env_clear()
             .envs(&launch.env)
-            .env("LIGHT_HOST_CONTROL", control);
+            .env("LIGHT_HOST_CONTROL", control)
+            // The broker reads this host's session-file claims (host/session-claim.mjs).
+            .env("LIGHT_HOST_CLAIMS", "1");
         Ok(command)
     }
 }
@@ -161,7 +163,7 @@ pub fn pi_command() -> io::Result<Command> {
     let mut command = Command::new(node()?);
     command.arg(script("LIGHT_PI_HOST", "host/light-host.mjs")?);
     // Inside a Light session these would turn the host script back into a managed host.
-    for key in ["LIGHT_HOST_CONTROL", "OSC7577_TOKEN"] {
+    for key in ["LIGHT_HOST_CONTROL", "LIGHT_HOST_CLAIMS", "OSC7577_TOKEN"] {
         command.env_remove(key);
     }
     Ok(command)

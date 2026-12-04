@@ -1195,7 +1195,7 @@ impl Broker {
         self.release(slot, None);
         if !skipped.is_empty() {
             let text = format!(
-                "light: this session was already open in session {number}, so you joined it; not applied: {}",
+                "this session was already open in light session {number}, so you joined it; not applied: {}",
                 skipped.join(" ")
             );
             self.sessions[&owner].control.notify(json!({"op":"notice","text":text}));

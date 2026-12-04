@@ -21,6 +21,8 @@ const entry = process.env.LIGHT_WORKER_SESSION
   ? pathToFileURL(process.env.LIGHT_WORKER_SESSION)
   : new URL('./worker-session.mjs', import.meta.url);
 const control = process.env.LIGHT_HOST_CONTROL;
+// lightd reads sessions' claims on their wait streams (host/session-claim.mjs).
+const claims = process.env.LIGHT_HOST_CLAIMS === '1';
 // shortcut: output while no client is attached is kept up to this cap, then dropped; the broker
 // redraws on attach anyway. Upgrade to backpressure (pause the worker) if output loss ever matters.
 const DETACHED_OUTPUT_LIMIT = 1024 * 1024;
@@ -37,7 +39,7 @@ function spawnSession({ session, args = [], cwd, env = process.env, columns = 80
   const worker = new Worker(entry, {
     argv: args,
     env,
-    workerData: { cwd, columns, rows },
+    workerData: { cwd, columns, rows, claims },
     resourceLimits,
     stdin: true,
     stdout: true,

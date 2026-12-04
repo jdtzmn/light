@@ -16,6 +16,13 @@ export class HostController {
   // Plugin widgets by key, as set: napping disposes their views and wake rebuilds them from these.
   widgets = new Map();
 
+  // Open `events` streams to the broker, and lines emitted before one connected.
+  events = new Set();
+  backlog = [];
+
+  // Broker notices for whoever is looking, held while the view is not drawn.
+  notices = [];
+
   attach(mode) {
     if (this.mode) return;
     this.mode = mode;
@@ -44,6 +51,19 @@ export class HostController {
 
   ready(mode) {
     if (mode === this.mode && this.renderer === 'starting') this.renderer = 'awake';
+    this.showNotices();
+  }
+
+  notice(text) {
+    this.notices.push(text);
+    this.showNotices();
+    return this.status();
+  }
+
+  // Shown as Pi shows its own warnings; like them they are not in the session, so a wake drops them.
+  showNotices() {
+    if (this.renderer !== 'awake') return;
+    for (const text of this.notices.splice(0)) this.mode.showWarning(text);
   }
 
   status(reason) {
@@ -114,6 +134,7 @@ export class HostController {
     this.showWidgets();
     this.startTerminal();
     mode.updatePendingMessagesDisplay();
+    this.showNotices();
     this.redraw();
     return this.status();
   }
@@ -195,9 +216,14 @@ export class HostController {
     return result;
   }
 
-  dispatch(op) {
+  dispatch(op, request = {}) {
     const run = () => {
       switch (op) {
+        case 'claimed':
+          this.claims?.verdict(request);
+          return this.status();
+        case 'notice':
+          return this.notice(String(request.text));
         case 'status':
           return this.status();
         case 'redraw':
@@ -232,7 +258,9 @@ export class HostController {
         socket.removeAllListeners('data');
         let reply;
         try {
-          reply = await this.dispatch(JSON.parse(buffer.slice(0, end)).op);
+          const request = JSON.parse(buffer.slice(0, end));
+          if (request.op === 'events') return this.listenEvents(socket);
+          reply = await this.dispatch(request.op, request);
         } catch (error) {
           reply = { ...this.status(), ok: false, reason: error.message };
         }
@@ -244,5 +272,20 @@ export class HostController {
       server.once('error', reject);
       server.listen(path, () => resolve(server));
     });
+  }
+
+  // The broker's events stream: one JSON line per event, open until the host exits.
+  listenEvents(socket) {
+    this.events.add(socket);
+    // Like the server, the stream alone does not keep the host running.
+    socket.unref();
+    socket.on('close', () => this.events.delete(socket));
+    socket.write(this.backlog.splice(0).join(''));
+  }
+
+  emit(event) {
+    const line = `${JSON.stringify(event)}\n`;
+    if (this.events.size === 0) return void this.backlog.push(line);
+    for (const socket of this.events) socket.write(line);
   }
 }

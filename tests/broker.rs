@@ -357,8 +357,9 @@ fn create_relays_io_and_scrubs_host_environment(model: &str) {
     let report: Value = serde_json::from_str(line[line.find("env {").unwrap() + 4..].trim()).unwrap();
     // Pi keeps the user's session directory: hosted sessions live where stock Pi's do.
     let mut expected = json!({"STUB_KEPT":"yes", "PI_CODING_AGENT_SESSION_DIR":sessions});
-    // Only a dedicated host serves its own control socket; a shard's is not the session's business.
+    // Only a dedicated host serves its own control socket and claims; a shard's are not the session's business.
     if model == "dedicated" {
+        expected["LIGHT_HOST_CLAIMS"] = json!("1");
         expected["LIGHT_HOST_CONTROL"] = report["env"]["LIGHT_HOST_CONTROL"].clone();
         assert!(
             report["env"]["LIGHT_HOST_CONTROL"]
@@ -664,7 +665,7 @@ fn continuing_a_session_open_elsewhere_attaches_to_it(model: &str) {
     assert_eq!(grant_of(&mut second, &id), pid);
     // The first session tells its new writer which of the second's flags it could not apply.
     second.output_until(
-        b"[redraw 1] size 90x30 notice=light: this session was already open in session 1, so you joined it; \
+        b"[redraw 1] size 90x30 notice=this session was already open in light session 1, so you joined it; \
           not applied: --model x\r",
     );
     assert_eq!(
@@ -770,6 +771,7 @@ fn pi_commands_and_non_interactive_modes_run_pi_directly() {
                 Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/stub-pi.mjs"),
             )
             .env("LIGHT_HOST_CONTROL", dir.join("control"))
+            .env("LIGHT_HOST_CLAIMS", "1")
             .envs(env.iter().copied())
             .current_dir(&dir)
             .args(args)
@@ -799,7 +801,8 @@ fn pi_commands_and_non_interactive_modes_run_pi_directly() {
         );
         assert_eq!(
             serde_json::from_slice::<Value>(&output.stdout).unwrap(),
-            json!({"argv":argv, "cwd":dir.canonicalize().unwrap(), "control":null, "sessionDir":null, "token":null}),
+            json!({"argv":argv, "cwd":dir.canonicalize().unwrap(), "control":null, "claims":null, "sessionDir":null,
+                "token":null}),
             "{args:?}"
         );
     }

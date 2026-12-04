@@ -34,6 +34,8 @@ const entry = process.env.LIGHT_SHARED_SESSION
   ? pathToFileURL(process.env.LIGHT_SHARED_SESSION)
   : new URL('./shared-session.mjs', import.meta.url);
 const control = process.env.LIGHT_HOST_CONTROL;
+// lightd reads sessions' claims on their wait streams (host/session-claim.mjs).
+const claims = process.env.LIGHT_HOST_CLAIMS === '1';
 // shortcut: output while no client is attached is kept up to this cap, then dropped; the broker
 // redraws on attach anyway. Upgrade to backpressure if output loss ever matters.
 const DETACHED_OUTPUT_LIMIT = 1024 * 1024;
@@ -191,12 +193,14 @@ function spawnSession({ session: id, args = [], cwd, env = hostEnv, columns = 80
       for (const socket of state.waiters) socket.write(`${JSON.stringify({ relaunch: state.relaunch })}\n`);
     },
     // A claim must reach the broker once: it waits for a wait if none is open yet (see worker-host.mjs).
-    claims: [],
-    claim: claim => {
-      const line = `${JSON.stringify({ claim })}\n`;
-      if (state.waiters.size === 0) return state.claims.push(line);
-      for (const socket of state.waiters) socket.write(line);
-    },
+    unsent: [],
+    claim: claims
+      ? claim => {
+          const line = `${JSON.stringify({ claim })}\n`;
+          if (state.waiters.size === 0) return state.unsent.push(line);
+          for (const socket of state.waiters) socket.write(line);
+        }
+      : undefined,
   };
   state.resolveDone = resolveDone;
   sessions.set(id, state);
@@ -319,7 +323,7 @@ async function handle(request, socket) {
       return { ok: true };
     case 'wait':
       if (state.relaunch) socket.write(`${JSON.stringify({ relaunch: state.relaunch })}\n`);
-      socket.write(state.claims.splice(0).join(''));
+      socket.write(state.unsent.splice(0).join(''));
       state.waiters.add(socket);
       socket.on('close', () => state.waiters.delete(socket));
       return undefined;
