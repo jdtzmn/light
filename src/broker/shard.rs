@@ -7,10 +7,13 @@ use super::{
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::{self, BufRead, BufReader, Read, Write},
-    os::unix::{
-        net::{SocketAddr, UnixStream},
-        process::CommandExt,
+    io::{self, BufRead, BufReader, PipeWriter, Read, Write},
+    os::{
+        fd::AsRawFd,
+        unix::{
+            net::{SocketAddr, UnixStream},
+            process::CommandExt,
+        },
     },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -21,6 +24,8 @@ use std::{
 
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
+/// The shard's end of its lifeline, which reaches end of file once lightd is gone, however it died.
+const LIFELINE_FD: libc::c_int = 3;
 
 pub(super) struct Shard {
     child: Child,
@@ -28,6 +33,7 @@ pub(super) struct Shard {
     /// Listening on `control`; until then the broker holds the shard's sessions (see `poll`).
     pub ready: bool,
     deadline: Instant,
+    _lifeline: PipeWriter,
 }
 
 impl Shard {
@@ -48,6 +54,7 @@ impl Shard {
             .env_clear()
             .env("LIGHT_HOST_CONTROL", &control)
             .env("LIGHT_HOST_CLAIMS", "1")
+            .env("LIGHT_HOST_LIFELINE", LIFELINE_FD.to_string())
             .process_group(0)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -58,12 +65,30 @@ impl Shard {
                 command.env(key, value);
             }
         }
+        // Both ends are close-on-exec, so only this shard inherits the read end and no other process the write end.
+        let (reader, lifeline) = io::pipe()?;
+        let fd = reader.as_raw_fd();
+        unsafe {
+            command.pre_exec(move || {
+                // dup2 onto itself would leave FD_CLOEXEC set, losing the descriptor at exec.
+                let result = if fd == LIFELINE_FD {
+                    libc::fcntl(fd, libc::F_SETFD, 0)
+                } else {
+                    libc::dup2(fd, LIFELINE_FD)
+                };
+                if result == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
         // Not waited for here: the shared host loads Pi before it listens, seconds the broker keeps serving through.
         Ok(Self {
             child: command.spawn()?,
             control,
             ready: false,
             deadline: Instant::now() + START_TIMEOUT,
+            _lifeline: lifeline,
         })
     }
 

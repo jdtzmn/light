@@ -16,6 +16,7 @@ import tty from 'node:tty';
 import { pathToFileURL } from 'node:url';
 import { installDetachedChildren, shellFileUrl } from './detached-children.mjs';
 import { installExtensionIsolation } from './isolate/index.mjs';
+import { onLightdGone } from './lifeline.mjs';
 import { installSessionShims } from './session-shims.mjs';
 
 const als = new AsyncLocalStorage();
@@ -380,22 +381,21 @@ const server = createServer(socket => {
 });
 server.listen(control);
 let stopping = false;
-for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
-  // Signal callbacks run in whichever store first set up the signal's handle; the quit flow is the host's.
-  process.on(signal, () =>
-    als.exit(async () => {
-      if (stopping) return;
-      stopping = true;
-      // Pi's own SIGTERM/SIGHUP handler kills its commands before shutting down (it has none for SIGINT), so a
-      // session that outlasts the deadline below and is dropped without Pi's shutdown has none left running.
-      if (signal !== 'SIGINT') killTrackedDetachedChildren();
-      server.close();
-      const states = [...sessions.values()];
-      for (const state of states) void forward(state, 'quit');
-      const deadline = new Promise(resolve => setTimeout(resolve, SHUTDOWN_TIMEOUT).unref());
-      await Promise.race([Promise.all(states.map(state => state.done)), deadline]);
-      for (const state of sessions.values()) kill(state);
-      process.exit(0);
-    }),
-  );
+async function stop(signal) {
+  if (stopping) return;
+  stopping = true;
+  // Pi's own SIGTERM/SIGHUP handler kills its commands before shutting down (it has none for SIGINT), so a
+  // session that outlasts the deadline below and is dropped without Pi's shutdown has none left running.
+  if (signal !== 'SIGINT') killTrackedDetachedChildren();
+  server.close();
+  const states = [...sessions.values()];
+  for (const state of states) void forward(state, 'quit');
+  const deadline = new Promise(resolve => setTimeout(resolve, SHUTDOWN_TIMEOUT).unref());
+  await Promise.race([Promise.all(states.map(state => state.done)), deadline]);
+  for (const state of sessions.values()) kill(state);
+  process.exit(0);
 }
+// Signal callbacks run in whichever store first set up the signal's handle; the quit flow is the host's.
+for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => als.exit(stop, signal));
+// Without lightd no client can reach the sessions again: they end as on a hung-up terminal.
+onLightdGone(() => als.exit(stop, 'SIGHUP'));
