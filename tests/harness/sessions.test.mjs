@@ -10,7 +10,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import test from 'node:test';
 import { promisify } from 'node:util';
 import { model, provider } from '../fixtures/provider.mjs';
-import { eventually, fixture, readJsonl, repo, stockPi } from './sandbox.mjs';
+import { eventually, fixture, hostScripts, readJsonl, repo, stockPi } from './sandbox.mjs';
 import { terminal, typeAndSubmit } from './terminal.mjs';
 
 const exec = promisify(execFile);
@@ -48,6 +48,7 @@ function world(t, hostModel) {
     LIGHT_SOCKET: join(root, 'light.sock'),
     LIGHT_NODE: process.execPath,
     LIGHT_HOST_MODEL: hostModel,
+    ...hostScripts,
   };
   const ttys = [];
   const open = (command, args) => {

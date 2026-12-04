@@ -3,7 +3,7 @@ import { execFile, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { promisify } from 'node:util';
-import { eventually, repo, stockPi } from './sandbox.mjs';
+import { eventually, hostScripts, repo, stockPi } from './sandbox.mjs';
 import { terminal } from './terminal.mjs';
 
 const exec = promisify(execFile);
@@ -35,7 +35,8 @@ export async function createAdapter(target, sandbox, diagnostics, cleanup) {
   const env = {
     ...sandbox.env,
     LIGHT_NODE: process.execPath,
-    LIGHT_PI_HOST: resolve(process.env.LIGHT_PI_HOST ?? resolve(repo, 'host/light-host.mjs')),
+    ...hostScripts,
+    LIGHT_PI_HOST: resolve(process.env.LIGHT_PI_HOST ?? hostScripts.LIGHT_PI_HOST),
     // dedicated (lightd's default), worker or shared
     ...(process.env.LIGHT_HOST_MODEL ? { LIGHT_HOST_MODEL: process.env.LIGHT_HOST_MODEL } : {}),
   };
