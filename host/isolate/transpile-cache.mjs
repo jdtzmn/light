@@ -104,8 +104,7 @@ let inProcess = false;
 
 function stopRelay() {
   clearTimeout(relay.idle);
-  relay.worker.terminate();
-  relay.port.close();
+  relay.port.close(); // the relay kills the child, reaps it and ends (transform-relay.mjs)
   relay = undefined;
 }
 
@@ -118,7 +117,7 @@ function transformOutOfProcess(request) {
       transferList: [port2],
     });
     worker.unref();
-    relay = { worker, port: port1 };
+    relay = { port: port1 };
   }
   clearTimeout(relay.idle);
   const done = new Int32Array(new SharedArrayBuffer(4));

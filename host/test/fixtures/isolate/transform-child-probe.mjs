@@ -4,16 +4,13 @@
 import { execFileSync } from 'node:child_process';
 import { compile } from '../../../isolate/transpile-cache.mjs';
 
-const children = () => {
-  try {
-    return execFileSync('pgrep', ['-P', String(process.pid)], { encoding: 'utf8' })
-      .trim()
-      .split('\n')
-      .map(Number);
-  } catch {
-    return []; // pgrep exits 1 when there are none
-  }
-};
+// ps, not pgrep: macOS pgrep skips defunct children, and a child nobody reaped must count as still there.
+const children = () =>
+  execFileSync('ps', ['-A', '-o', 'pid=,ppid=,comm='], { encoding: 'utf8' })
+    .split('\n')
+    .map(line => line.trim().split(/\s+/))
+    .filter(([, ppid, comm]) => ppid === String(process.pid) && comm !== 'ps')
+    .map(([pid]) => Number(pid));
 
 for (const file of process.argv.slice(2)) compile(file, 'esm');
 const busy = children();

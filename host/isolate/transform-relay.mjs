@@ -1,7 +1,8 @@
 // Worker thread between transpile-cache.mjs and the transform process (transform-child.mjs). The host thread posts
 // a request and blocks in Atomics.wait, since compile() is synchronous; this thread forwards the request to the
-// child, which it starts on first use, and wakes the host with the reply. Terminating this worker closes the IPC
-// channel, and the child exits with it.
+// child, which it starts on first use, and wakes the host with the reply. The host stops it by closing its port:
+// this thread then kills the child and ends once the child has exited. Only this thread's event loop can reap the
+// child, so terminating the worker instead would leave the child defunct under the host.
 import { fork } from 'node:child_process';
 import { workerData } from 'node:worker_threads';
 
@@ -39,3 +40,4 @@ port.on('message', ({ done, request }) => {
   if (!child) start();
   child.send(request, error => error && pending && reply({ failed: error.message }));
 });
+port.on('close', () => child?.kill());
