@@ -37,6 +37,7 @@ jobs:
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - run: npm ci
       - run: scripts/check.sh
+      - run: python3 -m unittest discover -s benchmarks
 
   test:
     strategy:
