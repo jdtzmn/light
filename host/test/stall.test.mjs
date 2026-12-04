@@ -71,6 +71,12 @@ test('stall-watch: without the inspector, stalls are still measured, unattribute
 
 const blockFixture = fileURLToPath(new URL('./fixtures/block.mjs', import.meta.url));
 const WARNING = 'blocked the shared Light host';
+// The warning names the fixture by its full path, so it wraps at a point that depends on the checkout's path.
+const shows = (screen, text) =>
+  screen.rows
+    .map(row => row.trim())
+    .join(' ')
+    .includes(text);
 
 async function setup(t) {
   const sandbox = createSandbox();
@@ -109,11 +115,11 @@ test('shared: an extension that blocks the loop is logged, and warned about in i
     line,
     /^shared-host: event loop blocked \d+ ms \(\d+ ms cpu\) by extension \S*block\.mjs in session a at \S*block\.mjs:\d+; 1 other session\(s\) waited$/,
   );
-  await a.waitForScreen('warning in a', screen => has(screen, WARNING) && has(screen, 'block.mjs'));
+  await a.waitForScreen('warning in a', screen => shows(screen, WARNING) && shows(screen, 'block.mjs'));
   const status = await a.request('status');
   assert.ok(status.blocked?.count >= 1 && status.blocked.worstMs >= 400, JSON.stringify(status.blocked));
   await settle(500);
-  assert.ok(!has(b.screen(), WARNING), 'the warning reached a session that only waited');
+  assert.ok(!shows(b.screen(), WARNING), 'the warning reached a session that only waited');
 });
 
 test('shared: with no other session live, a blocking extension is logged but not warned about', {
@@ -125,5 +131,5 @@ test('shared: with no other session live, a blocking extension is logged but not
   const line = await eventually('stall logged', () => logged('a'), { ms: 20000 });
   assert.match(line, /; 0 other session\(s\) waited$/);
   await settle(500);
-  assert.ok(!has(a.screen(), WARNING), 'warned with no session frozen');
+  assert.ok(!shows(a.screen(), WARNING), 'warned with no session frozen');
 });
