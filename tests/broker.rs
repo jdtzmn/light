@@ -1054,9 +1054,18 @@ impl Pty {
     }
 
     fn wait_for(&self, token: &str) {
-        until(token, || {
-            String::from_utf8_lossy(&self.output.lock().unwrap()).contains(token)
-        });
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let output = String::from_utf8_lossy(&self.output.lock().unwrap()).into_owned();
+            if output.contains(token) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {token}; the terminal shows {output:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     fn type_keys(&mut self, keys: &[u8]) {
