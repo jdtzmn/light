@@ -132,7 +132,7 @@ function transformOutOfProcess(request) {
   return reply;
 }
 
-// The transform's own error (broken extension source), as the in-process transform would have thrown it.
+// The child's error (Pi's report of broken extension source, or a failed read or write), as thrown in the child.
 function rethrown({ name, message, stack, props }) {
   const error = Object.assign(
     new (globalThis[name]?.prototype instanceof Error ? globalThis[name] : Error)(message),

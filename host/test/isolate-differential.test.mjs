@@ -65,6 +65,13 @@ test('an extension named by its directory loads its index, as in Pi (#33)', () =
   }
 });
 
+test('a syntax error is reported as Pi reports it (#41)', () => {
+  // The transform runs in a child process (transpile-cache.mjs); its error is rethrown in the host.
+  assert.match(out.compat['broken.ts'].pi.errors[0], /ParseError: Unexpected token[\s\S]*broken\.ts:3:16/);
+  for (const who of ['A', 'B'])
+    assert.deepEqual(out.compat['broken.ts'][who].errors, out.compat['broken.ts'].pi.errors, who);
+});
+
 test('session loads go through the per-session registry', () => {
   for (const sid of ['A', 'B']) {
     for (const file of [...FIXTURES, 'lib/describe.cjs', 'lib/word.mjs'])

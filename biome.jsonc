@@ -8,7 +8,9 @@
       "!experiments",
       "!benchmarks/results",
       "!docs/benchmarks",
-      "!**/package-lock.json"
+      "!**/package-lock.json",
+      // A deliberate syntax error.
+      "!host/test/fixtures/isolate/ext/broken.ts"
     ]
   },
   "formatter": { "enabled": true, "indentStyle": "space", "indentWidth": 2, "lineWidth": 120 },

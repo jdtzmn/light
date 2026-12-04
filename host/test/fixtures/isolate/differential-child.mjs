@@ -103,9 +103,9 @@ out.cache.A.push(await cachedTyped('A'));
 await clear(undefined);
 out.cache.pi.push(await cachedTyped(undefined));
 
-// Compatibility with Pi's loader: import.meta (#32) and an entry named by its directory (#33).
+// Compatibility with Pi's loader: import.meta (#32), an entry named by its directory (#33), a transform error (#41).
 out.compat = {};
-for (const name of ['meta.mjs', 'entry-dir']) {
+for (const name of ['meta.mjs', 'entry-dir', 'broken.ts']) {
   out.compat[name] = {};
   for (const sid of [undefined, 'A', 'B']) {
     const { extension, errors } = await load(sid, path.join(dir, name));

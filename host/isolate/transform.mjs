@@ -29,13 +29,17 @@ export function cachePath(file, source, async) {
 }
 
 let babel;
-// Transforms `source` into its cache entry and returns the entry's path and code; throws the transform's own error
-// for broken source.
+// Transforms `source` into its cache entry and returns the entry's path and code; throws Pi's error for broken
+// source.
 export function transformToCache(file, source, async) {
   const cached = cachePath(file, source, async);
   babel ??= piRequire(path.join(jitiRoot, 'dist/babel.cjs'));
   const out = babel({ source, filename: file, ts: TS.test(file), async, interopDefault: true });
-  if (out.error) throw out.error;
+  if (out.error) {
+    // Thrown as Pi's jiti throws it: babel.cjs describes the error in out.code as `exports.__JITI_ERROR__ = {...}`.
+    const { filename, line, column, code, message } = JSON.parse(out.code.slice(out.code.indexOf('=') + 1));
+    throw new Error(`${code}: ${message} \n ${filename}:${line}:${column}`);
+  }
   // Write-then-rename: another host process may read the same cache entry concurrently.
   const temp = `${cached}.${process.pid}.tmp`;
   fs.writeFileSync(temp, out.code);
