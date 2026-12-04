@@ -21,6 +21,8 @@ concurrency:
 
 jobs:
   run:
+    # Temporarily disabled: macOS minutes bill at 10× on this private repo. Remove to re-enable (publish is skipped with it).
+    if: false
     runs-on: macos-15
     timeout-minutes: 240
     outputs:
