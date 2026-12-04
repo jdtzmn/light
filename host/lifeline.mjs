@@ -5,13 +5,17 @@ import { Socket } from 'node:net';
 const fd = process.env.LIGHT_HOST_LIFELINE;
 delete process.env.LIGHT_HOST_LIFELINE;
 
-export function onLightdGone(callback) {
-  if (!fd) return;
+// Until the host registers its shutdown it is still loading, with no sessions to end, so it just exits.
+let gone = () => process.exit(0);
+if (fd) {
   // A socket, so the event loop polls the pipe; a file stream would hold a threadpool thread in read().
-  const lifeline = new Socket({ fd: Number(fd), readable: true, writable: false });
-  lifeline
+  new Socket({ fd: Number(fd), readable: true, writable: false })
     .on('error', () => {})
-    .once('close', callback)
+    .once('close', () => gone())
     .unref()
     .resume();
+}
+
+export function onLightdGone(callback) {
+  gone = callback;
 }

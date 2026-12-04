@@ -68,6 +68,7 @@ impl Shard {
             }
         }
         // Both ends are close-on-exec, so only this shard inherits the read end and no other process the write end.
+        // macOS sets that flag just after pipe(), so lightd must keep spawning from its main thread only.
         let (reader, lifeline) = io::pipe()?;
         let fd = reader.as_raw_fd();
         unsafe {
