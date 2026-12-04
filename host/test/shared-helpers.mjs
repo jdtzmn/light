@@ -46,7 +46,7 @@ export async function startSharedHost({ env = {} } = {}) {
     stderr: () => stderr,
     signal: name => child.kill(name),
     call: request => call(socket, request),
-    async spawn(id, slot, { columns = 100, rows = 28, storage } = {}) {
+    async spawn(id, slot, { columns = 100, rows = 28 } = {}) {
       const reply = await call(socket, {
         op: 'spawn',
         session: id,
@@ -55,7 +55,6 @@ export async function startSharedHost({ env = {} } = {}) {
         env: slot.env,
         columns,
         rows,
-        storage,
       });
       if (!reply.ok) throw new Error(reply.reason);
       return session(socket, id, { columns, rows });

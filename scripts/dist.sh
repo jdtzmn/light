@@ -13,12 +13,11 @@ share=$stage/share/light
 cargo build --release --locked --bin light --bin lightd
 
 rm -rf "$stage" "dist/$name.tar.gz" "dist/$name.tar.gz.sha256"
-mkdir -p "$stage/bin" "$share/host" "$share/storage"
+mkdir -p "$stage/bin" "$share/host"
 cp target/release/light target/release/lightd "$stage/bin/"
-# The host without its tests or dev installs; it imports ../storage/lease.mjs.
+# The host without its tests or dev installs.
 cp host/*.mjs host/package.json host/package-lock.json "$share/host/"
 cp -R host/isolate "$share/host/"
-cp storage/lease.mjs "$share/storage/"
 npm ci --prefix "$share/host" --omit=dev --no-audit --no-fund
 
 cat >"$stage/INSTALL.md" <<EOF

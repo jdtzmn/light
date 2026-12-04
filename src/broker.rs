@@ -5,8 +5,8 @@ mod shard;
 
 use crate::wire::{self, Decoder};
 use base64::{Engine, engine::general_purpose::STANDARD};
-pub use host::pi_command;
-use host::{Control, Host, Launch, Model, Prepared, Report};
+use host::{Claim, Control, Host, Launch, Model, Prepared, Report};
+pub use host::{PI_VALUE_FLAGS, pi_command};
 use pty::{Pty, Size};
 use serde_json::{Value, json};
 use shard::{Remote, Shard};
@@ -175,6 +175,8 @@ enum Term {
     Pty {
         pty: Pty,
         control: PathBuf,
+        /// What the host reports on its `events` stream.
+        claims: Receiver<Claim>,
     },
     Shard {
         shard: ShardId,
@@ -214,6 +216,8 @@ struct Session {
     work: Option<Work>,
     quit: Option<Quit>,
     pty_closed: bool,
+    /// The session files Pi has open, as its host claimed them: one, or two while it switches.
+    files: Vec<PathBuf>,
 }
 
 impl Session {
@@ -298,6 +302,14 @@ impl Session {
         }
     }
 
+    fn claims(&mut self) -> Vec<Claim> {
+        match &mut self.term {
+            Term::Pty { claims, .. } => claims.try_iter().collect(),
+            Term::Shard { remote, .. } => remote.claims(),
+            Term::Starting { .. } => Vec::new(),
+        }
+    }
+
     fn shard(&self) -> Option<ShardId> {
         match self.term {
             Term::Shard { shard, .. } | Term::Starting { shard, .. } => Some(shard),
@@ -334,7 +346,7 @@ pub fn run() -> io::Result<()> {
     }
     let path = crate::socket_path()?;
     // Configuration errors come before the socket appears, so a `light` starting lightd sees it exit.
-    let host = Host::resolve(&private::directory(path.parent().expect("validated socket path"))?)?;
+    let host = Host::resolve()?;
     let socket = private::Socket::bind(&path)?;
     restart_log(&path.with_file_name("lightd.log"));
     let runtime = private::Workspace::create(socket.parent())?;
@@ -647,7 +659,7 @@ impl Broker {
         let id = format!("{}-{slot:x}", self.runtime.0.file_name().unwrap().to_string_lossy());
         let launch = self
             .host
-            .prepare(launch, &id)
+            .prepare(launch)
             .map_err(|_| "invalid or unavailable launch configuration")?;
         let launched = match self.host.model {
             Model::Dedicated => {
@@ -656,8 +668,10 @@ impl Broker {
                     .host
                     .command(&launch, &control)
                     .map_err(|_| "invalid or unavailable launch configuration")?;
-                Pty::spawn(command, launch.size)
-                    .and_then(|pty| Ok((Control::new(control.clone(), None)?, Term::Pty { pty, control })))
+                Pty::spawn(command, launch.size).and_then(|pty| {
+                    let claims = host::events(control.clone())?;
+                    Ok((Control::new(control.clone(), None)?, Term::Pty { pty, control, claims }))
+                })
             }
             Model::Worker | Model::Shared => {
                 let shard = self
@@ -691,6 +705,7 @@ impl Broker {
                 work: None,
                 quit: None,
                 pty_closed: false,
+                files: Vec::new(),
             },
         );
         self.grant(client, slot);
@@ -856,7 +871,11 @@ impl Broker {
     fn attach(&mut self, client: ClientId, frame: &Value) -> Result<(), String> {
         self.available(client)?;
         let slot = self.target(client, frame)?;
-        let size = size(frame)?;
+        self.begin_attach(client, slot, size(frame)?)
+    }
+
+    /// Hands `slot` to `client` at `size`: at once while its host starts, else once the host has redrawn.
+    fn begin_attach(&mut self, client: ClientId, slot: SessionId, size: Size) -> Result<(), String> {
         let session = self.sessions.get_mut(&slot).unwrap();
         if session.quit.is_some() || session.pty_closed {
             return Err("session is closing".into());
@@ -913,7 +932,15 @@ impl Broker {
     }
 
     fn terminal(&mut self, client: ClientId, op: &str, frame: &Value) -> Result<(), String> {
-        let (slot, epoch) = self.clients[&client].attachment.ok_or("stale attachment epoch")?;
+        let client = &self.clients[&client];
+        let Some((slot, epoch)) = client.attachment else {
+            // Moving to the session that has its file (see `claim`): the old epoch's input is dropped.
+            return if client.pending_attach {
+                Ok(())
+            } else {
+                Err("stale attachment epoch".into())
+            };
+        };
         match frame["epoch"].as_u64() {
             Some(sent) if sent == epoch => {}
             // Sent before a crash relaunch regranted this writer; the old host is gone, so drop it.
@@ -1091,6 +1118,9 @@ impl Broker {
         self.start_shards();
         let slots: Vec<_> = self.sessions.keys().copied().collect();
         for slot in slots {
+            for claim in self.sessions.get_mut(&slot).unwrap().claims() {
+                self.claim(slot, claim);
+            }
             let session = self.sessions.get_mut(&slot).unwrap();
             // No Pi yet to quit gracefully.
             if session.quit.is_some() && session.starting() {
@@ -1132,6 +1162,80 @@ impl Broker {
                 self.drain_pty(slot);
             }
             self.complete(slot, result);
+        }
+    }
+
+    /// One writer per session file: a session that opens a file another live session has is told which one; if it
+    /// opened it as it started, its client moves to that session and it ends (its host exits on hearing the owner).
+    fn claim(
+        &mut self,
+        slot: SessionId,
+        Claim {
+            serial,
+            file,
+            attach,
+            keep,
+        }: Claim,
+    ) {
+        let file = canonical(&file);
+        // A session keeps its files until it is removed, unless its dedicated host is gone (a shard session whose
+        // terminal closed may yet be relaunched).
+        let owner = self
+            .sessions
+            .iter()
+            .find(|&(&other, session)| {
+                other != slot
+                    && session.files.contains(&file)
+                    && !(session.pty_closed && matches!(session.term, Term::Pty { .. }))
+            })
+            .map(|(&other, session)| (other, session.number, session.id.clone()));
+        let session = self.sessions.get_mut(&slot).unwrap();
+        let Some((owner, number, id)) = owner else {
+            if !keep {
+                session.files.clear();
+            }
+            if !session.files.contains(&file) {
+                session.files.push(file);
+            }
+            session
+                .control
+                .notify(json!({"op":"claimed","serial":serial,"owner":null}));
+            return;
+        };
+        session
+            .control
+            .notify(json!({"op":"claimed","serial":serial,"owner":{"number":number,"id":id}}));
+        if !attach {
+            return;
+        }
+        let Some(writer) = session.writer else {
+            eprintln!(
+                "lightd: session {} opened {}, already open in session {number}; it ends with no client to move",
+                session.number,
+                file.display()
+            );
+            return;
+        };
+        let (size, (flags, prompt)) = (session.launch.size, unapplied(&session.launch.argv));
+        // Quietly: to the client this is one attachment that changes session, as after a crash relaunch.
+        self.release(slot, None);
+        let mut text = format!("this session was already open in light session {number}, so you joined it");
+        if !flags.is_empty() {
+            text += &format!("; not applied: {}", flags.join(" "));
+        }
+        if !prompt.is_empty() {
+            text += &format!("; prompt not sent: {}", prompt.join(" "));
+        }
+        if !flags.is_empty() || !prompt.is_empty() {
+            self.sessions[&owner].control.notify(json!({"op":"notice","text":text}));
+        }
+        self.clients.get_mut(&writer.client).unwrap().pending_attach = true;
+        if let Err(error) = self.begin_attach(writer.client, owner, size) {
+            self.clients.get_mut(&writer.client).unwrap().pending_attach = false;
+            self.error(
+                writer.client,
+                format!("this session is open in session {number} ({error}); run `light attach {number}`"),
+            );
         }
     }
 
@@ -1231,7 +1335,7 @@ impl Broker {
             );
         }
         match session.term {
-            Term::Pty { pty, control } => {
+            Term::Pty { pty, control, .. } => {
                 drop(pty);
                 let _ = fs::remove_file(control);
             }
@@ -1321,6 +1425,67 @@ impl Broker {
             }
         }
     }
+}
+
+/// Where a session file is, however it was spelled: resolved, or its directory resolved when Pi has not created it
+/// yet.
+fn canonical(file: &Path) -> PathBuf {
+    file.canonicalize().unwrap_or_else(|_| {
+        file.parent()
+            .and_then(|parent| parent.canonicalize().ok())
+            .zip(file.file_name())
+            .map_or_else(|| file.to_owned(), |(parent, name)| parent.join(name))
+    })
+}
+
+/// Pi 1.7.0's long flags that take no value (dist/cli/args.js).
+const PI_SWITCHES: [&str; 14] = [
+    "--no-session",
+    "--no-tools",
+    "--no-builtin-tools",
+    "--no-extensions",
+    "--no-mcp",
+    "--no-skills",
+    "--no-prompt-templates",
+    "--no-themes",
+    "--no-context-files",
+    "--verbose",
+    "--approve",
+    "--no-approve",
+    "--offline",
+    "--print",
+];
+
+/// The launch arguments that do not just pick a session to open, which joining another session's Pi leaves out:
+/// (flags with their values, prompt words), read as `PiFlags` in the client reads them.
+fn unapplied(argv: &[String]) -> (Vec<String>, Vec<String>) {
+    let (mut flags, mut prompt) = (Vec::new(), Vec::new());
+    let mut args = argv.iter().peekable();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--" => prompt.extend(args.by_ref().cloned()),
+            "-c" | "--continue" | "-r" | "--resume" => {}
+            "--session" | "--session-dir" => {
+                args.next();
+            }
+            arg if arg.starts_with("--session=") || arg.starts_with("--session-dir=") => {}
+            flag if PI_VALUE_FLAGS.contains(&flag) => {
+                flags.push(arg.clone());
+                flags.extend(args.next().cloned());
+            }
+            // Pi gives an unknown long flag (an extension's) the next plain argument.
+            flag if flag.starts_with("--") && !flag.contains('=') && !PI_SWITCHES.contains(&flag) => {
+                flags.push(arg.clone());
+                flags.extend(
+                    args.next_if(|next| !next.starts_with('-') && !next.starts_with('@'))
+                        .cloned(),
+                );
+            }
+            flag if flag.starts_with('-') => flags.push(arg.clone()),
+            _ => prompt.push(arg.clone()),
+        }
+    }
+    (flags, prompt)
 }
 
 /// Pi's session display name, from the last `--name NAME` or `-n NAME` before any `--`.

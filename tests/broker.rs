@@ -338,12 +338,12 @@ fn find<'a>(sessions: &'a [Value], id: &str) -> Option<&'a Value> {
 
 fn create_relays_io_and_scrubs_host_environment(model: &str) {
     let daemon = Daemon::start(model);
+    let sessions = daemon.dir.canonicalize().unwrap();
     let env = json!({"PATH":"/usr/bin:/bin", "STUB_KEPT":"yes", "LIGHT_SLOT_ID":"forged", "LIGHT_EXTRA":"x",
-        "OSC7577_TOKEN":"secret", "NODE_OPTIONS":"--require /nonexistent", "PI_CODING_AGENT_SESSION_DIR":"/mine"});
+        "OSC7577_TOKEN":"secret", "NODE_OPTIONS":"--require /nonexistent", "PI_CODING_AGENT_SESSION_DIR":sessions});
     let mut conn = daemon.connect();
     conn.send(json!({"op":"create", "cwd":daemon.dir.canonicalize().unwrap(), "env":env, "argv":["--model", "a b", ""], "cols":91, "rows":33}));
     let grant = conn.next();
-    let id = grant["id"].as_str().unwrap().to_owned();
     conn.epoch = grant["epoch"].as_u64().unwrap();
     assert!(alive(grant["hostPid"].as_u64().unwrap()));
     conn.output_until(br#"ready size 91x33 argv=["--model","a b",""]"#);
@@ -355,11 +355,11 @@ fn create_relays_io_and_scrubs_host_environment(model: &str) {
     let output = conn.output_until(b"}\r");
     let line = String::from_utf8_lossy(&output);
     let report: Value = serde_json::from_str(line[line.find("env {").unwrap() + 4..].trim()).unwrap();
-    let storage = daemon.dir.canonicalize().unwrap().join("storage").join(&id);
-    let mut expected = json!({"STUB_KEPT":"yes", "LIGHT_SLOT_ID":id, "LIGHT_STORAGE_ROOT":storage,
-        "LIGHT_USER_SESSION_DIR":"/mine"});
-    // Only a dedicated host serves its own control socket; a shard's is not the session's business.
+    // Pi keeps the user's session directory: hosted sessions live where stock Pi's do.
+    let mut expected = json!({"STUB_KEPT":"yes", "PI_CODING_AGENT_SESSION_DIR":sessions});
+    // Only a dedicated host serves its own control socket and claims; a shard's are not the session's business.
     if model == "dedicated" {
+        expected["LIGHT_HOST_CLAIMS"] = json!("1");
         expected["LIGHT_HOST_CONTROL"] = report["env"]["LIGHT_HOST_CONTROL"].clone();
         assert!(
             report["env"]["LIGHT_HOST_CONTROL"]
@@ -369,7 +369,6 @@ fn create_relays_io_and_scrubs_host_environment(model: &str) {
         );
     }
     assert_eq!(report["env"], expected);
-    assert_eq!(report["storageMode"], "700");
     assert_eq!(report["cwd"], json!(daemon.dir.canonicalize().unwrap()));
 }
 
@@ -645,6 +644,124 @@ fn sessions_are_numbered_and_resolved_by_reference(model: &str) {
     assert!(find(&daemon.list(), &fourth).is_some());
 }
 
+/// The stubs claim their `--session` file as they start (and `claim FILE` claims one later), as a host reports the
+/// session file its Pi opened.
+fn continuing_a_session_open_elsewhere_attaches_to_it(model: &str) {
+    let daemon = Daemon::start(model);
+    let file = daemon.dir.join("open.jsonl");
+    let file = file.to_str().unwrap();
+    let (mut first, id, pid) = daemon.create(&["--session", file], json!({}), 80, 24);
+
+    // A second session opening the same file hands its client to the first and ends: one writer per file.
+    let mut second = daemon.connect();
+    second.send(
+        json!({"op":"create", "cwd":daemon.dir.canonicalize().unwrap(), "env":{},
+        "argv":["-c", "--session", file, "--model", "x"], "cols":90, "rows":30}),
+    );
+    let grant = second.next();
+    assert_eq!(grant["op"], "grant", "{grant}");
+    assert_ne!(grant["id"], id.as_str());
+    second.epoch = grant["epoch"].as_u64().unwrap();
+    assert_eq!(grant_of(&mut second, &id), pid);
+    // The first session tells its new writer which of the second's flags it could not apply.
+    second.output_until(
+        b"[redraw 1] size 90x30 notice=this session was already open in light session 1, so you joined it; \
+          not applied: --model x\r",
+    );
+    assert_eq!(
+        first.next_control(),
+        json!({"op":"revoke", "epoch":first.epoch, "reason":"replaced"})
+    );
+    second.input("joined\r");
+    second.output_until(b"echo:joined");
+    until("second session ended", || daemon.list().len() == 1);
+
+    // Nothing that could not apply: nothing to report.
+    let mut third = daemon.connect();
+    third.send(
+        json!({"op":"create", "cwd":daemon.dir.canonicalize().unwrap(), "env":{},
+        "argv":["--resume", "--session", file], "cols":80, "rows":24}),
+    );
+    assert_eq!(third.next()["op"], "grant");
+    grant_of(&mut third, &id);
+    third.output_until(b"[redraw 2] size 80x24\r");
+    until("third session ended", || daemon.list().len() == 1);
+
+    // Once the first session ends, the file is free again.
+    third.input("exit 0\r");
+    assert_eq!(third.next_control(), json!({"op":"exit", "code":0}));
+    let (_, fourth, _) = daemon.create(&["--session", file], json!({}), 80, 24);
+    assert_ne!(fourth, id);
+}
+
+fn switching_to_a_session_open_elsewhere_is_refused(model: &str) {
+    let daemon = Daemon::start(model);
+    let (first, second) = (daemon.dir.join("first.jsonl"), daemon.dir.join("second.jsonl"));
+    let (_first, _, _) = daemon.create(&["--session", first.to_str().unwrap()], json!({}), 80, 24);
+    let (mut conn, id, _) = daemon.create(&[], json!({}), 80, 24);
+    // The host is told who has the file and keeps its own; the broker moves nobody.
+    conn.input(&format!("claim {}\r", first.display()));
+    conn.output_until(b"verdict 1");
+    conn.input(&format!("claim {}\r", second.display()));
+    conn.output_until(b"verdict none");
+    // A file is matched by where it is, not how it is spelled.
+    let spelled = daemon.dir.join(".").join("second.jsonl");
+    let (mut other, _, _) = daemon.create(&[], json!({}), 80, 24);
+    other.input(&format!("claim {}\r", spelled.display()));
+    other.output_until(b"verdict 2");
+    conn.input("still\r");
+    conn.output_until(b"echo:still");
+    assert!(find(&daemon.list(), &id).is_some());
+}
+
+fn joining_names_a_prompt_it_did_not_send(model: &str) {
+    let daemon = Daemon::start(model);
+    let file = daemon.dir.join("open.jsonl");
+    let file = file.to_str().unwrap();
+    let (_first, id, _) = daemon.create(&["--session", file], json!({}), 80, 24);
+    let mut second = daemon.connect();
+    second.send(
+        json!({"op":"create", "cwd":daemon.dir.canonicalize().unwrap(), "env":{},
+        "argv":["-c", "--offline", "--session", file, "fix", "--", "-it"], "cols":80, "rows":24}),
+    );
+    assert_eq!(second.next()["op"], "grant");
+    grant_of(&mut second, &id);
+    second.output_until(
+        b"[redraw 1] size 80x24 notice=this session was already open in light session 1, so you joined it; \
+          not applied: --offline; prompt not sent: fix -it\r",
+    );
+}
+
+fn a_session_holds_the_file_it_switches_to_until_it_settles(model: &str) {
+    let daemon = Daemon::start(model);
+    let (first, second) = (daemon.dir.join("first.jsonl"), daemon.dir.join("second.jsonl"));
+    let (mut switching, _, _) = daemon.create(&["--session", first.to_str().unwrap()], json!({}), 80, 24);
+    let (mut other, _, _) = daemon.create(&[], json!({}), 80, 24);
+    // Mid-switch (`keep`), both the file it leaves and the one it goes to are taken.
+    switching.input(&format!("keep {}\r", second.display()));
+    switching.output_until(b"verdict none");
+    other.input(&format!("claim {}\r", first.display()));
+    other.output_until(b"verdict 1");
+    other.input(&format!("claim {}\r", second.display()));
+    other.output_until(b"verdict 1");
+    // Settled on the second file, the first is free.
+    switching.input(&format!("claim {}\r", second.display()));
+    switching.output_until(b"verdict none");
+    other.input(&format!("claim {}\r", first.display()));
+    other.output_until(b"verdict none");
+}
+
+fn a_session_file_is_matched_through_symlinks(model: &str) {
+    let daemon = Daemon::start(model);
+    let (file, link) = (daemon.dir.join("open.jsonl"), daemon.dir.join("link.jsonl"));
+    fs::write(&file, "").unwrap();
+    std::os::unix::fs::symlink(&file, &link).unwrap();
+    let (_first, _, _) = daemon.create(&["--session", file.to_str().unwrap()], json!({}), 80, 24);
+    let (mut other, _, _) = daemon.create(&[], json!({}), 80, 24);
+    other.input(&format!("claim {}\r", link.display()));
+    other.output_until(b"verdict 1");
+}
+
 macro_rules! all_hosts {
     ($($name:ident),* $(,)?) => {$(
         mod $name {
@@ -671,7 +788,12 @@ all_hosts!(
     cli_new_detach_key_and_attach,
     sessions_are_numbered_and_resolved_by_reference,
     lightd_exits_after_its_last_session,
-    light_starts_lightd_and_numbering_restarts_with_it
+    light_starts_lightd_and_numbering_restarts_with_it,
+    continuing_a_session_open_elsewhere_attaches_to_it,
+    switching_to_a_session_open_elsewhere_is_refused,
+    joining_names_a_prompt_it_did_not_send,
+    a_session_holds_the_file_it_switches_to_until_it_settles,
+    a_session_file_is_matched_through_symlinks,
 );
 
 #[test]
@@ -700,6 +822,7 @@ fn pi_commands_and_non_interactive_modes_run_pi_directly() {
                 Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/stub-pi.mjs"),
             )
             .env("LIGHT_HOST_CONTROL", dir.join("control"))
+            .env("LIGHT_HOST_CLAIMS", "1")
             .envs(env.iter().copied())
             .current_dir(&dir)
             .args(args)
@@ -729,24 +852,20 @@ fn pi_commands_and_non_interactive_modes_run_pi_directly() {
         );
         assert_eq!(
             serde_json::from_slice::<Value>(&output.stdout).unwrap(),
-            json!({"argv":argv, "cwd":dir.canonicalize().unwrap(), "control":null, "sessionDir":null, "token":null}),
+            json!({"argv":argv, "cwd":dir.canonicalize().unwrap(), "control":null, "claims":null, "sessionDir":null,
+                "token":null}),
             "{args:?}"
         );
     }
-    // Inside a session, Pi run directly gets the user's session directory back, not the session's storage.
-    let inside = [
-        ("PI_CODING_AGENT_SESSION_DIR", "/storage/slot"),
-        ("OSC7577_TOKEN", "secret"),
-    ];
-    let unset = report(pi_with(
+    // Inside a session Pi run directly keeps the user's session directory, and the session's token stays behind.
+    let inside = report(pi_with(
         &["-p", "x"],
-        &[inside[0], inside[1], ("LIGHT_USER_SESSION_DIR", "")],
+        &[("PI_CODING_AGENT_SESSION_DIR", "/mine"), ("OSC7577_TOKEN", "secret")],
     ));
-    assert_eq!((&unset["sessionDir"], &unset["token"]), (&Value::Null, &Value::Null));
-    let own = report(pi_with(&["-p", "x"], &[inside[0], ("LIGHT_USER_SESSION_DIR", "/mine")]));
-    assert_eq!(own["sessionDir"], "/mine");
-    let outside = report(pi_with(&["-p", "x"], &[("PI_CODING_AGENT_SESSION_DIR", "/mine")]));
-    assert_eq!(outside["sessionDir"], "/mine");
+    assert_eq!(
+        (&inside["sessionDir"], &inside["token"]),
+        (&json!("/mine"), &Value::Null)
+    );
     assert_eq!(pi(&["-p", "fail"]).status.code(), Some(3));
     let output = pi(&["--version"]);
     assert_eq!(
@@ -1313,6 +1432,38 @@ fn real_host_resumes_pi_after_shard_crash(model: &str, variable: &str, script: &
     until("reply after relaunch", || {
         events().contains(r#""completed","marker":"M2""#)
     });
+}
+
+/// A relaunched session reclaims its own file, and keeps it from the others.
+fn crash_relaunch_keeps_the_session_file(model: &str) {
+    let daemon = Daemon::start(model);
+    let file = daemon.dir.join("kept.jsonl");
+    let file = file.to_str().unwrap();
+    let (mut conn, id, shard) = daemon.create(&["--session", file], json!({}), 80, 24);
+    conn.input("remember\r");
+    conn.output_until(b"echo:remember");
+    unsafe { libc::kill(shard as libc::pid_t, libc::SIGKILL) };
+    let relaunched = grant_of(&mut conn, &id);
+    conn.output_until(br#"history ["remember"]"#);
+
+    let mut other = daemon.connect();
+    other.send(
+        json!({"op":"create", "cwd":daemon.dir.canonicalize().unwrap(), "env":{},
+        "argv":["--session", file], "cols":80, "rows":24}),
+    );
+    assert_eq!(other.next()["op"], "grant");
+    assert_eq!(grant_of(&mut other, &id), relaunched);
+    other.output_until(b"[redraw 1] size 80x24");
+}
+
+#[test]
+fn worker_crash_relaunch_keeps_the_session_file() {
+    crash_relaunch_keeps_the_session_file("worker");
+}
+
+#[test]
+fn shared_crash_relaunch_keeps_the_session_file() {
+    crash_relaunch_keeps_the_session_file("shared");
 }
 
 #[test]

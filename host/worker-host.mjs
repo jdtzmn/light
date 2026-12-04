@@ -1,26 +1,29 @@
 #!/usr/bin/env node
 // Shared host: many Pi sessions, one Node Worker each, in one process. The broker talks NDJSON on
 // LIGHT_HOST_CONTROL, one request per connection, like the dedicated host's control socket:
-//   {op:'spawn', session, args, cwd, env?, columns?, rows?, storage?} -> {ok, session, threadId}
+//   {op:'spawn', session, args, cwd, env?, columns?, rows?} -> {ok, session, threadId}
 //   {op:'attach', session} -> {ok} and then the connection carries the session's terminal bytes
 //   {op:'resize', session, columns, rows}
 //   {op:'status'|'redraw'|'nap'|'wake'|'focus'|'quit', session} -> the dedicated host's reply
 //   {op:'wait', session} -> a {relaunch: {session, args}} line whenever the session file, model or
 //     thinking level changes (how to resume it elsewhere if this process dies), then {ok, exitCode}
-//     once the session's worker has exited
+//     once the session's worker has exited; a {claim: {serial, file, attach}} line when the session opens a
+//     session file, held until a wait comes (the broker answers with {op:'claimed', session, serial, owner})
 //   {op:'kill', session} -> {ok}: terminates the worker without Pi's shutdown
 //   {op:'list'} -> {ok, sessions: [{session, threadId}]}
 import { createServer } from 'node:net';
 import { rmSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
-import { acquireSlotLease } from '../storage/lease.mjs';
 
 // LIGHT_WORKER_SESSION swaps in another per-session program (the broker tests' stub).
 const entry = process.env.LIGHT_WORKER_SESSION
   ? pathToFileURL(process.env.LIGHT_WORKER_SESSION)
   : new URL('./worker-session.mjs', import.meta.url);
 const control = process.env.LIGHT_HOST_CONTROL;
+// lightd reads sessions' claims on their wait streams (host/session-claim.mjs).
+const claims = process.env.LIGHT_HOST_CLAIMS === '1';
+delete process.env.LIGHT_HOST_CLAIMS;
 // shortcut: output while no client is attached is kept up to this cap, then dropped; the broker
 // redraws on attach anyway. Upgrade to backpressure (pause the worker) if output loss ever matters.
 const DETACHED_OUTPUT_LIMIT = 1024 * 1024;
@@ -30,20 +33,14 @@ const resourceLimits = { maxOldGenerationSizeMb: Number(process.env.LIGHT_WORKER
 const SHUTDOWN_TIMEOUT = 5000;
 const sessions = new Map();
 
-function spawnSession({ session, args = [], cwd, env = process.env, columns = 80, rows = 24, storage }) {
+function spawnSession({ session, args = [], cwd, env = process.env, columns = 80, rows = 24 }) {
   if (typeof session !== 'string' || !session || sessions.has(session)) throw new Error('session id missing or in use');
   if (typeof cwd !== 'string') throw new Error('cwd is required');
   env = { ...env };
-  let lease;
-  if (storage) {
-    // The lease refuses worker threads, so the host thread holds it for the life of the worker.
-    lease = acquireSlotLease(storage);
-    env.PI_CODING_AGENT_SESSION_DIR = lease.directory;
-  }
   const worker = new Worker(entry, {
     argv: args,
     env,
-    workerData: { cwd, columns, rows },
+    workerData: { cwd, columns, rows, claims },
     resourceLimits,
     stdin: true,
     stdout: true,
@@ -51,7 +48,6 @@ function spawnSession({ session, args = [], cwd, env = process.env, columns = 80
   });
   const state = {
     worker,
-    lease,
     client: undefined,
     pending: [],
     pendingBytes: 0,
@@ -60,6 +56,7 @@ function spawnSession({ session, args = [], cwd, env = process.env, columns = 80
     exitCode: undefined,
     relaunch: undefined,
     waiters: new Set(),
+    claims: [],
   };
   sessions.set(session, state);
   // Like a PTY, stdout and stderr share the one terminal.
@@ -70,6 +67,7 @@ function spawnSession({ session, args = [], cwd, env = process.env, columns = 80
       for (const socket of state.waiters) socket.write(`${JSON.stringify({ relaunch: state.relaunch })}\n`);
       return;
     }
+    if (message.type === 'claim') return claim(state, message.claim);
     if (message.type !== 'reply') return;
     state.replies.get(message.id)?.(message.reply);
     state.replies.delete(message.id);
@@ -78,7 +76,6 @@ function spawnSession({ session, args = [], cwd, env = process.env, columns = 80
   worker.on('error', error => output(state, `${error?.stack ?? error}\n`));
   worker.on('exit', code => {
     state.exitCode = code;
-    state.lease?.db.close();
     for (const resolve of state.replies.values())
       resolve({ ok: false, renderer: 'exited', activity: 'idle', reason: 'session exited' });
     state.client?.end();
@@ -108,11 +105,18 @@ function attach(state, socket) {
   });
 }
 
-function forward(state, op) {
+// A claim must reach the broker once: it waits for a wait if none is open yet.
+function claim(state, claim) {
+  const line = `${JSON.stringify({ claim })}\n`;
+  if (state.waiters.size === 0) return state.claims.push(line);
+  for (const socket of state.waiters) socket.write(line);
+}
+
+function forward(state, op, request = { op }) {
   const id = ++state.serial;
   return new Promise(resolve => {
     state.replies.set(id, resolve);
-    state.worker.postMessage({ type: 'control', id, op });
+    state.worker.postMessage({ type: 'control', id, op, request });
   });
 }
 
@@ -135,6 +139,7 @@ async function handle(request, socket) {
       return { ok: true };
     case 'wait':
       if (state.relaunch) socket.write(`${JSON.stringify({ relaunch: state.relaunch })}\n`);
+      socket.write(state.claims.splice(0).join(''));
       state.waiters.add(socket);
       socket.on('close', () => state.waiters.delete(socket));
       return undefined;
@@ -142,7 +147,7 @@ async function handle(request, socket) {
       await state.worker.terminate();
       return { ok: true };
     default:
-      return forward(state, request.op);
+      return forward(state, request.op, request);
   }
 }
 

@@ -8,6 +8,7 @@ if (process.argv[2] === '--version') {
       argv: argv.slice(2),
       cwd: process.cwd(),
       control: env.LIGHT_HOST_CONTROL ?? null,
+      claims: env.LIGHT_HOST_CLAIMS ?? null,
       sessionDir: env.PI_CODING_AGENT_SESSION_DIR ?? null,
       token: env.OSC7577_TOKEN ?? null,
     }),

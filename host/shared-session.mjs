@@ -5,6 +5,7 @@
 import { fileURLToPath } from 'node:url';
 import { HostController } from './controller.mjs';
 import { relaunchArgs } from './relaunch.mjs';
+import { SessionClaims, installClaims } from './session-claim.mjs';
 import { disableSuspend } from './session-shims.mjs';
 
 const dist = new URL('./', import.meta.resolve('@earendil-works/pi-coding-agent'));
@@ -14,11 +15,13 @@ export default async function setup(als) {
   process.argv[1] = fileURLToPath(new URL('cli.js', dist));
   const { setupCli } = await import(new URL('cli/setup.js', dist));
   const { main } = await import(new URL('main.js', dist));
-  const { InteractiveMode, SessionManager, parseArgs } = await import(new URL('index.js', dist));
+  const pi = await import(new URL('index.js', dist));
+  const { InteractiveMode, SessionManager, parseArgs } = pi;
   const { onThemeChange } = await import(new URL('modes/interactive/theme/theme.js', dist));
   const live = new Set();
 
   disableSuspend(InteractiveMode);
+  const checked = installClaims(pi, () => als.getStore()?.controller?.claims);
   const init = InteractiveMode.prototype.init;
   InteractiveMode.prototype.init = async function (...args) {
     const state = als.getStore();
@@ -68,6 +71,7 @@ export default async function setup(als) {
 
   return state => {
     state.controller = new HostController();
+    if (state.claim && checked) state.controller.claims = new SessionClaims(state.claim, state.controller);
     live.add(state);
     setupCli();
     // main() returns only for one-shot modes (print, --help); interactive sessions leave via process.exit.
@@ -82,7 +86,7 @@ export default async function setup(als) {
       )
       .catch(() => {});
     return {
-      dispatch: op => state.controller.dispatch(op),
+      dispatch: (op, request) => state.controller.dispatch(op, request),
       // Forced end: stop the terminal and the agent without Pi's shutdown (no session_shutdown).
       kill() {
         const mode = state.controller.mode;

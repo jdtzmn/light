@@ -60,7 +60,13 @@ light attach                     # pick a session, or name one: light attach 1
 
 The first `light` starts the broker, `lightd`, and `lightd` exits a few seconds after its last session ends. Every
 argument Light does not use goes to Pi, so `light --continue` is `pi --continue` in a session you can detach from,
-and `alias pi=light` works. `light ls` with two sessions looks like this:
+and `alias pi=light` works. Sessions are saved where stock Pi saves them (`~/.pi/agent/sessions`, or your
+`--session-dir`, `PI_CODING_AGENT_SESSION_DIR` or settings), so `light -c`, `light -r` and `light --session` find
+sessions you started with `pi`, and `pi -c` finds Light's. If the session you continue is already open in another
+Light session, `light` joins that one rather than open the file twice, which detaches the terminal that had it, and
+names any flags it could not apply. Pi's `/resume` inside a session will not switch to a session open in another;
+`light attach` it instead. Only hosted sessions are checked: `light -p`, non-TTY runs and stock `pi` can still open a
+file a Light session has open. `light ls` with two sessions looks like this:
 
 ```console
 $ light ls
@@ -92,8 +98,7 @@ error rather than a name or folder.
 Pi's commands (`install`, `remove`, `uninstall`, `update`, `list`, `config`, `auth`, `mcp`), its non-interactive
 modes (`-p`, `--mode json|rpc`, `--export`, `--list-models`) and any run whose stdin or stdout is not a terminal
 (where Pi prints instead of starting its TUI) run Pi directly, without a session. `light --help` shows Light's
-help; `light -- --help` shows Pi's. Pi run from inside a session gets your own `PI_CODING_AGENT_SESSION_DIR` back,
-not the session's.
+help; `light -- --help` shows Pi's.
 
 While attached, press **Ctrl-\ then d** to detach. Press Ctrl-\ twice to send one Ctrl-\. One broker holds up to
 32 sessions.
@@ -111,7 +116,6 @@ starts, from the environment of the `light` that starts it. A running `lightd` k
 | `LIGHT_NODE` | `node` on `PATH` | `lightd`: absolute path to the Node binary for hosts. `light` runs Pi directly with it too |
 | `LIGHT_HOST_MODEL` | `dedicated` | `lightd`: `dedicated`, `worker`, or `shared` (see below) |
 | `LIGHT_SESSIONS_PER_HOST` | 5 (`worker`), 50 (`shared`) | `lightd`: sessions per shard process |
-| `LIGHT_STORAGE_ROOT` | `<socket dir>/storage` | `lightd`: private per-session storage |
 | `LIGHT_PI_HOST`, `LIGHT_WORKER_HOST`, `LIGHT_SHARED_HOST` | `host/*.mjs` in the build checkout | `lightd`: host script for each model. `light` runs Pi directly through `LIGHT_PI_HOST` |
 | `LIGHT_ID_FD` | none | New sessions and `light attach`: write the session id to this fd (≥ 3), for scripts |
 
@@ -147,7 +151,7 @@ extensions. Startup time, memory kept after sessions close, and typing latency a
 
 ```sh
 cargo test                   # broker and client protocol
-(cd host && npm test)        # hosts, extension isolation, storage
+(cd host && npm test)        # hosts, extension isolation
 ```
 
 The parity harness, which replays scenarios against stock Pi and Light, is in [`tests/harness`](tests/harness).

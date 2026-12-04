@@ -1,10 +1,7 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
-import { join } from 'node:path';
 import test from 'node:test';
 import { createSandbox, eventually } from '../../tests/harness/sandbox.mjs';
-import { connected, has, host, launch, terminal, typeAndSubmit } from './helpers.mjs';
+import { connected, has, launch, terminal, typeAndSubmit } from './helpers.mjs';
 
 const stockCli = new URL('../node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js', import.meta.url)
   .pathname;
@@ -187,21 +184,3 @@ for (const napped of [false, true]) {
     await slot.waitForProviderEvent(event => event.type === 'shutdown', 'session shutdown');
   });
 }
-
-test('the storage lease admits one host per slot', { timeout: 30000 }, async t => {
-  const sandbox = createSandbox();
-  t.after(() => sandbox.dispose());
-  const slot = sandbox.session('storage');
-  const storage = join(sandbox.root, 'storage-slot');
-  mkdirSync(storage, { mode: 0o700 });
-  slot.env.LIGHT_STORAGE_ROOT = storage;
-  await started(t, slot);
-  const second = spawnSync(process.execPath, [host, ...slot.args], {
-    cwd: slot.cwd,
-    env: slot.env,
-    encoding: 'utf8',
-    timeout: 10000,
-  });
-  assert.equal(second.status, 1);
-  assert.match(second.stderr, /slot already has a writer/);
-});

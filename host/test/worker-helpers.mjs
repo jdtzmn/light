@@ -76,7 +76,7 @@ export async function startWorkerHost({ nodeArgs = [], env = {} } = {}) {
     socket,
     stderr: () => stderr,
     call: request => call(socket, request),
-    async spawn(id, slot, { columns = 100, rows = 28, storage } = {}) {
+    async spawn(id, slot, { columns = 100, rows = 28 } = {}) {
       const reply = await call(socket, {
         op: 'spawn',
         session: id,
@@ -85,7 +85,6 @@ export async function startWorkerHost({ nodeArgs = [], env = {} } = {}) {
         env: slot.env,
         columns,
         rows,
-        storage,
       });
       if (!reply.ok) throw new Error(reply.reason);
       return session(socket, id, { columns, rows });

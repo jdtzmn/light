@@ -11,7 +11,7 @@ import { relaunchArgs } from './relaunch.mjs';
 import { disableSuspend, installSessionShims } from './session-shims.mjs';
 
 const bundle = `${new URL('./', import.meta.resolve('@earendil-works/pi-coding-agent')).href}bundle/`;
-const { cwd, columns, rows } = workerData;
+const { cwd, columns, rows, claims } = workerData;
 
 // The worker's own stdio already flows to the host thread (worker.stdin/stdout/stderr there); it
 // only needs to look like the TTY a PTY would give Pi.
@@ -48,10 +48,16 @@ const session = { cwd, stdin, stdout, stderr, exit: code => exit.call(process, c
 installSessionShims(() => session);
 process.argv[1] = fileURLToPath(`${bundle}cli.js`);
 
-const { InteractiveMode, SessionManager, parseArgs } = await import(`${bundle}index.js`);
+const pi = await import(`${bundle}index.js`);
+const { InteractiveMode, SessionManager, parseArgs } = pi;
 const { HostController } = await import('./controller.mjs');
 const controller = new HostController();
 disableSuspend(InteractiveMode);
+if (claims) {
+  const { SessionClaims, installClaims } = await import('./session-claim.mjs');
+  if (installClaims(pi, () => controller.claims))
+    controller.claims = new SessionClaims(claim => parentPort.postMessage({ type: 'claim', claim }), controller);
+}
 const init = InteractiveMode.prototype.init;
 InteractiveMode.prototype.init = async function (...args) {
   controller.attach(this);
@@ -96,7 +102,7 @@ parentPort.on('message', async message => {
     case 'control': {
       let reply;
       try {
-        reply = await controller.dispatch(message.op);
+        reply = await controller.dispatch(message.op, message.request);
       } catch (error) {
         reply = { ...controller.status(), ok: false, reason: error.message };
       }

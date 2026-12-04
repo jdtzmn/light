@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     env, fs,
-    io::{self, Read, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     os::unix::{
         fs::PermissionsExt,
         net::{SocketAddr, UnixStream},
@@ -25,13 +25,12 @@ pub(super) struct Launch {
     pub size: Size,
 }
 
-/// A validated launch with its private storage created and the client environment scrubbed.
+/// A validated launch with the client environment scrubbed.
 #[derive(Clone)]
 pub(super) struct Prepared {
     pub cwd: PathBuf,
     pub env: BTreeMap<String, String>,
     pub argv: Vec<String>,
-    pub storage: PathBuf,
     pub size: Size,
 }
 
@@ -58,13 +57,12 @@ impl Model {
 pub(super) struct Host {
     pub node: PathBuf,
     pub script: PathBuf,
-    storage: PathBuf,
     pub model: Model,
     pub per_shard: usize,
 }
 
 impl Host {
-    pub fn resolve(parent: &Path) -> io::Result<Self> {
+    pub fn resolve() -> io::Result<Self> {
         let node = node()?;
         let model = match env::var("LIGHT_HOST_MODEL").as_deref() {
             Ok("dedicated") | Err(env::VarError::NotPresent) => Model::Dedicated,
@@ -104,21 +102,15 @@ impl Host {
             Model::Shared => ("LIGHT_SHARED_HOST", "host/shared-host.mjs"),
         };
         let script = script(variable, default)?;
-        let storage = private::directory(
-            &env::var_os("LIGHT_STORAGE_ROOT")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| parent.join("storage")),
-        )?;
         Ok(Self {
             node,
             script,
-            storage,
             model,
             per_shard,
         })
     }
 
-    pub fn prepare(&self, launch: Launch, id: &str) -> io::Result<Prepared> {
+    pub fn prepare(&self, launch: Launch) -> io::Result<Prepared> {
         if !launch.cwd.is_absolute()
             || !launch.size.valid()
             || launch.argv.iter().any(|arg| arg.contains('\0'))
@@ -132,11 +124,7 @@ impl Host {
                 "invalid launch cwd, argv, environment, or terminal size",
             ));
         }
-        use std::os::unix::fs::DirBuilderExt;
-        let storage = self.storage.join(id);
-        fs::DirBuilder::new().mode(0o700).create(&storage)?;
-        fs::set_permissions(&storage, fs::Permissions::from_mode(0o700))?;
-        let mut env: BTreeMap<_, _> = launch
+        let env: BTreeMap<_, _> = launch
             .env
             .into_iter()
             .filter(|(key, _)| {
@@ -144,16 +132,10 @@ impl Host {
                     && !["LIGHT_", "LD_", "DYLD_"].iter().any(|prefix| key.starts_with(prefix))
             })
             .collect();
-        // Hosts point Pi at the slot's storage; `light` run inside the session gives Pi this back.
-        let user = env.get("PI_CODING_AGENT_SESSION_DIR").cloned().unwrap_or_default();
-        env.insert("LIGHT_USER_SESSION_DIR".into(), user);
-        env.insert("LIGHT_STORAGE_ROOT".into(), storage.to_string_lossy().into_owned());
-        env.insert("LIGHT_SLOT_ID".into(), id.into());
         Ok(Prepared {
             cwd: launch.cwd,
             env,
             argv: launch.argv,
-            storage,
             size: launch.size,
         })
     }
@@ -168,7 +150,9 @@ impl Host {
             .current_dir(&launch.cwd)
             .env_clear()
             .envs(&launch.env)
-            .env("LIGHT_HOST_CONTROL", control);
+            .env("LIGHT_HOST_CONTROL", control)
+            // The broker reads this host's session-file claims (host/session-claim.mjs).
+            .env("LIGHT_HOST_CLAIMS", "1");
         Ok(command)
     }
 }
@@ -179,12 +163,7 @@ pub fn pi_command() -> io::Result<Command> {
     let mut command = Command::new(node()?);
     command.arg(script("LIGHT_PI_HOST", "host/light-host.mjs")?);
     // Inside a Light session these would turn the host script back into a managed host.
-    for key in [
-        "LIGHT_HOST_CONTROL",
-        "LIGHT_STORAGE_ROOT",
-        "LIGHT_SLOT_ID",
-        "OSC7577_TOKEN",
-    ] {
+    for key in ["LIGHT_HOST_CONTROL", "LIGHT_HOST_CLAIMS", "OSC7577_TOKEN"] {
         command.env_remove(key);
     }
     Ok(command)
@@ -267,8 +246,12 @@ impl Control {
                 for (request, reply) in receiver {
                     let report = exchange(&path, &request)
                         .and_then(|value| serde_json::from_value(value).map_err(io::Error::other));
-                    if let Some(reply) = reply {
-                        let _ = reply.send(report);
+                    match (reply, report) {
+                        (Some(reply), report) => {
+                            let _ = reply.send(report);
+                        }
+                        (None, Err(error)) => eprintln!("lightd: {request} to {} failed: {error}", path.display()),
+                        (None, Ok(_)) => {}
                     }
                 }
             })?;
@@ -292,8 +275,109 @@ impl Control {
 
     /// Fire and forget, still in order with the other requests.
     pub fn notify(&self, request: Value) {
-        let _ = self.requests.send((self.body(request), None));
+        if self.requests.send((self.body(request), None)).is_err() {
+            eprintln!("lightd: host control stopped; a notification was lost");
+        }
     }
+}
+
+/// Pi flags that take the next argument whatever it is.
+pub const PI_VALUE_FLAGS: [&str; 22] = [
+    "--provider",
+    "--model",
+    "--api-key",
+    "--system-prompt",
+    "--append-system-prompt",
+    "--name",
+    "-n",
+    "--session",
+    "--session-id",
+    "--fork",
+    "--session-dir",
+    "--models",
+    "--tools",
+    "-t",
+    "--exclude-tools",
+    "-xt",
+    "--thinking",
+    "--extension",
+    "-e",
+    "--skill",
+    "--prompt-template",
+    "--theme",
+];
+
+/// A host's report that its Pi opened a session file, `{"claim":{serial, file, attach, keep}}`. The broker answers
+/// `{"op":"claimed", serial, owner}`, owner naming the live session that already has the file, if one does. With
+/// `attach` (the file Pi opened as it started), the claiming session's client moves to that owner. A claim replaces
+/// the files the session holds, unless `keep` (a switch not yet made) adds to them.
+pub(super) struct Claim {
+    pub serial: u64,
+    pub file: PathBuf,
+    pub attach: bool,
+    pub keep: bool,
+}
+
+pub(super) fn claim(line: &Value) -> Option<Claim> {
+    let claim = &line["claim"];
+    Some(Claim {
+        serial: claim["serial"].as_u64()?,
+        file: claim["file"]
+            .as_str()
+            .filter(|file| Path::new(file).is_absolute())?
+            .into(),
+        attach: claim["attach"].as_bool()?,
+        keep: claim["keep"].as_bool().unwrap_or(false),
+    })
+}
+
+/// What a dedicated host reports, streamed from its control socket (`{"op":"events"}`) from when it listens
+/// until it exits.
+pub(super) fn events(path: PathBuf) -> io::Result<Receiver<Claim>> {
+    // A host loads Pi before it listens; one that takes longer than this never reports.
+    const START_TIMEOUT: Duration = Duration::from_secs(60);
+    let (sender, receiver) = mpsc::channel();
+    thread::Builder::new().name("light-host-events".into()).spawn(move || {
+        let deadline = Instant::now() + START_TIMEOUT;
+        let stream = loop {
+            match UnixStream::connect(&path) {
+                Ok(stream) => break stream,
+                // Not listening yet.
+                Err(error)
+                    if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused)
+                        && Instant::now() < deadline =>
+                {
+                    thread::sleep(Duration::from_millis(20));
+                }
+                Err(error) => return unchecked(&path, &error.to_string()),
+            }
+        };
+        if !private::own_peer(&stream) {
+            return unchecked(&path, "not our own host");
+        }
+        if let Err(error) = writeln!(&stream, "{}", json!({"op":"events"})) {
+            return unchecked(&path, &error.to_string());
+        }
+        for line in BufReader::new(stream).lines() {
+            let Ok(line) = line else { break };
+            let Ok(line) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if let Some(claim) = claim(&line)
+                && sender.send(claim).is_err()
+            {
+                break;
+            }
+        }
+    })?;
+    Ok(receiver)
+}
+
+fn unchecked(path: &Path, reason: &str) {
+    eprintln!(
+        "lightd: no session file claims from host {}: {reason}; its session is not checked for a second writer",
+        path.display()
+    );
 }
 
 pub(super) fn exchange(path: &Path, request: &Value) -> io::Result<Value> {

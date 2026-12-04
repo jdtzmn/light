@@ -1,6 +1,8 @@
 // Stand-in for host/shared-session.mjs in broker tests: stub-session.mjs's line program as one session of
 // host/shared-host.mjs. The host routes process.stdin/stdout/env/cwd/exit to the calling session, so this
-// reads like the worker stub; control requests arrive through dispatch instead of parentPort.
+// reads like the worker stub; control requests arrive through dispatch instead of parentPort, and claims leave
+// through session.claim.
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -12,14 +14,28 @@ export default function setup() {
 
     const argv = session.args;
     const flag = argv.indexOf('--session');
-    const transcript = flag === -1 ? path.join(process.env.PI_CODING_AGENT_SESSION_DIR, 'stub.jsonl') : argv[flag + 1];
+    const transcript =
+      flag === -1
+        ? path.join(process.env.PI_CODING_AGENT_SESSION_DIR ?? process.cwd(), `stub-${randomUUID()}.jsonl`)
+        : argv[flag + 1];
     const args = flag === -1 ? argv : argv.filter((_, index) => index !== flag && index !== flag + 1);
     session.report(transcript, [...args, '--session', transcript]);
     process.stdout.on('resize', () => say(size()));
 
-    say(`ready ${size()} argv=${JSON.stringify(argv)}`);
-    if (fs.existsSync(transcript))
-      say(`history ${JSON.stringify(fs.readFileSync(transcript, 'utf8').split('\n').filter(Boolean))}`);
+    const verdicts = new Map();
+    const claim = (file, attach, keep = false) =>
+      new Promise(resolve => {
+        const serial = verdicts.size + 1;
+        verdicts.set(serial, resolve);
+        session.claim({ serial, file, attach, keep });
+      });
+    const start = async () => {
+      if (flag !== -1 && (await claim(transcript, true))) process.exit(0);
+      say(`ready ${size()} argv=${JSON.stringify(argv)}`);
+      if (fs.existsSync(transcript))
+        say(`history ${JSON.stringify(fs.readFileSync(transcript, 'utf8').split('\n').filter(Boolean))}`);
+    };
+    void start();
 
     let line = '';
     process.stdin.on('data', chunk => {
@@ -38,13 +54,15 @@ export default function setup() {
                 key.startsWith('LIGHT_') ||
                 key.startsWith('STUB_') ||
                 key === 'OSC7577_TOKEN' ||
+                key === 'PI_CODING_AGENT_SESSION_DIR' ||
                 key === 'NODE_OPTIONS',
             ),
           );
-          const mode = (fs.statSync(process.env.LIGHT_STORAGE_ROOT).mode & 0o777).toString(8);
-          say(`env ${JSON.stringify({ env, storageMode: mode, cwd: process.cwd() })}`);
+          say(`env ${JSON.stringify({ env, cwd: process.cwd() })}`);
         } else if (command === 'size') say(size());
         else if (command === 'flood') say(`${'x'.repeat(Number(arg))}<flood-end>`);
+        else if (command === 'claim' || command === 'keep')
+          claim(arg, false, command === 'keep').then(owner => say(`verdict ${owner?.number ?? 'none'}`));
         else {
           const text = `${command}${arg === undefined ? '' : ` ${arg}`}`;
           fs.appendFileSync(transcript, `${text}\n`);
@@ -54,10 +72,13 @@ export default function setup() {
     });
 
     return {
-      dispatch(op) {
+      dispatch(op, request) {
+        if (op === 'claimed') verdicts.get(request.serial)?.(request.owner);
+        if (op === 'notice') state.notice = request.text;
         if (op === 'redraw') {
           state.renderer = 'awake';
-          say(`[redraw ${++state.redraws}] ${size()}`);
+          say(`[redraw ${++state.redraws}] ${size()}${state.notice ? ` notice=${state.notice}` : ''}`);
+          state.notice = undefined;
         } else if (op === 'nap') {
           state.renderer = 'napped';
         } else if (op === 'wake') {

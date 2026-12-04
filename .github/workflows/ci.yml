@@ -66,3 +66,6 @@ jobs:
       - run: cargo test --locked
       - run: npm test
         working-directory: host
+      # Real Pi through light (cargo test built it) and stock pi: where sessions live, -c/-r/--session, one writer.
+      - run: npm run test:sessions
+        working-directory: tests/harness
