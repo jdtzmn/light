@@ -12,7 +12,10 @@ mod client_terminal;
 use client_cli::{Route, Verb};
 use client_progress::Spinner;
 use client_terminal::TtyWriter;
-use light::{broker::pi_command, socket_path, wire};
+use light::{
+    broker::{QUIT_TIMEOUT, pi_command},
+    socket_path, wire,
+};
 use serde_json::{Map, Value, json};
 use std::env;
 use std::ffi::OsString;
@@ -260,6 +263,10 @@ fn exchange(
             );
         }
         wire::write_frame(&mut socket, request)?;
+        if request["op"] == "kill" {
+            // lightd replies once the session has ended, which can take until it forces the quit.
+            socket.set_read_timeout(Some(QUIT_TIMEOUT + Duration::from_secs(5)))?;
+        }
         if let Some(spinner) = spinner.as_deref_mut() {
             // A create's reply waits for its host to start, which the spinner shows too.
             await_reply(&socket, spinner)?;

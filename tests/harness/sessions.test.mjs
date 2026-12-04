@@ -56,12 +56,12 @@ function world(t, hostModel) {
     ttys.push(tty);
     return tty;
   };
-  const run = async (...args) => (await exec(light, args, { env, cwd: project, timeout: 10000 })).stdout;
+  const run = async (...args) => (await exec(light, args, { env, cwd: project, timeout: 20000 })).stdout;
   const list = async () => JSON.parse(await run('ls', '--json')).sessions;
   t.after(async () => {
     for (const tty of ttys) await tty.dispose();
     const sessions = await list().catch(() => []);
-    for (const { id } of sessions) await run('kill', id).catch(() => {});
+    for (const { id } of sessions) await run('kill', id);
     rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   });
   return {
