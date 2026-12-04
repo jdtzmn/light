@@ -44,6 +44,8 @@ export async function startSharedHost({ env = {} } = {}) {
     exited,
     alive: () => child.exitCode === null && child.signalCode === null,
     stderr: () => stderr,
+    // stderr without the stall log (host/stall-watch.mjs), which a loaded machine adds to any run.
+    strayStderr: () => stderr.replace(/^shared-host: event loop blocked .*\n/gm, ''),
     signal: name => child.kill(name),
     call: request => call(socket, request),
     async spawn(id, slot, { columns = 100, rows = 28 } = {}) {

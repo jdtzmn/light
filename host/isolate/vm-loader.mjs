@@ -290,12 +290,18 @@ export const liveSessions = () => [...sessions.keys()];
 // (the importer's scope), everything else for the session's lifetime.
 const transformed = ({ format, native }) => format === 'esm' && !native;
 const scopeOf = (S, file, scope) => (transformed(formatOf(file)) && scope) || S.records;
+// file -> the extension entry whose load first reached it, for blaming a stack on an extension.
+const owners = new Map();
+// The module whose compile or top-level code is running now: what a stall in a cold import is blamed on.
+let evaluating;
 function newRecord(S, file, parent, records) {
   const m = new Module(file);
   m.filename = file;
   m.paths = Module._nodeModulePaths(path.dirname(file));
   const rec = { file, pkg: infoOf(file)?.pkg ?? 'other', ...formatOf(file), module: m, status: 'loading', parent };
   rec.scope = transformed(rec) ? records : S.records;
+  rec.owner = parent?.owner ?? owners.get(parent?.file) ?? file;
+  if (!owners.has(file)) owners.set(file, rec.owner);
   m.require = makeRequire(S, file, rec);
   records.set(file, rec);
   S.evaluated.add(file);
@@ -304,17 +310,31 @@ function newRecord(S, file, parent, records) {
 }
 function run(S, rec, mode) {
   const m = rec.module;
-  const fn = compile(rec.file, mode)(...bindings(S.sid, rec.pkg).list);
-  return fn.call(
-    rec.format === 'cjs' ? m.exports : undefined,
-    m.exports,
-    m.require,
-    m,
-    rec.file,
-    path.dirname(rec.file),
-    specifier => importFrom(S, rec, specifier),
-    specifier => resolveUrl(rec.file, specifier),
-  );
+  const outer = evaluating;
+  evaluating = rec;
+  try {
+    const fn = compile(rec.file, mode)(...bindings(S.sid, rec.pkg).list);
+    return fn.call(
+      rec.format === 'cjs' ? m.exports : undefined,
+      m.exports,
+      m.require,
+      m,
+      rec.file,
+      path.dirname(rec.file),
+      specifier => importFrom(S, rec, specifier),
+      specifier => resolveUrl(rec.file, specifier),
+    );
+  } finally {
+    evaluating = outer;
+  }
+}
+
+// The extension behind a stack ([{file, line}], innermost first): the innermost frame in a file an extension
+// loaded, else the module being compiled or evaluated. {extension: its entry file, at: 'file:line'} or undefined.
+export function blame(frames) {
+  const frame = frames.find(f => owners.has(f.file));
+  if (frame) return { extension: owners.get(frame.file), at: `${frame.file}:${frame.line}` };
+  if (evaluating) return { extension: evaluating.owner, at: evaluating.file };
 }
 function resolveUrl(parent, specifier) {
   const r = resolve(specifier, parent, 'import');

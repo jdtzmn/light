@@ -88,6 +88,8 @@ export default async function setup(als) {
       .catch(() => {});
     return {
       dispatch: (op, request) => state.controller.dispatch(op, request),
+      // A notice that stays in the chat, like Pi's own warnings.
+      warn: message => state.controller.mode?.showWarning(message),
       // Forced end: stop the terminal and the agent without Pi's shutdown (no session_shutdown).
       kill() {
         const mode = state.controller.mode;

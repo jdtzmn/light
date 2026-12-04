@@ -62,7 +62,7 @@ test('shared bash: a shared-host session kills only its own commands on /quit', 
   t.after(() => sandbox.dispose());
   const host = await startSharedHost();
   t.after(() => host.dispose());
-  t.after(() => assert.equal(host.stderr(), ''));
+  t.after(() => assert.equal(host.strayStderr(), ''));
   const start = async label => {
     const slot = sandbox.session(label);
     const tty = await host.spawn(label, slot);

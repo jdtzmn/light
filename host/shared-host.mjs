@@ -17,6 +17,7 @@ import { pathToFileURL } from 'node:url';
 import { installDetachedChildren, shellFileUrl } from './detached-children.mjs';
 import { installExtensionIsolation } from './isolate/index.mjs';
 import { installSessionShims } from './session-shims.mjs';
+import { watchStalls } from './stall-watch.mjs';
 
 const als = new AsyncLocalStorage();
 const current = () => als.getStore();
@@ -168,6 +169,39 @@ const start = await als.run(loading, async () => (await import(entry)).default(a
 // The rest of this module would carry on inside the loading store (the await resumes in it); the host is no session.
 als.enterWith(undefined);
 
+// One session's synchronous work freezes them all: log every stall with the session and extension behind it,
+// keep a per-session tally for status replies, and warn in the session itself when it froze others.
+// A stall shorter than NOTICE_MS, or one only Pi or the host is behind, is logged only.
+const NOTICE_MS = 250;
+// Per extension and session, so a repeat offender does not fill the chat.
+const NOTICE_INTERVAL_MS = 5 * 60 * 1000;
+const hostLog = line => realStdio.stderr.get.call(process).write(`shared-host: ${line}\n`);
+watchStalls({
+  sample: frames => ({ session: current()?.id, ...isolation.blame(frames) }),
+  onStall: ({ ms, cpuMs, session, extension, at }) => {
+    const state = session && sessions.get(session);
+    const others = sessions.size - (state ? 1 : 0);
+    // shortcut: a thread the OS did not schedule (cpuMs well under ms) is blamed on whatever ran when it resumed;
+    // the log shows cpuMs so such stalls can be told apart. Upgrade by sampling more than once per stall.
+    const who = state ? `${extension ? `extension ${extension}` : 'Pi'} in session ${session}` : extension ? `extension ${extension}` : session || at ? 'the host' : 'unknown code';
+    hostLog(`event loop blocked ${ms} ms (${cpuMs} ms cpu) by ${who}${at ? ` at ${at}` : ''}; ${others} other session(s) waited`);
+    if (!state) return;
+    const blocked = (state.blocked ??= { count: 0, worstMs: 0 });
+    blocked.count++;
+    blocked.worstMs = Math.max(blocked.worstMs, ms);
+    blocked.last = { ms, ...(extension && { extension }), ...(at && { at }) };
+    if (!extension || others === 0 || ms < NOTICE_MS || state.ended) return;
+    const warned = (state.warned ??= new Map());
+    if (Date.now() - (warned.get(extension) ?? -Infinity) < NOTICE_INTERVAL_MS) return;
+    warned.set(extension, Date.now());
+    const message = `extension ${extension} blocked the shared Light host for ${ms} ms, freezing ${others} other session${others === 1 ? '' : 's'}.`;
+    try {
+      als.run(state, () => state.handle?.warn?.(message));
+    } catch {}
+  },
+  onError: message => hostLog(`stall attribution unavailable (${message}); stalls are logged without their session`),
+});
+
 function spawnSession({ session: id, args = [], cwd, env = hostEnv, columns = 80, rows = 24 }) {
   if (typeof id !== 'string' || !id || sessions.has(id)) throw new Error('session id missing or in use');
   if (typeof cwd !== 'string') throw new Error('cwd is required');
@@ -280,7 +314,8 @@ function attach(state, socket) {
 
 async function forward(state, op, request = { op }) {
   try {
-    return await als.run(state, () => state.handle.dispatch(op, request));
+    const reply = await als.run(state, () => state.handle.dispatch(op, request));
+    return state.blocked ? { ...reply, blocked: state.blocked } : reply;
   } catch (error) {
     return { ok: false, renderer: 'exited', activity: 'idle', reason: error.message };
   }
