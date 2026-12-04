@@ -45,6 +45,15 @@ The default host is **one dedicated Pi Node process per session, on its own PTY,
   no clients, stopping the spare shard.
 - Attach semantics: a new attach redraws for the new client **before** revoking the old writer (old client gets `revoke`).
   Detach leaves the host running. Exactly one writer at a time.
+- One writer per session file: each host claims every session file its Pi opens (startup, `/resume`, `/new`, `/fork`)
+  as `{"claim":{"serial","file","attach"}}`, on the dedicated control socket's `{"op":"events"}` stream or a shard's
+  `wait` stream; lightd sets `LIGHT_HOST_CLAIMS=1` for hosts it reads claims from (hosts drop it before Pi runs). The
+  broker answers with control op `{"op":"claimed","serial","owner":null|{"number","id"}}`, owner being another live
+  session holding the same file (canonical parent + name); a session's own re-claim, as after a crash relaunch, is
+  not a conflict. Until its startup verdict the host holds Pi's session writes. Owned at startup (`attach:true`):
+  the broker moves the new session's writer to the owner as an attach (old writer revoked `replaced`), sends the
+  owner `{"op":"notice","text"}` naming argv the join could not apply, and the new host exits without writing.
+  Owned later (`/resume`): the host cancels the switch with a warning naming `light attach N`.
 
 ## Broker → host contract
 
@@ -54,7 +63,7 @@ The default host is **one dedicated Pi Node process per session, on its own PTY,
 holding at most `LIGHT_SESSIONS_PER_HOST` (default 5) sessions as Node workers. A new shard starts when every shard is
 full; an empty shard stops. Protocol on the shard's `LIGHT_HOST_CONTROL` is documented at the top of
 `host/worker-host.mjs`: `spawn` creates, one long-lived `attach` connection per session carries terminal bytes, `resize`
-is a control op, other control ops name their `session`, and `wait` streams `{relaunch:{session,args}}` then the exit
+is a control op, other control ops name their `session`, and `wait` streams `{relaunch:{session,args}}` and `{claim}` lines then the exit
 code. `hostPid` in grants and `list` is the shard pid. If a shard process dies, each of its sessions whose Pi session
 file exists is relaunched into one new shard with its reported `--session <file>` argv; its writer gets a new `grant`
 (higher epoch, `light` follows it) and a cleared screen, and input sent under the old epoch is dropped. Sessions

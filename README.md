@@ -60,7 +60,12 @@ light attach                     # pick a session, or name one: light attach 1
 
 The first `light` starts the broker, `lightd`, and `lightd` exits a few seconds after its last session ends. Every
 argument Light does not use goes to Pi, so `light --continue` is `pi --continue` in a session you can detach from,
-and `alias pi=light` works. `light ls` with two sessions looks like this:
+and `alias pi=light` works. Sessions are saved where stock Pi saves them (`~/.pi/agent/sessions`, or your
+`--session-dir`, `PI_CODING_AGENT_SESSION_DIR` or settings), so `light -c`, `light -r` and `light --session` find
+sessions you started with `pi`, and `pi -c` finds Light's. If the session you continue is already open in another
+Light session, `light` joins that one rather than open the file twice, which detaches the terminal that had it, and
+names any flags it could not apply. Pi's `/resume` inside a session will not switch to a session open in another;
+`light attach` it instead. `light ls` with two sessions looks like this:
 
 ```console
 $ light ls
