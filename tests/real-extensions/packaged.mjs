@@ -134,7 +134,6 @@ async function session(prefix, root, hostModel) {
     PI_SKIP_VERSION_CHECK: '1',
     PI_TEST_CONTROL: control,
     LIGHT_SOCKET: join(run, 'light.sock'),
-    LIGHT_NODE: process.execPath,
     ...(hostModel === 'dedicated' ? {} : { LIGHT_HOST_MODEL: hostModel }),
   };
   const light = join(prefix, 'bin/light');
@@ -168,13 +167,13 @@ async function session(prefix, root, hostModel) {
     await timed(`${hostModel}: kill and lightd exit`, async () => {
       const kill = performance.now();
       const reply = await cli('kill', sessions[0].id).catch(error => {
-        error.message += `after ${((performance.now() - kill) / 1000).toFixed(1)}s`;
+        error.message += ` after ${((performance.now() - kill) / 1000).toFixed(1)}s`;
         throw error;
       });
-      // The reply says whether lightd had to force Pi's quit.
       log(`${hostModel}: kill replied ${reply.trim()}`);
+      assert.equal(JSON.parse(reply).forced, false, 'Pi quits gracefully, without lightd forcing it');
       const exit = await tty.waitForExit();
-      assert.equal(exit.signal, 0, `the client exits when its session is killed: ${JSON.stringify(exit)}`);
+      assert.deepEqual(exit, { exitCode: 0, signal: 0 }, 'the client exits when its session is killed');
       // lightd exits 3 s after its last session; nothing polls it meanwhile, which would keep it up.
       const left = () => [...processes(root), ...running.filter(({ pid }) => alive(pid))];
       await eventually('lightd and its hosts exit', () => left().length === 0, {
@@ -227,18 +226,31 @@ try {
     execFileSync('tar', ['-xzf', archive, '-C', join(root, 'prefix')]);
     const [name, ...rest] = readdirSync(join(root, 'prefix'));
     assert.equal(rest.length, 0, 'the archive has one top-level directory');
+    // As an install by another user, or a read-only volume: nothing may write into it at run time.
+    execFileSync('chmod', ['-R', 'a-w', join(root, 'prefix', name)]);
     return join(root, 'prefix', name);
   });
   for (const hostModel of ['dedicated', 'shared']) await session(prefix, join(root, hostModel), hostModel);
   log('passed');
 } finally {
   await timed('cleanup', async () => {
-    for (const { pid } of processes(root)) {
-      try {
-        process.kill(pid, 'SIGKILL');
-      } catch {}
+    try {
+      for (const { pid } of processes(root)) {
+        try {
+          process.kill(pid, 'SIGKILL');
+        } catch {}
+      }
+      await sleep(100);
+    } catch (error) {
+      console.error('cleanup could not list processes:', error);
     }
-    await sleep(100);
-    rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+    // Reported rather than thrown, which would hide the test's own failure.
+    try {
+      execFileSync('chmod', ['-R', 'u+w', root]);
+      rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+    } catch (error) {
+      console.error(`cleanup could not remove ${root}:`, error);
+      process.exitCode = 1;
+    }
   });
 }
