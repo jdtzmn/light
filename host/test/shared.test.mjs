@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { connect } from 'node:net';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -9,12 +9,12 @@ import { createSandbox, eventually } from '../../tests/harness/sandbox.mjs';
 import { has, typeAndSubmit } from './helpers.mjs';
 import { startSharedHost } from './shared-helpers.mjs';
 
-const fixtures = ['crash', 'where'].flatMap(name => [
+const fixtures = ['crash.mjs', 'where.mjs', 'relative/index.mjs'].flatMap(name => [
   '--extension',
-  new URL(`./fixtures/${name}.mjs`, import.meta.url).pathname,
+  new URL(`./fixtures/${name}`, import.meta.url).pathname,
 ]);
 
-// One shared host and a sandbox whose sessions also load the crash and where fixture extensions.
+// One shared host and a sandbox whose sessions also load the crash, where and relative fixture extensions.
 async function setup(t) {
   const sandbox = createSandbox();
   t.after(() => sandbox.dispose());
@@ -147,6 +147,50 @@ test("shared: an extension sees its own session's cwd, in process.cwd() and in c
       calls: 1,
     });
   }
+});
+
+test("shared: relative fs paths and process.chdir follow the extension's own session", { timeout: 60000 }, async t => {
+  const { host, start } = await setup(t);
+  const [a, b] = [await start('a'), await start('b')];
+  // a chdirs into its sub before b runs: b must still write into, and report, its own directory.
+  for (const tty of [a, b]) {
+    await typeAndSubmit(tty, '/relative');
+    const file = join(tty.slot.control, 'relative.json');
+    await eventually(`${tty.id} relative`, () => existsSync(file) || undefined);
+    const cwd = realpathSync(tty.slot.cwd);
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), {
+      reads: { sync: 'named-import', callback: 'callback', promises: 'fs-promises', stream: 'stream' },
+      tempIsDirectory: true,
+      directories: ['sub', 'temp-'],
+      opened: [
+        'callback.txt',
+        'default-import.txt',
+        'dependency.txt',
+        'fs-promises.txt',
+        'named-import.txt',
+        'promises-property.txt',
+        'require.txt',
+        'stream.txt',
+        'sub',
+        'temp-',
+      ],
+      cwd: join(cwd, 'sub'),
+      resolved: join(cwd, 'sub', 'x'),
+      pwd: join(cwd, 'sub'),
+    });
+    for (const name of [
+      'default-import',
+      'named-import',
+      'callback',
+      'promises-property',
+      'fs-promises',
+      'require',
+      'dependency',
+    ])
+      assert.equal(readFileSync(join(cwd, `${name}.txt`), 'utf8'), name);
+    assert.equal(readFileSync(join(cwd, 'sub', 'after-chdir.txt'), 'utf8'), 'after-chdir');
+  }
+  assert.deepEqual(readdirSync(host.cwd), ['host.sock']);
 });
 
 test('shared: wait reports a relaunch argv that resumes the session file', { timeout: 60000 }, async t => {

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import test from 'node:test';
 import { Worker } from 'node:worker_threads';
 
@@ -140,4 +140,46 @@ test("Pi's built-in tools work against the session's cwd, not the host's", async
   assert.match(result.grep, /a\.txt:1: hello needle/);
   assert.match(result.find, /a\.txt[\s\S]*w\.txt/);
   assert.match(result.ls, /a\.txt[\s\S]*w\.txt/);
+});
+
+test('process.chdir moves only the session, with stock answers and errors', async t => {
+  const cwd = directory(t);
+  mkdirSync(`${cwd}/sub`);
+  symlinkSync(`${cwd}/sub`, `${cwd}/link`);
+  writeFileSync(`${cwd}/file`, '');
+  const { result } = await inSession(
+    cwd,
+    `
+    const { installSessionChdir } = await import(${JSON.stringify(shims)});
+    installSessionChdir(() => session);
+    const { execFileSync } = await import('node:child_process');
+    const { resolve } = await import('node:path');
+    const errors = ['missing', 'file'].map(dir => {
+      try { process.chdir(dir); } catch (error) { return { message: error.message, ...error }; }
+    });
+    process.chdir('link');
+    const linked = process.cwd();
+    process.chdir('..');
+    process.chdir('sub');
+    return { errors, linked, cwd: process.cwd(), resolved: resolve('x'), pwd: execFileSync('pwd', { encoding: 'utf8' }).trim() };
+  `,
+  );
+  const error = (code, errno, description, dest) => ({
+    message: `${code}: ${description}, chdir '${cwd}' -> '${dest}'`,
+    errno,
+    code,
+    syscall: 'chdir',
+    path: cwd,
+    dest,
+  });
+  assert.deepEqual(result, {
+    errors: [
+      error('ENOENT', -2, 'no such file or directory', 'missing'),
+      error('ENOTDIR', -20, 'not a directory', 'file'),
+    ],
+    linked: `${cwd}/sub`,
+    cwd: `${cwd}/sub`,
+    resolved: `${cwd}/sub/x`,
+    pwd: `${cwd}/sub`,
+  });
 });

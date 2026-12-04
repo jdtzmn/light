@@ -2,3 +2,5 @@
 node_modules/
 /dist/
 __pycache__/
+# A test extension's own dependency.
+!/host/test/fixtures/relative/node_modules/
