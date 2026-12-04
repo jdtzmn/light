@@ -26,6 +26,10 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
       - run: scripts/dist.sh
+      - name: Test the archive end to end
+        run: |
+          npm ci --prefix tests/harness
+          node tests/real-extensions/packaged.mjs dist/*.tar.gz
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-${{ matrix.os }}
