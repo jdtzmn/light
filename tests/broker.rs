@@ -145,7 +145,14 @@ impl Daemon {
 
     fn start_with(model: &str, env: &[(&str, &str)]) -> Self {
         let dir = Self::dir(0o700);
-        let child = Self::command(&dir, model).envs(env.iter().copied()).spawn().unwrap();
+        let mut command = Self::command(&dir, model);
+        command.envs(env.iter().copied());
+        Self::launch(dir, model, command)
+    }
+
+    /// lightd from `command`, made by `Daemon::command(&dir, model)`.
+    fn launch(dir: PathBuf, model: &str, mut command: Command) -> Self {
+        let child = command.spawn().unwrap();
         let daemon = Self {
             dir,
             model: model.to_owned(),
@@ -978,17 +985,27 @@ fn sigterm_quits_hosts_and_removes_socket(model: &str) {
     assert!(!daemon.socket().exists());
 }
 
-/// Waits for `hosts` to exit now that lightd is dead, killing (with their process groups) any that do not.
-fn outlive_none(hosts: &[u64]) {
+/// Waits for `pids` to exit now that lightd is dead, killing any that do not (with the process groups they lead).
+fn outlive_none(pids: &[u64]) {
+    // kill(pid, 0) also finds a zombie, which has exited.
+    let running = |pid: u64| {
+        alive(pid)
+            && !Command::new("ps")
+                .args(["-o", "stat=", "-p", &pid.to_string()])
+                .output()
+                .is_ok_and(|ps| ps.stdout.trim_ascii_start().starts_with(b"Z"))
+    };
     let deadline = Instant::now() + WAIT;
-    while hosts.iter().any(|&host| alive(host)) && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(10));
+    while pids.iter().any(|&pid| running(pid)) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
     }
-    let survivors: Vec<u64> = hosts.iter().copied().filter(|&host| alive(host)).collect();
-    for &host in &survivors {
-        unsafe { libc::kill(-(host as libc::pid_t), libc::SIGKILL) };
+    let survivors: Vec<u64> = pids.iter().copied().filter(|&pid| running(pid)).collect();
+    for &pid in &survivors {
+        let pid = pid as libc::pid_t;
+        let leader = unsafe { libc::getpgid(pid) } == pid;
+        unsafe { libc::kill(if leader { -pid } else { pid }, libc::SIGKILL) };
     }
-    assert!(survivors.is_empty(), "hosts {survivors:?} outlived lightd");
+    assert!(survivors.is_empty(), "{survivors:?} outlived lightd");
 }
 
 fn hosts_exit_when_lightd_is_killed_and_light_restarts_it(model: &str) {
@@ -1525,38 +1542,12 @@ fn real_shared_host_resumes_pi_after_shard_crash() {
     real_host_resumes_pi_after_shard_crash("shared", "LIGHT_SHARED_HOST", "host/shared-host.mjs");
 }
 
-/// Real Pi in a real shard host, answering from tests/fixtures/provider.mjs.
+/// Real Pi in a real shard host.
 fn real_host_resumes_pi_after_shard_crash(model: &str, variable: &str, script: &str) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let daemon = Daemon::start_with(model, &[(variable, root.join(script).to_str().unwrap())]);
-    let dir = daemon.dir.canonicalize().unwrap();
-    for name in ["home", "agent", "control"] {
-        fs::create_dir(dir.join(name)).unwrap();
-    }
-    let env = json!({"PATH":"/usr/bin:/bin", "TERM":"xterm-256color", "HOME":dir.join("home"), "PI_CODING_AGENT_DIR":dir.join("agent"),
-        "PI_TEST_CONTROL":dir.join("control"), "PI_OFFLINE":"1", "PI_SKIP_VERSION_CHECK":"1"});
-    let provider = root.join("tests/fixtures/provider.mjs");
-    let argv = [
-        "--offline",
-        "--no-extensions",
-        "--extension",
-        provider.to_str().unwrap(),
-        "--provider",
-        "light-fixture",
-        "--model",
-        "synthetic-v1",
-    ];
-    let mut conn = daemon.connect();
-    conn.send(json!({"op":"create", "cwd":dir, "env":env, "argv":argv, "cols":100, "rows":30}));
-    let grant = conn.next();
-    assert_eq!(grant["op"], "grant", "{grant}");
-    let (id, shard) = (
-        grant["id"].as_str().unwrap().to_owned(),
-        grant["hostPid"].as_u64().unwrap(),
-    );
-    conn.epoch = grant["epoch"].as_u64().unwrap();
+    let (dir, mut conn, id, shard) = real_pi(&daemon);
     let events = || fs::read_to_string(dir.join("control/events.jsonl")).unwrap_or_default();
-    until("Pi session start", || events().contains("session-start"));
     conn.input("fixture fast M1");
     std::thread::sleep(Duration::from_millis(100));
     conn.input("\r");
@@ -1583,6 +1574,84 @@ fn real_host_resumes_pi_after_shard_crash(model: &str, variable: &str, script: &
     until("reply after relaunch", || {
         events().contains(r#""completed","marker":"M2""#)
     });
+}
+
+#[test]
+fn real_dedicated_host_ends_commands_when_lightd_is_killed() {
+    real_host_ends_commands_when_lightd_is_killed("dedicated", "LIGHT_PI_HOST", "host/light-host.mjs");
+}
+
+#[test]
+fn real_worker_host_ends_commands_when_lightd_is_killed() {
+    real_host_ends_commands_when_lightd_is_killed("worker", "LIGHT_WORKER_HOST", "host/worker-host.mjs");
+}
+
+#[test]
+fn real_shared_host_ends_commands_when_lightd_is_killed() {
+    real_host_ends_commands_when_lightd_is_killed("shared", "LIGHT_SHARED_HOST", "host/shared-host.mjs");
+}
+
+/// Pi's `!` commands run in process groups of their own, so only Pi's shutdown ends them.
+fn real_host_ends_commands_when_lightd_is_killed(model: &str, variable: &str, script: &str) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut daemon = Daemon::start_with(model, &[(variable, root.join(script).to_str().unwrap())]);
+    let (dir, mut conn, _, _) = real_pi(&daemon);
+    let command = run_sleep(&dir, &mut conn);
+    let mut pids = daemon.hosts();
+    pids.push(command);
+    let mut lightd = daemon.child.take().unwrap();
+    lightd.kill().unwrap();
+    lightd.wait().unwrap();
+    outlive_none(&pids);
+}
+
+/// Runs `!sleep` in the session, returning its pid once it runs.
+fn run_sleep(dir: &Path, conn: &mut Conn) -> u64 {
+    conn.input("!echo $$ > sleep.pid; exec sleep 30");
+    std::thread::sleep(Duration::from_millis(100));
+    conn.input("\r");
+    let file = dir.join("sleep.pid");
+    until("command start", || {
+        fs::read_to_string(&file).is_ok_and(|pid| pid.ends_with('\n'))
+    });
+    fs::read_to_string(&file).unwrap().trim().parse().unwrap()
+}
+
+/// A new session of real Pi, answering from tests/fixtures/provider.mjs, once it has started: its dir, a
+/// writer on it, its id and its host's pid.
+fn real_pi(daemon: &Daemon) -> (PathBuf, Conn, String, u64) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dir = daemon.dir.canonicalize().unwrap();
+    for name in ["home", "agent", "control"] {
+        fs::create_dir(dir.join(name)).unwrap();
+    }
+    let env = json!({"PATH":"/usr/bin:/bin", "TERM":"xterm-256color", "HOME":dir.join("home"), "PI_CODING_AGENT_DIR":dir.join("agent"),
+        "PI_TEST_CONTROL":dir.join("control"), "PI_OFFLINE":"1", "PI_SKIP_VERSION_CHECK":"1"});
+    let provider = root.join("tests/fixtures/provider.mjs");
+    let argv = [
+        "--offline",
+        "--no-extensions",
+        "--extension",
+        provider.to_str().unwrap(),
+        "--provider",
+        "light-fixture",
+        "--model",
+        "synthetic-v1",
+    ];
+    let mut conn = daemon.connect();
+    conn.send(json!({"op":"create", "cwd":dir, "env":env, "argv":argv, "cols":100, "rows":30}));
+    let grant = conn.next();
+    assert_eq!(grant["op"], "grant", "{grant}");
+    let (id, shard) = (
+        grant["id"].as_str().unwrap().to_owned(),
+        grant["hostPid"].as_u64().unwrap(),
+    );
+    conn.epoch = grant["epoch"].as_u64().unwrap();
+    let events = dir.join("control/events.jsonl");
+    until("Pi session start", || {
+        fs::read_to_string(&events).is_ok_and(|events| events.contains("session-start"))
+    });
+    (dir, conn, id, shard)
 }
 
 /// A relaunched session reclaims its own file, and keeps it from the others.
