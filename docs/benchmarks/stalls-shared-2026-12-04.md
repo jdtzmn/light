@@ -54,22 +54,49 @@ sessions per shard that is under 0.2 MiB per session.
 - `fs 512`: write 512 MiB in 1 MiB `writeSync` chunks, `fsync`, read it back with `readFileSync`, delete it;
 - `import 1024`: write a fresh 1 MiB ES module of distinct functions and `await import()` it.
 
-RESULTS
+## Results
+
+Light ad93a74, Pi 1.7.0, Node 24.16.0, MacBookPro18,2 (10 CPUs), 2026-12-04 08:51–08:53 local. The machine was
+busy throughout with other agents' work, at a **load average of 63–69** (one-minute figure next to each row). The
+baseline rows (no work in the offender) show the noise floor that load puts under every number: p99 176–189 ms on
+both hosts, so the 100 ms gate fails everywhere, and only the difference from baseline means anything. Raw samples:
+`benchmarks/results/2026-12-04-stalls.json`.
+
+| host | work | offender ms (median) | victim keys | p50 | p99 | max | p99 < 100 ms | stalls logged | blamed on blocker | load avg |
+|---|---|--:|--:|--:|--:|--:|---|--:|--:|---|
+| dedicated | baseline | – | 151 | 49 | 176 | 411 | **fail** | – | – | 69.02 59.87 52.71 |
+| dedicated | cpu | 344 | 181 | 36 | 115 | 203 | **fail** | – | – | 66.28 59.59 52.69 |
+| dedicated | spawn | 380 | 180 | 33 | 265 | 425 | **fail** | – | – | 64.67 59.48 52.74 |
+| dedicated | fs | 709 | 237 | 41 | 261 | 335 | **fail** | – | – | 62.94 59.39 52.86 |
+| dedicated | import | 105 | 124 | 41 | 191 | 242 | **fail** | – | – | 64.94 59.87 53.06 |
+| shared | baseline | – | 143 | 47 | 189 | 192 | **fail** | 0 | 0 | 66.06 60.6 53.56 |
+| shared | cpu | 352 | 109 | 41 | 402 | 851 | **fail** | 10 | 10 | 67.35 61.03 53.8 |
+| shared | spawn | 359 | 137 | 36 | 372 | 410 | **fail** | 10 | 10 | 66.11 60.99 53.87 |
+| shared | fs | 690 | 101 | 38 | 1,281 | 1,568 | **fail** | 10 | 10 | 68.18 61.69 54.24 |
+| shared | import | 2,355 | 101 | 45 | 4,522 | 5,174 | **fail** | 11 | 10 | 66.22 61.92 54.62 |
+
+Victim key-to-paint in ms. "Offender ms" is the offender's own `/stall` command, Enter to its marker painted.
 
 ## Findings
 
-- With a dedicated host, the victim doesn't notice: its key-to-paint stays at baseline whatever the other session
-  does. With the shared host, every stall is added in full to the victim's p99. The 100 ms gate from
-  `docs/plans/pi-server-plan-2026-12-02.md` fails for any synchronous work longer than about 100 ms, which is the
-  expected result: nothing in a single-threaded host can preempt it.
-- Attribution named `blocker.mjs`, the offender's session and the blocking line for every stall in every kind.
-- **A cold import is far worse in the shared host than in a dedicated one.** In a smoke run (2 rounds, load average
-  42–86) importing a 4 MiB module took the offender a median 305 ms with a dedicated host and 10.7 s with the
-  shared host (9 s of it CPU), and the victim waited 13.7 s. The shared host evaluates extension modules through
-  its vm-loader, which runs every ES module through jiti's Babel transform (`host/isolate/transpile-cache.mjs`)
-  where Node would parse it natively and lazily. The transform cache makes a second load cheap, but a first load of
-  a large dependency stalls the whole shard. This is the largest stall source found, and it is Light's own cost,
-  not the extension's: [#56](https://github.com/jdtzmn/light/issues/56).
+- With a dedicated host the victim stays at its baseline (p99 115–265 ms against a 176 ms baseline, within this
+  load's noise) whatever the other session does. With the shared host every stall lands on the victim in full:
+  p99 402 ms for a 300 ms CPU loop, 372 ms for a 300 ms `spawnSync`, 1,281 ms for the file work and 4,522 ms for
+  the cold import. Nothing in a single-threaded host can preempt synchronous work, so the 100 ms gate from
+  `docs/plans/pi-server-plan-2026-12-02.md` cannot hold for any extension that does more than about 100 ms of it;
+  detection and naming the offender is what the shared host can do.
+- Attribution named `blocker.mjs` and the offender's session for all 40 stalls the work caused, with the blocking
+  line for the CPU, `spawnSync` and file stalls and the line or the module being compiled for the imports. One more
+  stall (294 ms, all CPU) during the import rounds had no JavaScript on the stack and no session, and was logged as
+  `by unknown code; 2 other session(s) waited`: most likely a major garbage collection after the transforms.
+- **A cold import is far worse in the shared host than in a dedicated one.** Importing a fresh 1 MiB module took
+  the offender a median 105 ms with a dedicated host and 2,355 ms with the shared host (about 2 s of it CPU). In a
+  smoke run (2 rounds, load average 42–86) a 4 MiB module took 305 ms and 10.7 s, and the victim waited 13.7 s. The
+  shared host evaluates extension modules through its vm-loader, which runs every ES module through jiti's Babel
+  transform (`host/isolate/transpile-cache.mjs`), where Node would parse it natively and lazily. The transform
+  cache makes a second load cheap, but a first load of a large dependency stalls the whole shard. This is the
+  largest stall source found, and it is Light's own cost, not the extension's:
+  [#56](https://github.com/jdtzmn/light/issues/56).
 
 ## Recommendation: repeat offenders
 
@@ -94,4 +121,5 @@ would show it. When it does:
   resumed first; the log line's CPU time shows when that happened.
 - A native call that blocks and then returns straight into Pi or Node internals with no extension frame left on the
   stack is attributed to its session only.
+- Garbage collection pauses have no JavaScript stack or session to blame and are logged as `unknown code`.
 - Latency numbers move with machine load; each row records the load average next to it.
