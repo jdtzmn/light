@@ -987,19 +987,25 @@ fn sigterm_quits_hosts_and_removes_socket(model: &str) {
 
 /// Waits for `pids` to exit now that lightd is dead, killing any that do not (with the process groups they lead).
 fn outlive_none(pids: &[u64]) {
-    // kill(pid, 0) also finds a zombie, which has exited.
+    // kill(pid, 0) also finds a zombie, which has exited, and ps finds nothing once it has been reaped.
     let running = |pid: u64| {
-        alive(pid)
-            && !Command::new("ps")
+        alive(pid) && {
+            let ps = Command::new("ps")
                 .args(["-o", "stat=", "-p", &pid.to_string()])
                 .output()
-                .is_ok_and(|ps| ps.stdout.trim_ascii_start().starts_with(b"Z"))
+                .unwrap();
+            let stat = ps.stdout.trim_ascii();
+            !stat.is_empty() && !stat.starts_with(b"Z")
+        }
     };
     let deadline = Instant::now() + WAIT;
-    while pids.iter().any(|&pid| running(pid)) && Instant::now() < deadline {
+    let survivors = loop {
+        let survivors: Vec<u64> = pids.iter().copied().filter(|&pid| running(pid)).collect();
+        if survivors.is_empty() || Instant::now() >= deadline {
+            break survivors;
+        }
         std::thread::sleep(Duration::from_millis(50));
-    }
-    let survivors: Vec<u64> = pids.iter().copied().filter(|&pid| running(pid)).collect();
+    };
     for &pid in &survivors {
         let pid = pid as libc::pid_t;
         let leader = unsafe { libc::getpgid(pid) } == pid;
