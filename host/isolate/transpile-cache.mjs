@@ -11,26 +11,17 @@
 // jiti: transformed code the transform leaves module syntax in (`import.meta.main`) is a SyntaxError in a script, so
 // jiti evaluates `export default <wrapper>` as a module instead; here that module is evaluated once per process and
 // its wrapper shared like a script's.
-import crypto from 'node:crypto';
 import fs from 'node:fs';
-import { createRequire } from 'node:module';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import vm from 'node:vm';
+import { MessageChannel, Worker, receiveMessageOnPort } from 'node:worker_threads';
 import { NAMES } from './session-globals.mjs';
-
-// The jiti Pi itself depends on, so the transform matches what Pi's loader would produce.
-const piRequire = createRequire(fileURLToPath(import.meta.resolve('@earendil-works/pi-coding-agent')));
-const jitiRoot = path.resolve(path.dirname(piRequire.resolve('jiti')), '..');
-const babel = piRequire(path.join(jitiRoot, 'dist/babel.cjs'));
-const JITI_VERSION = JSON.parse(fs.readFileSync(path.join(jitiRoot, 'package.json'), 'utf8')).version;
-export const CACHE_DIR = process.env.LIGHT_VM_CACHE ?? '/tmp/light-vm-cache';
-fs.mkdirSync(CACHE_DIR, { recursive: true });
+import { TS, cachePath, transformToCache } from './transform.mjs';
 
 // jiti's hasESMSyntax (dist/jiti.cjs): decides whether a .js file without type:module needs the transform.
 const ESM_SYNTAX =
   /(?:[\s;]|^)(?:import[\s\w*,{}]*from|import\s*["'*{]|export\b\s*(?:[*{]|default|class|type|function|const|var|let|async function)|import\.meta\b)/m;
-const TS = /\.(?:ts|mts|cts|tsx)$/;
 
 const typeCache = new Map(); // dir -> package.json type
 function packageType(dir) {
@@ -95,24 +86,96 @@ export function formatOf(file) {
   return f;
 }
 
+// Cache misses are transformed in a child process (transform.mjs says why), one at a time: compile() blocks until
+// the child has written the entry, so sessions loading at once queue on the host thread and never race on a file.
+// The relay worker and the child start on the first miss and stop once misses stop for IDLE_MS, so an idle host
+// carries neither. When the transform process fails, the host warns on its stderr (lightd's log) and the next miss
+// starts a fresh one. A failure that may be the file's own doing (no reply in TRANSFORM_TIMEOUT_MS, or the process
+// killed by a signal, as the OOM killer does) fails that load: retrying a huge bundle in the host could take the whole
+// shard down. Any other failure (cannot start, exits) transforms that file in the host; after MAX_FAILURES failures in
+// a row the host transforms everything itself, as before #41.
+const IDLE_MS = 5000;
+// pi-native.js (7 MB, billion-context) takes ~10 s on a loaded machine; allow 12 times that before giving up.
+const TRANSFORM_TIMEOUT_MS = 120_000;
+// Captured before the session ledger wraps them (ledger.mjs), so no session owns the idle timer; the child gets
+// the host's environment, not the environment of the session whose load needed the transform.
+const { setTimeout, clearTimeout } = globalThis;
+const writeSync = fs.writeSync;
+const hostEnv = { ...process.env };
+const MAX_FAILURES = 3;
+let relay;
+let failures = 0;
+
+function stopRelay() {
+  clearTimeout(relay.idle);
+  relay.port.close(); // the relay kills the child, reaps it and ends (transform-relay.mjs)
+  relay = undefined;
+}
+
+function transformOutOfProcess(request) {
+  if (!relay) {
+    const { port1, port2 } = new MessageChannel();
+    try {
+      const worker = new Worker(new URL('./transform-relay.mjs', import.meta.url), {
+        env: hostEnv,
+        // Not the host's flags: some (--input-type) stop a worker from loading its file, and a relay that fails
+        // to start is only noticed when the host's wait times out.
+        execArgv: [],
+        workerData: { port: port2, env: hostEnv },
+        transferList: [port2],
+      });
+      worker.unref();
+    } catch (error) {
+      // Thrown synchronously, e.g. for NODE_OPTIONS a worker rejects; the transform process cannot run either.
+      port1.close();
+      return { failed: error.message };
+    }
+    relay = { port: port1 };
+  }
+  clearTimeout(relay.idle);
+  const done = new Int32Array(new SharedArrayBuffer(4));
+  relay.port.postMessage({ done, request });
+  const reply =
+    Atomics.wait(done, 0, 0, TRANSFORM_TIMEOUT_MS) === 'timed-out'
+      ? { failed: `no reply in ${TRANSFORM_TIMEOUT_MS / 1000} s`, fatal: true }
+      : receiveMessageOnPort(relay.port).message;
+  if (reply.failed) stopRelay();
+  else relay.idle = setTimeout(stopRelay, IDLE_MS).unref();
+  return reply;
+}
+
+// The child's error (Pi's report of broken extension source, or a failed read or write), thrown from here.
+function rethrown({ name, message, props }) {
+  const error = Object.assign(
+    new (globalThis[name]?.prototype instanceof Error ? globalThis[name] : Error)(message),
+    props,
+  );
+  if (error.name !== name) error.name = name;
+  Error.captureStackTrace(error, transform);
+  return error;
+}
+
 function transform(file, source, async) {
-  // Keyed by content, so a reinstall or upgrade with unchanged files starts warm. The transform reads the path for
-  // TypeScript (by extension), names the file's basename in its inline source map, and inlines
-  // import.meta.url/dirname/filename as literals, so those sources keep the whole path.
-  const where = source.includes('import.meta') ? file : path.basename(file);
-  const key = crypto
-    .createHash('sha256')
-    .update(`jiti-babel ${JITI_VERSION}\0${async}\0${where}\0${source}`)
-    .digest('hex');
-  const cached = path.join(CACHE_DIR, `${key}.js`);
+  const cached = cachePath(file, source, async);
   if (fs.existsSync(cached)) return fs.readFileSync(cached, 'utf8');
-  const out = babel({ source, filename: file, ts: TS.test(file), async, interopDefault: true });
-  if (out.error) throw out.error;
-  // Write-then-rename: another host process may read the same cache entry concurrently.
-  const temp = `${cached}.${process.pid}.tmp`;
-  fs.writeFileSync(temp, out.code);
-  fs.renameSync(temp, cached);
-  return out.code;
+  if (failures < MAX_FAILURES) {
+    // The child reads the file again; should it have changed since, the reply names the entry for what it read.
+    const reply = transformOutOfProcess({ file, async });
+    if (reply.error) throw rethrown(reply.error);
+    if (!reply.failed) {
+      failures = 0;
+      return fs.readFileSync(reply.cached, 'utf8');
+    }
+    const last = ++failures === MAX_FAILURES ? '; transforming in the host from now on' : '';
+    if (reply.fatal) {
+      writeSync(2, `light: transform process failed (${reply.failed}) on ${file}; failing that load${last}\n`);
+      throw Object.assign(new Error(`transform process failed (${reply.failed}) on ${file}`), {
+        code: 'ERR_LIGHT_TRANSFORM',
+      });
+    }
+    writeSync(2, `light: transform process failed (${reply.failed}); transforming ${file} in the host${last}\n`);
+  }
+  return transformToCache(file, source, async).code;
 }
 
 let dynamicImport = () => {

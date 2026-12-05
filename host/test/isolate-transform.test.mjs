@@ -1,0 +1,135 @@
+// Cold-cache transforms run out of the host process (#41): a large module transformed into an empty LIGHT_VM_CACHE
+// must leave the host no bigger than loading it from a warm cache, the transform process must exit once idle, and a
+// failed transform process must cost at most the load that killed it.
+import assert from 'node:assert/strict';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const probe = fileURLToPath(new URL('./fixtures/isolate/transform-child-probe.mjs', import.meta.url));
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'light-transform-'));
+test.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+const cache = name => fs.mkdtempSync(path.join(dir, `${name}-`));
+const env = cacheDir => ({ ...process.env, NODE_OPTIONS: '', LIGHT_VM_CACHE: cacheDir });
+
+// TypeScript, so all of it goes through the transform. The arrow makes the source a two-byte string, as in real
+// bundles such as billion-context's pi-native.js.
+function writeModule(name, mib, line) {
+  const file = path.join(dir, name);
+  const lines = ['// → \n'];
+  for (let i = 0, size = 0; size < mib * 2 ** 20; i++) {
+    lines.push(line(i));
+    size += lines.at(-1).length;
+  }
+  fs.writeFileSync(file, lines.join(''));
+  return file;
+}
+// Only types: babel builds the whole AST (the in-process transform grew a host by 1.3 GB for these 4 MiB), but the
+// output is nearly empty, so compiling it adds no noise of its own to the host's footprint.
+const types = writeModule(
+  'types.ts',
+  4,
+  i => `export interface T${i} { value: number; label: string; next?: T${i}; list: Array<{ k: string; v: number }> }\n`,
+);
+const code = i =>
+  `export function f${i}(value: number, label: string = 'x${i}'): { s: string } { return { s: label + value }; }\n`;
+const big = writeModule('big.ts', 7, code);
+const small = ['a', 'b', 'c', 'd'].map(name => writeModule(`small-${name}.ts`, 0.01, code));
+// -> the probe's report plus its stderr; extraEnv reaches the probe (PROBE_CHILD_NODE_OPTIONS: the transform process).
+const run = (cacheDir, files, extraEnv = {}) => {
+  const result = spawnSync(process.execPath, ['--expose-gc', probe, ...files], {
+    encoding: 'utf8',
+    env: { ...env(cacheDir), ...extraEnv },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  return { ...JSON.parse(result.stdout), stderr: result.stderr };
+};
+const warnings = stderr => stderr.match(/light: transform process failed.*\n/g) ?? [];
+// A transform process killed between write and rename leaves its temp file behind; the next host removes it.
+const entries = cacheDir =>
+  Object.fromEntries(
+    fs
+      .readdirSync(cacheDir)
+      .filter(f => !f.endsWith('.tmp'))
+      .map(f => [f, fs.readFileSync(path.join(cacheDir, f), 'utf8')]),
+  );
+
+test('a cold transform leaves the host as small as a warm load, and the transform process exits when idle', () => {
+  const cacheDir = cache('cold');
+  const cold = run(cacheDir, [types]);
+  const warm = run(cacheDir, [types]);
+  assert.equal(cold.busy.length, 1, 'the transform ran in a child process');
+  assert.deepEqual(cold.idle, [], 'the transform process exited once idle');
+  assert.deepEqual(warm.busy, [], 'a warm cache starts no transform process');
+  // The source never crosses to the transform process (it reads the file), so the host's message buffers stay small:
+  // the request plus the relay's start-up message, which carries the host's environment. Passing the source posted
+  // 4.2 million characters here, yet grew the footprint only ~8 MiB, within the allocator's noise.
+  assert.ok(cold.posted < 64 * 1024, `the host posted ${cold.posted} characters for one transform`);
+  // macOS keeps memory V8 has freed in the footprint (not always in RSS); Linux returns it, so RSS shows the growth.
+  const measure = process.platform === 'darwin' ? 'footprint' : 'rss';
+  const grown = (cold[measure] - warm[measure]) / 2 ** 20;
+  // Measured on macOS (MiB over warm): in-process 1,293; out of process −14 to +9, with warm itself moving between
+  // ~18 and ~40.
+  assert.ok(grown < 64, `cold ${measure} is ${grown.toFixed(1)} MiB over warm`);
+});
+
+test('a transform process killed by a signal fails that load only, and the next miss gets a fresh one', async () => {
+  const cacheDir = cache('killed');
+  const child = spawn(process.execPath, ['--expose-gc', probe, big, ...small], { env: env(cacheDir) });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', chunk => (stdout += chunk));
+  child.stderr.on('data', chunk => (stderr += chunk));
+  const exited = new Promise(resolve => child.on('exit', resolve));
+  // Kill the transform process while it works on the big module, as the OOM killer would.
+  let transformer;
+  while (!transformer) {
+    await new Promise(resolve => setTimeout(resolve, 50));
+    try {
+      transformer = Number(execFileSync('pgrep', ['-P', String(child.pid)], { encoding: 'utf8' }).trim());
+    } catch {} // none yet
+  }
+  process.kill(transformer, 'SIGKILL');
+  assert.equal(await exited, 0, stderr);
+  const out = JSON.parse(stdout);
+  // Not retried in the host: a bundle that killed the transform process could take the host down with it.
+  assert.deepEqual(out.errors, { [big]: `transform process failed (exited with SIGKILL) on ${big}` });
+  assert.deepEqual(warnings(stderr), [
+    `light: transform process failed (exited with SIGKILL) on ${big}; failing that load\n`,
+  ]);
+  assert.equal(out.busy.length, 1, 'the small modules went to a fresh transform process');
+  assert.notEqual(out.busy[0], transformer);
+  assert.deepEqual(out.idle, []);
+  const reference = cache('killed-reference');
+  run(reference, small);
+  assert.deepEqual(entries(cacheDir), entries(reference));
+  // The next host start removes a temp file the killed transform process may have left.
+  run(cacheDir, small);
+  assert.deepEqual(
+    fs.readdirSync(cacheDir).filter(f => f.endsWith('.tmp')),
+    [],
+  );
+});
+
+test('a transform process that cannot run leaves those files to the host, and three failures in a row all of them', () => {
+  const cacheDir = cache('fallback');
+  // Node rejects an unknown flag in NODE_OPTIONS, so neither the relay worker nor the transform process can start.
+  const out = run(cacheDir, small, { PROBE_CHILD_NODE_OPTIONS: '--light-no-such-flag' });
+  assert.deepEqual(out.errors, {});
+  assert.deepEqual(
+    warnings(out.stderr).map(line => line.replace(/ \([^)]*\)/, '').replace(/[^ ]*small-(.)\.ts/, '$1')),
+    [
+      'light: transform process failed; transforming a in the host\n',
+      'light: transform process failed; transforming b in the host\n',
+      'light: transform process failed; transforming c in the host; transforming in the host from now on\n',
+    ],
+  );
+  assert.deepEqual(out.idle, []);
+  // The host wrote the same entries the transform process writes.
+  const reference = cache('fallback-reference');
+  run(reference, small);
+  assert.deepEqual(entries(cacheDir), entries(reference));
+});

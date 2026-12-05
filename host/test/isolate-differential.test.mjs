@@ -2,7 +2,7 @@
 // per-session loader (sessions A and B) must register the same things, while module state, process.env writes
 // and timers stay with the session that made them.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
@@ -11,13 +11,15 @@ import { REQUIRED_NODE_FLAGS } from '../isolate/index.mjs';
 import { mismatch, PATCHES, patchFileUrl } from '../pi-patches.mjs';
 
 const child = fileURLToPath(new URL('./fixtures/isolate/differential-child.mjs', import.meta.url));
-const runChild = (flags, ...args) =>
-  JSON.parse(
-    execFileSync(process.execPath, [...flags, '--no-warnings', child, ...args], {
-      encoding: 'utf8',
-      env: { ...process.env, NODE_OPTIONS: '' },
-    }),
-  );
+// -> the child's report plus its stderr.
+const runChild = (flags, ...args) => {
+  const result = spawnSync(process.execPath, [...flags, '--no-warnings', child, ...args], {
+    encoding: 'utf8',
+    env: { ...process.env, NODE_OPTIONS: '' },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  return { ...JSON.parse(result.stdout), stderr: result.stderr };
+};
 const out = runChild(REQUIRED_NODE_FLAGS);
 const FIXTURES = ['counter.mjs', 'typed.ts', 'common.cjs', 'full.mjs'];
 
@@ -63,6 +65,15 @@ test('an extension named by its directory loads its index, as in Pi (#33)', () =
     assert.deepEqual(out.compat['entry-dir'][who].errors, [], who);
     assert.deepEqual(out.compat['entry-dir'][who].shape.commands, ['entry-dir'], who);
   }
+});
+
+test('a syntax error is reported as Pi reports it (#41)', () => {
+  // The transform runs in a child process (transpile-cache.mjs); its error is rethrown in the host.
+  assert.match(out.compat['broken.ts'].pi.errors[0], /ParseError: Unexpected token[\s\S]*broken\.ts:3:16/);
+  for (const who of ['A', 'B'])
+    assert.deepEqual(out.compat['broken.ts'][who].errors, out.compat['broken.ts'].pi.errors, who);
+  // ... and not by the in-process fallback, which reports it the same way.
+  assert.doesNotMatch(out.stderr, /light: transform process failed/);
 });
 
 test('session loads go through the per-session registry', () => {
