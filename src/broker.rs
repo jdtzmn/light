@@ -1444,12 +1444,14 @@ impl Broker {
             while !self.drain_pty(slot) {}
             let session = self.sessions.get_mut(&slot).unwrap();
             let Term::Shard { remote, .. } = &mut session.term else {
-                // Its shard never started, or died before answering its spawn.
+                // Its shard never started, or died before the session's handshake finished.
+                let message: &[u8] = if matches!(session.term, Term::Starting { spawning: Some(_), .. }) {
+                    b"light: could not launch Pi host: worker host exited before the session started\r\n"
+                } else {
+                    b"light: could not launch Pi host: worker host did not start\r\n"
+                };
                 if let Some(writer) = session.writer {
-                    self.output(
-                        writer,
-                        b"light: could not launch Pi host: worker host exited before the session started\r\n",
-                    );
+                    self.output(writer, message);
                 }
                 self.finish(slot, code);
                 continue;
