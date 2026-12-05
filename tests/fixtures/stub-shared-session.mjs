@@ -13,6 +13,8 @@ export default function setup() {
     const say = line => process.stdout.write(`${line}\r\n`);
 
     const argv = session.args;
+    // Ends before the broker attaches, as a session whose Pi fails to start does.
+    if (argv.includes('--exit-at-start')) process.exit(3);
     const flag = argv.indexOf('--session');
     const transcript =
       flag === -1

@@ -1615,6 +1615,21 @@ fn shared_create_is_granted_while_the_host_is_busy() {
     joining.output_until(b"[redraw 1] size 80x24");
 }
 
+/// A shared create is granted before its spawn is answered, so a start that fails afterwards reaches the client as
+/// the reason it could not launch and an exit, not a pane that never draws (#51).
+#[test]
+fn shared_start_failing_after_its_grant_tells_the_client() {
+    let daemon = Daemon::start("shared");
+    let mut conn = daemon.connect();
+    conn.send(create_frame(&daemon, &["--exit-at-start"]));
+    let grant = conn.next();
+    assert_eq!(grant["op"], "grant", "{grant}");
+    conn.epoch = grant["epoch"].as_u64().unwrap();
+    conn.output_until(b"light: could not launch Pi host: worker host refused attach");
+    assert_eq!(conn.next_control(), json!({"op":"exit", "code":1}));
+    assert!(daemon.list().is_empty());
+}
+
 /// Sessions killed while the busy shared host has not answered their spawn end at once, and in the host once it
 /// answers: the host runs no session lightd does not know, which would load extensions and starve it further (#51).
 #[test]
