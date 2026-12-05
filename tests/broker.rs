@@ -1523,6 +1523,45 @@ fn broker_serves_while_a_shard_starts() {
     assert!(ready < output.find("echo:early").unwrap(), "{output}");
 }
 
+/// Sends a create for a session in the daemon's folder and returns the granted connection.
+fn create_waiting(daemon: &Daemon) -> Conn {
+    let mut conn = daemon.connect();
+    conn.send(
+        json!({"op":"create", "cwd":daemon.dir.canonicalize().unwrap(), "env":{}, "argv":[], "cols":80, "rows":24}),
+    );
+    let grant = conn.next();
+    assert_eq!(grant["op"], "grant", "{grant}");
+    conn.epoch = grant["epoch"].as_u64().unwrap();
+    conn.stream.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+    conn
+}
+
+#[test]
+fn shard_reporting_progress_may_start_slower_than_the_start_timeout() {
+    let cold = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/stub-shared-cold.mjs");
+    let started = Instant::now();
+    let daemon = Daemon::start_with("shared", &[("LIGHT_SHARED_HOST", cold.to_str().unwrap())]);
+    // The spare shard reports its session program's loads for 12 s, then listens.
+    create_waiting(&daemon).output_until(b"ready ");
+    assert!(started.elapsed() > Duration::from_secs(12), "{:?}", started.elapsed());
+}
+
+#[test]
+fn silent_shard_is_reported_after_the_start_timeout() {
+    let silent = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/silent-shard.mjs");
+    let daemon = Daemon::start_with("worker", &[("LIGHT_WORKER_HOST", silent.to_str().unwrap())]);
+    let started = Instant::now();
+    let mut conn = create_waiting(&daemon);
+    conn.output_until(b"light: could not launch Pi host: worker host did not start");
+    assert_eq!(conn.next_control()["op"], "exit");
+    // START_TIMEOUT is 10 s; the rest is a margin for a loaded machine.
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed > Duration::from_secs(9) && elapsed < Duration::from_secs(20),
+        "{elapsed:?}"
+    );
+}
+
 #[test]
 fn killed_shard_relaunches_its_sessions_from_their_transcripts() {
     let daemon = Daemon::start_with("worker", &[("LIGHT_SESSIONS_PER_HOST", "3")]);

@@ -96,9 +96,13 @@ export function formatOf(file) {
 }
 
 function transform(file, source, async) {
+  // Keyed by content, so a reinstall or upgrade with unchanged files starts warm. The transform reads the path for
+  // TypeScript (by extension), names the file's basename in its inline source map, and inlines
+  // import.meta.url/dirname/filename as literals, so those sources keep the whole path.
+  const where = source.includes('import.meta') ? file : path.basename(file);
   const key = crypto
     .createHash('sha256')
-    .update(`jiti-babel ${JITI_VERSION}\0${async}\0${file}\0${source}`)
+    .update(`jiti-babel ${JITI_VERSION}\0${async}\0${where}\0${source}`)
     .digest('hex');
   const cached = path.join(CACHE_DIR, `${key}.js`);
   if (fs.existsSync(cached)) return fs.readFileSync(cached, 'utf8');
