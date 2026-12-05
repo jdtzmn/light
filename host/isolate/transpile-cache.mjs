@@ -292,7 +292,9 @@ export function compile(file, mode, transformed) {
   let code = transformed ?? readSource(file);
   if (mode !== 'cjs' && transformed === undefined) code = transform(file, code, mode === 'async');
   if (code.startsWith('#!')) code = `//${code}`;
-  const source = `(function (${NAMES.join(', ')}) { return ${mode === 'async' ? 'async ' : ''}function (exports, require, module, __filename, __dirname, jitiImport, jitiESMResolve) {${code}\n}; })`;
+  // The module function is parenthesized, as in jiti, so V8 compiles it with the script rather than lazily on its
+  // first call: one pass over the source instead of two, and the larger share of the work leaves evaluation (#56).
+  const source = `(function (${NAMES.join(', ')}) { return (${mode === 'async' ? 'async ' : ''}function (exports, require, module, __filename, __dirname, jitiImport, jitiESMResolve) {${code}\n}); })`;
   // Raw CommonJS may still use import(): the session comes from the caller (vm-loader.mjs).
   const importModuleDynamically = (specifier, _script, attributes) => dynamicImport(file, specifier, attributes);
   let script;
