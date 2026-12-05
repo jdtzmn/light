@@ -92,6 +92,13 @@ impl Pty {
         Ok(self.exit)
     }
 
+    /// Has the host shut down as if lightd had died, which makes the kernel send it SIGHUP.
+    pub fn hang_up(&mut self) {
+        if matches!(self.exit_code(), Ok(None)) {
+            unsafe { libc::kill(self.child.id() as libc::pid_t, libc::SIGHUP) };
+        }
+    }
+
     pub fn force(&mut self) {
         if self.exit.is_some() {
             return;
