@@ -68,41 +68,50 @@ The watchdog costs one worker thread per shard: an idle shard's `phys_footprint`
 
 ## Results
 
-Light ad93a74, Pi 1.7.0, Node 24.16.0, MacBookPro18,2 (10 CPUs), 2026-12-04 08:51–08:53 local. The machine was
-busy throughout with other agents' work, at a **load average of 63–69** (one-minute figure next to each row). The
-baseline rows (no work in the offender) show the noise floor that load puts under every number: p99 176–189 ms on
-both hosts, so the 100 ms gate fails everywhere, and only the difference from baseline means anything. Raw samples:
-`benchmarks/results/2026-12-04-stalls.json`.
+Light 81add17 (the detector as merged here), Pi 1.7.0, Node 24.16.0, MacBookPro18,2 (10 CPUs), 2026-12-04
+14:32–14:36 local. The machine was busy with other agents' work throughout, at a **load average of 36–42** (figures
+next to each row). The baseline rows (no work in the offender) show the noise floor that load puts under every
+number: p99 319 ms on the dedicated host and 140 ms on the shared one, so only the difference from baseline means
+anything. Raw samples: `benchmarks/results/2026-12-04-stalls-round2.json`.
 
-| host | work | offender ms (median) | victim keys | p50 | p99 | max | p99 < 100 ms | stalls logged | blamed on blocker | load avg |
+| host | work | offender ms (median) | victim keys | p50 | p99 | max | p99 < 100 ms | log lines | stalls on offender | load avg |
 |---|---|--:|--:|--:|--:|--:|---|--:|--:|---|
-| dedicated | baseline | – | 151 | 49 | 176 | 411 | **fail** | – | – | 69.02 59.87 52.71 |
-| dedicated | cpu | 344 | 181 | 36 | 115 | 203 | **fail** | – | – | 66.28 59.59 52.69 |
-| dedicated | spawn | 380 | 180 | 33 | 265 | 425 | **fail** | – | – | 64.67 59.48 52.74 |
-| dedicated | fs | 709 | 237 | 41 | 261 | 335 | **fail** | – | – | 62.94 59.39 52.86 |
-| dedicated | import | 105 | 124 | 41 | 191 | 242 | **fail** | – | – | 64.94 59.87 53.06 |
-| shared | baseline | – | 143 | 47 | 189 | 192 | **fail** | 0 | 0 | 66.06 60.6 53.56 |
-| shared | cpu | 352 | 109 | 41 | 402 | 851 | **fail** | 10 | 10 | 67.35 61.03 53.8 |
-| shared | spawn | 359 | 137 | 36 | 372 | 410 | **fail** | 10 | 10 | 66.11 60.99 53.87 |
-| shared | fs | 690 | 101 | 38 | 1,281 | 1,568 | **fail** | 10 | 10 | 68.18 61.69 54.24 |
-| shared | import | 2,355 | 101 | 45 | 4,522 | 5,174 | **fail** | 11 | 10 | 66.22 61.92 54.62 |
+| dedicated | baseline | – | 105 | 62 | 319 | 408 | **fail** | – | – | 41.27 50.17 45.5 |
+| dedicated | cpu | 441 | 89 | 97 | 376 | 381 | **fail** | – | – | 42.15 50.05 45.51 |
+| dedicated | spawn | 374 | 123 | 53 | 277 | 540 | **fail** | – | – | 40.87 49.39 45.35 |
+| dedicated | fs | 3,419 | 720 | 39 | 223 | 264 | **fail** | – | – | 42.02 48.47 45.19 |
+| dedicated | import | 663 | 196 | 41 | 262 | 323 | **fail** | – | – | 40.56 47.8 45.01 |
+| shared | baseline | – | 236 | 30 | 140 | 197 | **fail** | 0 | 0 | 40.33 47.18 44.86 |
+| shared | cpu | 358 | 126 | 34 | 385 | 409 | **fail** | 1 | 10 (blocker.mjs) | 39.65 46.84 44.77 |
+| shared | spawn | 342 | 180 | 25 | 339 | 367 | **fail** | 0 | 10 (blocker.mjs) | 37.91 46.36 44.61 |
+| shared | fs | 3,276 | 160 | 28 | 3,498 | 3,897 | **fail** | 0 | 10 (blocker.mjs) | 35.94 44.78 44.11 |
+| shared | import | 2,069 | 141 | 30 | 2,555 | 2,838 | **fail** | 3 | 10 (blocker.mjs) | 37.61 44.46 44.02 |
 
-Victim key-to-paint in ms. "Offender ms" is the offender's own `/stall` command, Enter to its marker painted.
+Victim key-to-paint in ms. "Offender ms" is the offender's own `/stall` command, Enter to its marker painted. "Log
+lines" counts `lightd.log` lines that started in each window: repeats of one cause are folded into a count once a
+minute, so most stalls appear in a later `N more in the last 60 s` line. "Stalls on offender" is the offender
+session's `blocked.count` from `light status` over the window, and which extension its last stall named.
+
+An earlier run of the first version of the detector (ad93a74, one sample per stall, load average 63–69,
+`benchmarks/results/2026-12-04-stalls.json`) gave the same picture: shared victim p99 402 ms (cpu), 372 ms
+(spawn), 1,281 ms (fs) and 4,522 ms (import) against a 189 ms baseline, and a dedicated victim within its 176 ms
+baseline noise.
 
 ## Findings
 
-- With a dedicated host the victim stays at its baseline (p99 115–265 ms against a 176 ms baseline, within this
-  load's noise) whatever the other session does. With the shared host every stall lands on the victim in full:
-  p99 402 ms for a 300 ms CPU loop, 372 ms for a 300 ms `spawnSync`, 1,281 ms for the file work and 4,522 ms for
-  the cold import. Nothing in a single-threaded host can preempt synchronous work, so the 100 ms gate from
-  `docs/plans/pi-server-plan-2026-12-02.md` cannot hold for any extension that does more than about 100 ms of it;
-  detection and naming the offender is what the shared host can do.
-- Attribution named `blocker.mjs` and the offender's session for all 40 stalls the work caused, with the blocking
-  line for the CPU, `spawnSync` and file stalls and the line or the module being compiled for the imports. One more
-  stall (294 ms, all CPU) during the import rounds had no JavaScript on the stack and no session, and was logged as
-  `by unknown code; 2 other session(s) waited`: most likely a major garbage collection after the transforms.
+- With a dedicated host the victim stays within its baseline noise (p99 223–376 ms against a 319 ms baseline)
+  whatever the other session does. With the shared host every stall lands on the victim in full: p99 385 ms for a
+  300 ms CPU loop, 339 ms for a 300 ms `spawnSync`, 3,498 ms for the file work (the disk was slow during this run:
+  the same work took the offender 3.3–3.4 s on both hosts) and 2,555 ms for the cold import. Nothing in a
+  single-threaded host can preempt synchronous work, so the 100 ms gate from `docs/plans/pi-server-plan-2026-12-02.md`
+  cannot hold for any extension that does more than about 100 ms of it; detecting and naming the offender is what
+  the shared host can do.
+- All 40 stalls the work caused were counted on the offender session, and every log line about them, the folded
+  count included, named `blocker.mjs`, with the blocking line (`blocker.mjs:16` for the CPU loop, `:44` for the
+  import). One more stall (154 ms) during the import rounds had no JavaScript on the stack and no session, and was
+  logged as `by unknown code; 2 other session(s) waited`: most likely a garbage collection after the transforms.
 - **A cold import is far worse in the shared host than in a dedicated one.** Importing a fresh 1 MiB module took
-  the offender a median 105 ms with a dedicated host and 2,355 ms with the shared host (about 2 s of it CPU). In a
+  the offender a median 663 ms with a dedicated host and 2,069 ms with the shared host (about 2 s of it CPU). In a
   smoke run (2 rounds, load average 42–86) a 4 MiB module took 305 ms and 10.7 s, and the victim waited 13.7 s. The
   shared host evaluates extension modules through its vm-loader, which runs every ES module through jiti's Babel
   transform (`host/isolate/transpile-cache.mjs`), where Node would parse it natively and lazily. The transform
