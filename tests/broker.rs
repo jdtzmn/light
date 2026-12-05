@@ -1803,6 +1803,11 @@ fn real_host_ends_commands_when_lightd_is_killed(model: &str, variable: &str, sc
 }
 
 #[test]
+fn real_dedicated_host_ends_commands_when_lightd_fails() {
+    real_host_ends_commands_when_lightd_fails("dedicated", "LIGHT_PI_HOST", "host/light-host.mjs");
+}
+
+#[test]
 fn real_worker_host_ends_commands_when_lightd_fails() {
     real_host_ends_commands_when_lightd_fails("worker", "LIGHT_WORKER_HOST", "host/worker-host.mjs");
 }
@@ -1812,7 +1817,7 @@ fn real_shared_host_ends_commands_when_lightd_fails() {
     real_host_ends_commands_when_lightd_fails("shared", "LIGHT_SHARED_HOST", "host/shared-host.mjs");
 }
 
-/// lightd failing on an error, here accept() out of descriptors, still has its shards end Pi's commands.
+/// lightd failing on an error, here accept() out of descriptors, still has its hosts end Pi's commands.
 fn real_host_ends_commands_when_lightd_fails(model: &str, variable: &str, script: &str) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let dir = Daemon::dir(0o700);

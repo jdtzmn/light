@@ -344,7 +344,7 @@ struct Broker {
 }
 
 impl Drop for Broker {
-    /// However lightd ends (an error or a panic, as well as a stop), shards still running sessions end them
+    /// However lightd ends (an error or a panic, as well as a stop), hosts still running sessions end them
     /// through Pi before any is killed: Pi's `!` commands have process groups of their own.
     fn drop(&mut self) {
         let busy: Vec<ShardId> = self
@@ -357,8 +357,22 @@ impl Drop for Broker {
         for shard in &mut busy {
             shard.hang_up();
         }
+        let mut ptys: Vec<&mut Pty> = self
+            .sessions
+            .values_mut()
+            .filter_map(|session| match &mut session.term {
+                Term::Pty { pty, .. } => Some(pty),
+                _ => None,
+            })
+            .collect();
+        for pty in &mut ptys {
+            pty.hang_up();
+        }
         let deadline = Instant::now() + shard::SHUTDOWN_TIMEOUT;
-        while busy.iter_mut().any(|shard| shard.exited().is_none()) && Instant::now() < deadline {
+        while Instant::now() < deadline
+            && (busy.iter_mut().any(|shard| shard.exited().is_none())
+                || ptys.iter_mut().any(|pty| matches!(pty.exit_code(), Ok(None))))
+        {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
