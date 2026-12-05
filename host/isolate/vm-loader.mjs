@@ -447,9 +447,18 @@ async function importFile(S, file, parent, scope = parent?.scope) {
     if (rec.format === 'json') rec.module.exports = jsonFor(file);
     else if (rec.format === 'cjs') run(S, rec, 'cjs');
     else {
-      // A cold transform is awaited (#56); the record is loading meanwhile, so other importers wait for it.
+      // A cold transform is awaited (#56); the record is loading meanwhile, so other importers wait for it. A session
+      // closed meanwhile evaluates nothing more: its state is gone, and the module would make it again.
       const transformed = compiling(file);
-      rec.promise = transformed ? transformed.then(() => run(S, rec, 'async')) : run(S, rec, 'async');
+      rec.promise = transformed
+        ? transformed.then(() => {
+            if (sessions.get(S.sid) !== S)
+              throw Object.assign(new Error(`session closed while ${file} was loading`), {
+                code: 'ERR_LIGHT_SESSION_CLOSED',
+              });
+            return run(S, rec, 'async');
+          })
+        : run(S, rec, 'async');
       await rec.promise;
       rec.promise = undefined;
     }

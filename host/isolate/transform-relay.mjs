@@ -1,7 +1,8 @@
 // Worker thread between transpile-cache.mjs and the transform process (transform-child.mjs). The host thread posts
-// requests: require() blocks in Atomics.wait on the request's `done` flag, since compile() is synchronous, and
+// requests: require() blocks in Atomics.wait on the request's `done` flags, since compile() is synchronous, and
 // import() awaits the reply on the port (#56). This thread hands the child, which it starts on first use, one request
-// at a time in arrival order, times it, and posts the reply, waking the host if it is waiting. When the transform
+// at a time, times it, and posts the reply, waking the host if it is waiting. Requests go in arrival order, except
+// that a require(), which holds the whole host, goes right after the transform in progress. When the transform
 // fails (the child dies or takes longer than `timeout`), that request gets the failure and the queued ones go to a
 // fresh child. The host stops this thread by closing its port: it then kills the child and ends once the child has
 // exited. Only this thread's event loop can reap the child, so terminating the worker instead would leave the child
@@ -12,13 +13,14 @@ import { workerData } from 'node:worker_threads';
 const { port, env, timeout } = workerData;
 let child;
 let timer;
-const queue = []; // { id, done, request } in arrival order; the child is transforming queue[0]
+let closed = false;
+const queue = []; // { id, done, request }; the child is transforming queue[0]
 
 function reply(message) {
   const [{ done }] = queue.splice(0, 1);
   port.postMessage(message);
   if (done) {
-    Atomics.store(done, 0, 1);
+    Atomics.store(done, 0, 1); // done[0]: replied; done[1]: received
     Atomics.notify(done, 0);
   }
   next();
@@ -55,7 +57,7 @@ function start() {
 
 function next() {
   const head = queue[0];
-  if (!head) return;
+  if (!head || closed) return;
   try {
     if (!child) start();
     const sent = child;
@@ -70,10 +72,18 @@ function next() {
 }
 
 port.on('message', message => {
-  queue.push(message);
+  if (message.done) {
+    Atomics.store(message.done, 1, 1);
+    queue.splice(1, 0, message);
+  } else queue.push(message);
   if (queue.length === 1) next();
 });
 port.on('close', () => {
+  // Nothing more to reply to: the child's exit must not start another.
+  closed = true;
+  queue.length = 0;
   clearTimeout(timer);
-  child?.kill();
+  const last = child;
+  child = undefined;
+  last?.kill();
 });

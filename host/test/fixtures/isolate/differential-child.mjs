@@ -151,6 +151,23 @@ out.afterCloseB = {
   tickerB: out.counter.b1.ticker._destroyed,
   exitLog: readExitLog(),
 };
+// A session closed while its import waits on a cold transform (#56) evaluates nothing more.
+const coldDir = fs.mkdtempSync(path.join(os.tmpdir(), 'light-isolate-cold-'));
+const marker = path.join(coldDir, 'ran');
+const cold = path.join(coldDir, 'cold.ts');
+fs.writeFileSync(
+  cold,
+  `import fs from 'node:fs';\nfs.writeFileSync(${JSON.stringify(marker)}, '');\nexport default function (pi: unknown) {}\n`,
+);
+const closing = load('C', cold);
+while (!vmLoader.liveSessions().includes('C')) await new Promise(resolve => setImmediate(resolve));
+isolation.closeSession('C');
+out.closedDuringLoad = {
+  errors: (await closing).errors,
+  ran: fs.existsSync(marker),
+  liveSessions: vmLoader.liveSessions(),
+};
+fs.rmSync(coldDir, { recursive: true, force: true });
 // After the listener Pi's own load registered on the real process.
 process.on('exit', () => fs.rmSync(path.dirname(exitLog), { recursive: true, force: true }));
 for (const key of ['pi', 'a1', 'a2', 'b1']) delete out.counter[key].ticker;

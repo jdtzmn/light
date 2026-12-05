@@ -96,9 +96,12 @@ for (const imports of [false, true])
     let transformer;
     while (!transformer) {
       await new Promise(resolve => setTimeout(resolve, 50));
+      assert.equal(child.exitCode, null, `the probe exited before its transform process started: ${stderr}`);
       try {
         transformer = Number(execFileSync('pgrep', ['-P', String(child.pid)], { encoding: 'utf8' }).trim());
-      } catch {} // none yet
+      } catch (error) {
+        if (error.status !== 1) throw error; // 1: none yet; anything else, such as no pgrep, is a broken run
+      }
     }
     process.kill(transformer, 'SIGKILL');
     assert.equal(await exited, 0, stderr);
@@ -142,3 +145,43 @@ for (const imports of [false, true])
     run(reference, small, {}, imports);
     assert.deepEqual(entries(cacheDir), entries(reference));
   });
+
+const medium = ['a', 'b', 'c'].map(name => writeModule(`medium-${name}.ts`, 0.25, code));
+
+test('a require() waits for the transform in progress, not for the imports queued behind it (#56)', () => {
+  const out = run(cache('require-first'), [...medium, small[0]], { PROBE_REQUIRE_LAST: '1' }, true);
+  assert.deepEqual(out.errors, {});
+  assert.deepEqual(out.written, [medium[0], small[0], medium[1], medium[2]]);
+});
+
+test('a relay worker that dies fails the imports it holds as one failure, and the host transforms them', () => {
+  const cacheDir = cache('relay-died');
+  const out = run(cacheDir, [...medium, ...small], { PROBE_STOP_RELAY: '1' }, true);
+  assert.deepEqual(out.errors, {});
+  const lines = warnings(out.stderr);
+  assert.ok(lines.length >= 2, out.stderr);
+  for (const line of lines)
+    assert.match(
+      line,
+      /^light: transform process failed \(relay exited with code 1\); transforming \S+ in the host\n$/,
+    );
+  const reference = cache('relay-died-reference');
+  run(reference, [...medium, ...small], {}, true);
+  assert.deepEqual(entries(cacheDir), entries(reference));
+});
+
+test('importers of one file share its transform: one failure counted, an error object each, with its stack', () => {
+  const broken = fileURLToPath(new URL('./fixtures/isolate/ext/broken.ts', import.meta.url));
+  const failed = run(cache('shared-error'), [broken, broken], {}, true);
+  assert.match(failed.errors[broken], /Unexpected token/);
+  assert.equal(failed.distinctErrors, 2);
+  assert.deepEqual(failed.stacks, [true, true]);
+  const out = run(
+    cache('shared-failure'),
+    [small[0], small[0]],
+    { PROBE_CHILD_NODE_OPTIONS: '--light-no-such-flag' },
+    true,
+  );
+  assert.deepEqual(out.errors, {});
+  assert.equal(warnings(out.stderr).length, 1, out.stderr);
+});

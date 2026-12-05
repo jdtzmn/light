@@ -85,6 +85,13 @@ test('static imports evaluate in Pi’s order while their transforms are awaited
   for (const who of ['A', 'B']) assert.deepEqual(out.order[who], out.order.pi, who);
 });
 
+test('a session closed while its import awaits a cold transform evaluates nothing more (#56)', () => {
+  assert.equal(out.closedDuringLoad.errors.length, 1);
+  assert.match(out.closedDuringLoad.errors[0], /session closed while .*cold\.ts was loading/);
+  assert.equal(out.closedDuringLoad.ran, false);
+  assert.deepEqual(out.closedDuringLoad.liveSessions, []);
+});
+
 test('session loads go through the per-session registry', () => {
   for (const sid of ['A', 'B']) {
     for (const file of [...FIXTURES, 'lib/describe.cjs', 'lib/word.mjs'])
