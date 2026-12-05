@@ -883,6 +883,8 @@ all_hosts!(
     hosts_exit_when_lightd_is_killed_and_light_restarts_it,
     cli_new_detach_key_and_attach,
     final_burst_reaches_the_terminal,
+    detaching_relays_the_hosts_last_bytes,
+    detaching_proceeds_when_the_host_does_not_answer,
     sessions_are_numbered_and_resolved_by_reference,
     lightd_exits_after_its_last_session,
     light_starts_lightd_and_numbering_restarts_with_it,
@@ -1106,8 +1108,21 @@ impl Pty {
     }
 
     fn spawn_light(&self, light: &Path, daemon: &Daemon, args: &[&str], id_fd: Option<RawFd>) -> Child {
+        self.spawn_with_env(light, daemon, args, id_fd, &[])
+    }
+
+    /// `light` with `env` added; it passes its environment on to the session it creates.
+    fn spawn_with_env(
+        &self,
+        light: &Path,
+        daemon: &Daemon,
+        args: &[&str],
+        id_fd: Option<RawFd>,
+        env: &[(&str, &str)],
+    ) -> Child {
         let mut command = Command::new(light);
         Daemon::environment(&mut command, &daemon.dir, &daemon.model)
+            .envs(env.iter().copied())
             .current_dir(&daemon.dir)
             .args(args)
             .stdin(self.slave.try_clone().unwrap())
@@ -1351,6 +1366,36 @@ fn final_burst_reaches_the_terminal(model: &str) {
     // Line by line, as on a terminal the session ran on directly. A dedicated host's own PTY already adds a `\r`.
     let lines = format!("{}\r\n<burst-end>\r\n", "x".repeat(65536));
     pty.wait_until("the burst", |output| output.replace("\r\r\n", "\r\n").contains(&lines));
+}
+
+/// Detaching asks the host first, so what it writes to leave the screen tidy (#63) reaches the client before it
+/// lets go.
+fn detaching_relays_the_hosts_last_bytes(model: &str) {
+    let daemon = Daemon::start(model);
+    let mut pty = Pty::open();
+    let client = pty.spawn(&daemon, &[], None);
+    pty.wait_for("ready size 77x22");
+    pty.type_keys(b"\x1cd");
+    let output = finish(client);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    pty.wait_until("the host's detach bytes", |output| output.contains("[detached]"));
+}
+
+/// A host that never answers `detach` delays it by no more than DETACH_TIMEOUT: `light` still detaches.
+fn detaching_proceeds_when_the_host_does_not_answer(model: &str) {
+    let daemon = Daemon::start(model);
+    let mut pty = Pty::open();
+    let light = Path::new(env!("CARGO_BIN_EXE_light"));
+    let client = pty.spawn_with_env(light, &daemon, &[], None, &[("STUB_IGNORE_DETACH", "1")]);
+    pty.wait_for("ready size 77x22");
+    pty.type_keys(b"\x1cd");
+    let started = Instant::now();
+    let output = finish(client);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let waited = started.elapsed();
+    assert!(waited >= Duration::from_millis(900), "detached after {waited:?}");
+    let sessions = daemon.list();
+    assert_eq!(sessions[0]["attached"], false, "{sessions:?}");
 }
 
 #[test]

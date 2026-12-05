@@ -104,6 +104,9 @@ export default function setup() {
         } else if (op === 'wake') {
           state.renderer = 'awake';
           say('[woke]');
+        } else if (op === 'detach') {
+          say('[detached]');
+          if (process.env.STUB_IGNORE_DETACH) return new Promise(() => {});
         } else if (op === 'focus' && process.env.STUB_REFUSE_FOCUS) {
           return { ok: false, reason: 'focus refused by stub' };
         }

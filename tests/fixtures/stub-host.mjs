@@ -5,6 +5,7 @@
 // stream before it starts, and ends quietly if another session has the file. STUB_PROGRESS=a,b reports those
 // extension loads on `events` requests and then writes nothing until input; input `late` reports one more, silently.
 // STUB_WARNING=text is a warning on every `events` request. STUB_IGNORE_QUIT=1 acknowledges `quit` and keeps running.
+// A `detach` writes `[detached]`; STUB_IGNORE_DETACH=1 then never answers it.
 import net from 'node:net';
 
 const control = process.env.LIGHT_HOST_CONTROL;
@@ -55,6 +56,9 @@ const server = net.createServer(socket => {
     } else if (op === 'wake') {
       state.renderer = 'awake';
       say('[woke]');
+    } else if (op === 'detach') {
+      say('[detached]');
+      if (process.env.STUB_IGNORE_DETACH) return;
     } else if (op === 'focus' && process.env.STUB_REFUSE_FOCUS) {
       socket.end(`${JSON.stringify({ ok: false, reason: 'focus refused by stub' })}\n`);
       return;

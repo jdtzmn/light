@@ -46,6 +46,9 @@ parentPort.on('message', message => {
   } else if (op === 'wake') {
     state.renderer = 'awake';
     say('[woke]');
+  } else if (op === 'detach') {
+    say('[detached]');
+    if (process.env.STUB_IGNORE_DETACH) return;
   } else if (op === 'focus' && process.env.STUB_REFUSE_FOCUS) {
     return parentPort.postMessage({
       type: 'reply',

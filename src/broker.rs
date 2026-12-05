@@ -37,6 +37,8 @@ pub const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
 const IO_CHUNK: usize = 16 * 1024;
 /// How long a broker that has had a session lingers with no sessions and no clients before it exits.
 const IDLE_EXIT: Duration = Duration::from_secs(3);
+/// How long a detach waits for the host to park Pi's cursor below its UI before releasing anyway.
+const DETACH_TIMEOUT: Duration = Duration::from_secs(1);
 static STOP_REQUESTS: AtomicUsize = AtomicUsize::new(0);
 
 type ClientId = u64;
@@ -154,6 +156,10 @@ enum Action {
         overflow: bool,
     },
     Control,
+    /// The writer is leaving: the host's answer orders its last bytes (the cursor move) before the release.
+    Detach {
+        deadline: Instant,
+    },
     Quit,
 }
 
@@ -1052,10 +1058,26 @@ impl Broker {
             return Err("stale attachment epoch".into());
         }
         let same = session.writer.is_some_and(|writer| writer.client == client);
+        if same && session.quit.is_none() {
+            let action = Action::Detach {
+                deadline: Instant::now() + DETACH_TIMEOUT,
+            };
+            // A host that is starting or busy with other work cannot be asked; detach without the cursor move.
+            let session = self.sessions.get_mut(&slot).unwrap();
+            if session.start(Some(client), action, "detach").is_ok() {
+                return Ok(());
+            }
+        }
+        self.finish_detach(slot, client);
+        Ok(())
+    }
+
+    fn finish_detach(&mut self, slot: SessionId, client: ClientId) {
+        let session = &self.sessions[&slot];
+        let same = session.writer.is_some_and(|writer| writer.client == client);
         let reply = json!({"op":"ok","id":session.id});
         self.release(slot, (!same).then_some("detached"));
         self.send(client, reply);
-        Ok(())
     }
 
     fn control(&mut self, client: ClientId, frame: &Value, op: &'static str) -> Result<(), String> {
@@ -1248,11 +1270,16 @@ impl Broker {
             let Some(work) = session.work.as_ref() else { continue };
             let result = match work.result.try_recv() {
                 Ok(result) => result,
-                Err(TryRecvError::Empty) => continue,
+                Err(TryRecvError::Empty) => match work.action {
+                    Action::Detach { deadline } if Instant::now() >= deadline => {
+                        Err(io::Error::new(io::ErrorKind::TimedOut, "host did not answer"))
+                    }
+                    _ => continue,
+                },
                 Err(TryRecvError::Disconnected) => Err(io::Error::other("host control stopped")),
             };
             // Drain bytes written synchronously by redraw before assigning its output to the new epoch.
-            if matches!(work.action, Action::Attach { .. }) {
+            if matches!(work.action, Action::Attach { .. } | Action::Detach { .. }) {
                 self.drain_pty(slot);
             }
             self.complete(slot, result);
@@ -1354,6 +1381,11 @@ impl Broker {
             let _ = session.start(None, Action::Control, "wake");
         }
         let Some(id) = work.client else { return };
+        if matches!(work.action, Action::Detach { .. }) {
+            // The host's bytes are queued to the client ahead of this; its answer, good or bad, ends the wait.
+            self.finish_detach(slot, id);
+            return;
+        }
         let Some(client) = self.clients.get_mut(&id) else {
             return;
         };
@@ -1400,7 +1432,7 @@ impl Broker {
                 let info = session.info("ok");
                 self.send(id, info);
             }
-            Action::Quit => {}
+            Action::Detach { .. } | Action::Quit => {}
         }
     }
 
