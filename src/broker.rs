@@ -1448,7 +1448,7 @@ impl Broker {
                 if let Some(writer) = session.writer {
                     self.output(
                         writer,
-                        b"light: could not launch Pi host: worker host did not start\r\n",
+                        b"light: could not launch Pi host: worker host exited before the session started\r\n",
                     );
                 }
                 self.finish(slot, code);

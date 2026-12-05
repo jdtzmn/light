@@ -170,9 +170,19 @@ impl Shard {
             let deadline = Instant::now() + SPAWN_TIMEOUT;
             let result = handshake(&control, &id, &request, deadline);
             let failed = result.is_err();
+            let timed_out = matches!(&result, Err(error) if error.kind() == io::ErrorKind::TimedOut);
             if sender.send(result).is_err() || failed {
                 let kill = json!({"op":"kill", "session":id});
-                let _ = host::exchange_by(&control, &kill, Instant::now() + SPAWN_TIMEOUT);
+                // A spawn that timed out may still reach the host after this kill, which then finds no session.
+                for retry in 0..if timed_out { 3 } else { 1 } {
+                    if retry > 0 {
+                        thread::sleep(Duration::from_secs(1));
+                    }
+                    match host::exchange_by(&control, &kill, Instant::now() + SPAWN_TIMEOUT) {
+                        Ok(reply) if reply["ok"] != true => continue,
+                        _ => break,
+                    }
+                }
             }
         })?;
         Ok(receiver)

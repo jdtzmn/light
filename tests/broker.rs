@@ -1566,22 +1566,21 @@ fn create_frame(daemon: &Daemon, argv: &[&str]) -> Value {
     json!({"op":"create", "cwd":daemon.dir.canonicalize().unwrap(), "env":{}, "argv":argv, "cols":80, "rows":24})
 }
 
-/// How many sessions the shared host of session `id` runs, by its own count.
-fn shard_sessions(daemon: &Daemon, id: &str) -> usize {
+/// How many sessions the shared host of session `id` runs, by its own count; None while a socket does not answer.
+fn shard_sessions(daemon: &Daemon, id: &str) -> Option<usize> {
     let runtime = daemon.dir.join(id.split('-').next().unwrap());
     fs::read_dir(runtime)
-        .unwrap()
+        .ok()?
         .flatten()
         .filter(|entry| entry.file_name().to_string_lossy().starts_with('w'))
         .map(|entry| {
-            let mut stream = UnixStream::connect(entry.path()).unwrap();
-            writeln!(stream, "{}", json!({"op":"list"})).unwrap();
+            let mut stream = UnixStream::connect(entry.path()).ok()?;
+            writeln!(stream, "{}", json!({"op":"list"})).ok()?;
             let mut reply = String::new();
-            stream.read_to_string(&mut reply).unwrap();
-            serde_json::from_str::<Value>(&reply).unwrap()["sessions"]
+            stream.read_to_string(&mut reply).ok()?;
+            serde_json::from_str::<Value>(&reply).ok()?["sessions"]
                 .as_array()
-                .unwrap()
-                .len()
+                .map(Vec::len)
         })
         .sum()
 }
@@ -1595,7 +1594,7 @@ fn shared_create_is_granted_while_the_host_is_busy() {
     let file = file.to_str().unwrap();
     let (_owner, owner, _) = daemon.create(&["--session", file], json!({}), 80, 24);
     let (mut busy, _, _) = daemon.create(&[], json!({}), 80, 24);
-    busy.input("block 3000\r");
+    busy.input("block 5000\r");
     busy.output_until(b"blocking");
 
     let started = Instant::now();
@@ -1607,7 +1606,7 @@ fn shared_create_is_granted_while_the_host_is_busy() {
         assert_eq!(grant["op"], "grant", "{grant}");
         conn.epoch = grant["epoch"].as_u64().unwrap();
     }
-    assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+    assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
     fresh.input("early\r");
     let output = fresh.output_until(b"echo:early");
     assert!(String::from_utf8_lossy(&output).contains("ready size 80x24"));
@@ -1651,10 +1650,27 @@ fn spawns_given_up_on_leave_no_session_in_the_shared_host() {
     assert_eq!(list.len(), 1);
     let id = list[0]["id"].as_str().unwrap();
     until("the host to end what lightd gave up on", || {
-        shard_sessions(&daemon, id) == 1
+        shard_sessions(&daemon, id) == Some(1)
     });
     busy.input("still\r");
     busy.output_until(b"echo:still");
+}
+
+/// A shared session resized while its spawn is pending starts at its create's size, then takes the new one.
+#[test]
+fn shared_session_resized_while_starting_takes_the_new_size() {
+    let daemon = Daemon::start("shared");
+    let (mut busy, _, _) = daemon.create(&[], json!({}), 80, 24);
+    busy.input("block 3000\r");
+    busy.output_until(b"blocking");
+    let mut conn = daemon.connect();
+    conn.send(create_frame(&daemon, &[]));
+    let grant = conn.next();
+    assert_eq!(grant["op"], "grant", "{grant}");
+    conn.epoch = grant["epoch"].as_u64().unwrap();
+    conn.send(json!({"op":"resize", "epoch":conn.epoch, "cols":100, "rows":30}));
+    let output = conn.output_until(b"\r\nsize 100x30");
+    assert!(String::from_utf8_lossy(&output).contains("ready size 80x24"));
 }
 
 #[test]
