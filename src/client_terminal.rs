@@ -12,8 +12,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
-const RESET: &[u8] =
-    b"\x1b[<16u\x1b[=0;1u\x1b[>4;0m\x1b[?2004;1000;1002;1003;1004;1006l\x1b[?1049l\x1b[?2031l\x1b[?7;25h";
+const RESET: &[u8] = b"\x1b[<16u\x1b[=0;1u\x1b[>4;0m\x1b[?2004;1000;1002;1003;1004;1006l\x1b[?2031l\x1b[?7;25h";
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 static STOP: AtomicI32 = AtomicI32::new(0);
 static RESIZE: AtomicBool = AtomicBool::new(true);
@@ -137,10 +136,13 @@ impl Terminal {
         checked(unsafe { libc::tcgetattr(fd, &mut saved) })?;
         let mut raw = saved;
         unsafe { libc::cfmakeraw(&mut raw) };
+        // As in Node's raw mode, which Pi expects: a bare newline still returns the cursor to column 0.
+        raw.c_oflag = saved.c_oflag | libc::OPOST | libc::ONLCR;
         set_termios(fd, &raw)?;
         Ok(Raw {
             tty: &mut self.0,
             saved,
+            screen: AlternateScreen::default(),
         })
     }
 }
@@ -148,6 +150,7 @@ impl Terminal {
 struct Raw<'a> {
     tty: &'a mut File,
     saved: libc::termios,
+    screen: AlternateScreen,
 }
 
 impl Drop for Raw<'_> {
@@ -158,7 +161,7 @@ impl Drop for Raw<'_> {
         let _ = set_termios(fd, &self.saved);
         let group = unsafe { libc::tcgetpgrp(fd) };
         if group < 0 || group == unsafe { libc::getpgrp() } {
-            let _ = write_until(self.tty, RESET, Duration::from_millis(150), false);
+            let _ = write_until(self.tty, &self.screen.reset(), Duration::from_millis(150), false);
         }
     }
 }
@@ -192,10 +195,11 @@ pub(super) fn run(
     install_signals()?;
     socket.set_nonblocking(true)?;
     let result = {
-        let raw = tty.raw()?;
+        let mut raw = tty.raw()?;
         Relay {
             socket,
             tty: raw.tty,
+            screen: &mut raw.screen,
             size,
             epoch,
             frame_started: None,
@@ -227,6 +231,7 @@ pub(super) fn interrupted() -> Option<u8> {
 struct Relay<'a> {
     socket: UnixStream,
     tty: &'a mut File,
+    screen: &'a mut AlternateScreen,
     size: Size,
     epoch: u64,
     frame_started: Option<Instant>,
@@ -278,6 +283,60 @@ impl DetachKey {
     }
 }
 
+/// Whether the session's output has left the terminal on the alternate screen, and by which mode: the last
+/// `CSI ? Pm h/l` naming mode 47, 1047 or 1049, followed across output frames.
+#[derive(Default)]
+struct AlternateScreen {
+    on: Option<u16>,
+    escape: bool,
+    /// The parameter and intermediate bytes of the control sequence being read.
+    sequence: Option<Vec<u8>>,
+}
+
+impl AlternateScreen {
+    fn feed(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            if byte == 0x1b {
+                self.escape = true;
+                self.sequence = None;
+            } else if std::mem::take(&mut self.escape) {
+                self.sequence = (byte == b'[').then(Vec::new);
+            } else if let Some(sequence) = self.sequence.as_mut() {
+                match byte {
+                    // Too long to be a mode change.
+                    0x20..=0x3f if sequence.len() >= 64 => self.sequence = None,
+                    0x20..=0x3f => sequence.push(byte),
+                    0x40..=0x7e => {
+                        if matches!(byte, b'h' | b'l')
+                            && let Some(modes) = sequence.strip_prefix(b"?")
+                            && let Some(mode) = modes
+                                .split(|&b| b == b';')
+                                .filter_map(|mode| std::str::from_utf8(mode).ok()?.parse().ok())
+                                .rfind(|mode| matches!(mode, 47 | 1047 | 1049))
+                        {
+                            self.on = (byte == b'h').then_some(mode);
+                        }
+                        self.sequence = None;
+                    }
+                    // CAN and SUB cancel the sequence; other controls run inside it.
+                    0x18 | 0x1a => self.sequence = None,
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// What restores the terminal after the session. Leaving the alternate screen by 1049 also restores the
+    /// cursor, so it is sent only if the session is still there.
+    fn reset(&self) -> Vec<u8> {
+        let mut reset = RESET.to_vec();
+        if let Some(mode) = self.on {
+            reset.extend(format!("\x1b[?{mode}l").as_bytes());
+        }
+        reset
+    }
+}
+
 impl Relay<'_> {
     fn run(mut self) -> io::Result<u8> {
         loop {
@@ -311,7 +370,11 @@ impl Relay<'_> {
                         .map_err(|_| super::protocol("invalid base64 output"))?;
                     // Dropping the spinner erases it, so it never mixes with Pi's screen.
                     self.spinner = None;
-                    write_until(self.tty, &bytes, IO_TIMEOUT, true)?;
+                    // Only what reached the terminal counts as its state.
+                    let mut written = 0;
+                    let result = write_counted(self.tty, &bytes, IO_TIMEOUT, true, &mut written);
+                    self.screen.feed(&bytes[..written]);
+                    result?;
                 }
                 // A new session's extension starting, before its first output.
                 Some("progress") => {
@@ -417,7 +480,18 @@ impl Read for Relay<'_> {
     }
 }
 
-fn write_until(fd: &mut (impl Write + AsRawFd), mut bytes: &[u8], timeout: Duration, stop: bool) -> io::Result<()> {
+fn write_until(fd: &mut (impl Write + AsRawFd), bytes: &[u8], timeout: Duration, stop: bool) -> io::Result<()> {
+    write_counted(fd, bytes, timeout, stop, &mut 0)
+}
+
+/// write_until, adding to `written` what was written, also when it fails partway.
+fn write_counted(
+    fd: &mut (impl Write + AsRawFd),
+    mut bytes: &[u8],
+    timeout: Duration,
+    stop: bool,
+    written: &mut usize,
+) -> io::Result<()> {
     let deadline = Instant::now() + timeout;
     while !bytes.is_empty() {
         if stop {
@@ -428,7 +502,10 @@ fn write_until(fd: &mut (impl Write + AsRawFd), mut bytes: &[u8], timeout: Durat
         }
         match fd.write(bytes) {
             Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-            Ok(count) => bytes = &bytes[count..],
+            Ok(count) => {
+                *written += count;
+                bytes = &bytes[count..];
+            }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => poll(&mut [poll_fd(fd, libc::POLLOUT)])?,
             Err(e) => return Err(e),
@@ -473,7 +550,49 @@ fn checked(result: libc::c_int) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::DetachKey;
+    use super::{AlternateScreen, DetachKey};
+
+    #[test]
+    fn alternate_screen_follows_mode_changes_split_across_frames() {
+        let mut screen = AlternateScreen::default();
+        screen.feed(b"text\x1b[?2004h\x1b[?10");
+        assert_eq!(screen.on, None);
+        screen.feed(b"49h");
+        assert_eq!(screen.on, Some(1049), "a mode change split across frames");
+        screen.feed(b"\x1b[?2004;1049");
+        screen.feed(b"l");
+        assert_eq!(screen.on, None, "a mode among others");
+        for (mode, on) in [
+            (&b"\x1b[?1047h"[..], Some(1047)),
+            (b"\x1b[?47l", None),
+            (b"\x1b[?47h", Some(47)),
+            (b"\x1b[?01049h", Some(1049)),
+        ] {
+            screen.feed(mode);
+            assert_eq!(screen.on, on, "{mode:?}");
+        }
+        screen.feed(b"\x1b[1049l\x1b[?10491l\x1b]0;?1049l\x07\x1b[?1049\x18l");
+        assert_eq!(
+            screen.on,
+            Some(1049),
+            "not DEC private, other modes, text and cancelled sequences leave it alone"
+        );
+        screen.feed(b"\x1b[?1049\x1b[?1049l");
+        assert_eq!(screen.on, None, "an escape restarts the sequence");
+    }
+
+    #[test]
+    fn reset_leaves_the_alternate_screen_only_if_the_session_is_on_it() {
+        let mut screen = AlternateScreen::default();
+        screen.feed(b"To resume this session:\n");
+        assert_eq!(screen.reset(), super::RESET, "the normal screen keeps its cursor");
+        screen.feed(b"\x1b[?1049h\x1b[2J");
+        assert!(screen.reset().ends_with(b"\x1b[?1049l"));
+        screen.feed(b"\x1b[?1049l\x1b[?1047h");
+        assert!(screen.reset().ends_with(b"\x1b[?1047l"), "by the mode it entered with");
+        screen.feed(b"\x1b[?1047l");
+        assert_eq!(screen.reset(), super::RESET);
+    }
 
     #[test]
     fn detach_key_forwards_everything_else() {

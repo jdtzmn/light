@@ -32,13 +32,14 @@ export async function createAdapter(target, sandbox, diagnostics, cleanup) {
   const light = resolve(process.env.LIGHT_TEST_LIGHT ?? resolve(repo, 'target/debug/light'));
   const lightd = resolve(process.env.LIGHT_TEST_LIGHTD ?? resolve(repo, 'target/debug/lightd'));
   assert.ok(existsSync(light) && existsSync(lightd), `build both binaries first: ${light}, ${lightd}`);
+  // dedicated (lightd's default), worker or shared; light warns when it asks for another model than lightd runs.
+  const model = process.env.LIGHT_HOST_MODEL ? { LIGHT_HOST_MODEL: process.env.LIGHT_HOST_MODEL } : {};
   const env = {
     ...sandbox.env,
     LIGHT_NODE: process.execPath,
     ...hostScripts,
     LIGHT_PI_HOST: resolve(process.env.LIGHT_PI_HOST ?? hostScripts.LIGHT_PI_HOST),
-    // dedicated (lightd's default), worker or shared
-    ...(process.env.LIGHT_HOST_MODEL ? { LIGHT_HOST_MODEL: process.env.LIGHT_HOST_MODEL } : {}),
+    ...model,
   };
   const daemon = spawn(lightd, [], { env, cwd: sandbox.root, stdio: ['ignore', 'pipe', 'pipe'] });
   let brokerOutput = '',
@@ -96,7 +97,7 @@ export async function createAdapter(target, sandbox, diagnostics, cleanup) {
   return {
     async open(slot, label) {
       const before = new Set((await list()).map(item => item.id));
-      const tty = start(label, light, slot.args, slot);
+      const tty = start(label, light, slot.args, { ...slot, env: { ...slot.env, ...model } });
       const item = await eventually(`${label}: unique light slot`, async () =>
         (await list()).find(entry => !before.has(entry.id)),
       );
@@ -135,7 +136,10 @@ export async function createAdapter(target, sandbox, diagnostics, cleanup) {
       await waitStatus(live, 'writer detached', value => value.attached === false || value.attachment === 'detached');
     },
     async reattach(live) {
-      live.tty = start(`${live.label}-reattach`, light, ['attach', live.id], live.slot);
+      live.tty = start(`${live.label}-reattach`, light, ['attach', live.id], {
+        ...live.slot,
+        env: { ...live.slot.env, ...model },
+      });
       await waitStatus(live, 'writer attached', value => value.attached === true || value.attachment === 'attached');
     },
     async nap(live) {

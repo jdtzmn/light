@@ -863,6 +863,7 @@ all_hosts!(
     sigterm_quits_hosts_and_removes_socket,
     hosts_exit_when_lightd_is_killed_and_light_restarts_it,
     cli_new_detach_key_and_attach,
+    final_burst_reaches_the_terminal,
     sessions_are_numbered_and_resolved_by_reference,
     lightd_exits_after_its_last_session,
     light_starts_lightd_and_numbering_restarts_with_it,
@@ -1111,15 +1112,19 @@ impl Pty {
     }
 
     fn wait_for(&self, token: &str) {
+        self.wait_until(token, |output| output.contains(token));
+    }
+
+    fn wait_until(&self, what: &str, done: impl Fn(&str) -> bool) {
         let deadline = Instant::now() + WAIT;
         loop {
             let output = String::from_utf8_lossy(&self.output.lock().unwrap()).into_owned();
-            if output.contains(token) {
+            if done(&output) {
                 return;
             }
             assert!(
                 Instant::now() < deadline,
-                "timed out waiting for {token}; the terminal shows {output:?}"
+                "timed out waiting for {what}; the terminal shows {output:?}"
             );
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -1312,6 +1317,21 @@ fn cli_new_detach_key_and_attach(model: &str) {
     pty.type_keys(b"exit 3\r");
     assert_eq!(finish(client).status.code(), Some(3));
     assert!(find(&daemon.list(), &id).is_none());
+}
+
+/// A session's last bytes, written just before its host exits (as Pi's resume hint is, #52), all reach the
+/// user's terminal before `light` exits.
+fn final_burst_reaches_the_terminal(model: &str) {
+    let daemon = Daemon::start(model);
+    let mut pty = Pty::open();
+    let client = pty.spawn(&daemon, &[], None);
+    pty.wait_for("ready size 77x22");
+    pty.type_keys(b"burst 65536\r");
+    let output = finish(client);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    // Line by line, as on a terminal the session ran on directly. A dedicated host's own PTY already adds a `\r`.
+    let lines = format!("{}\r\n<burst-end>\r\n", "x".repeat(65536));
+    pty.wait_until("the burst", |output| output.replace("\r\r\n", "\r\n").contains(&lines));
 }
 
 #[test]

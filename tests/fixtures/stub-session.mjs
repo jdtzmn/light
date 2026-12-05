@@ -82,7 +82,10 @@ process.stdin.on('data', chunk => {
     const [command, arg] = line.split(' ');
     line = '';
     if (command === 'exit') process.exit(Number(arg));
-    else if (command === 'late') parentPort.postMessage({ type: 'progress', index: 3, name: 'late' });
+    else if (command === 'burst') {
+      process.stdout.write(`${'x'.repeat(Number(arg))}\n<burst-end>\n`);
+      process.exit(0);
+    } else if (command === 'late') parentPort.postMessage({ type: 'progress', index: 3, name: 'late' });
     else if (command === 'env') {
       const env = Object.fromEntries(
         Object.entries(process.env).filter(

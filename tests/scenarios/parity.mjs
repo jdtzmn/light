@@ -20,6 +20,15 @@ const question = screen => screen.rows.some(row => /FIXTURE-QUESTION/.test(row))
 export const markerFor = (seed, name) =>
   `S${createHash('sha256').update(`${seed}:${name}`).digest('hex').slice(0, 10)}`;
 
+// The sandbox root differs per run; replace its random suffix in place so columns do not shift.
+export function normalize(screen, root) {
+  const placeholder = root.replace(/[^-]{6}$/, 'XXXXXX');
+  const rows = screen.rows.map(row =>
+    row.replaceAll(`/private${root}`, `/private${placeholder}`).replaceAll(root, placeholder),
+  );
+  return { ...screen, rows };
+}
+
 export function assertIndependentScreen(screen, forbidden) {
   assert.ok(!screen.rows.some(row => row.includes(forbidden)), `misrouted ${forbidden} in terminal cells`);
 }
@@ -113,6 +122,17 @@ export const scenarios = {
     assert.ok(!b.history().some(entry => entry.type === 'message' && text(entry.message).includes(aMarker)));
     await quit(adapter, bLive, b);
     return { aResult, bResult, bFollowup };
+  },
+
+  // #52: after /quit, Pi's resume hint stays on screen with the cursor below it, where the shell's prompt goes.
+  async 'quit-and-resume'(sandbox, adapter) {
+    const slot = sandbox.session('A');
+    const marker = markerFor(sandbox.seed, 'quit');
+    const live = await open(adapter, slot, 'A');
+    await typeAndSubmit(live.tty, `fixture fast ${marker}`);
+    const { turn } = await completed(slot, live.tty, 'fast', marker, sandbox.profile);
+    await quit(adapter, live, slot);
+    return { turn, screen: normalize(live.tty.cells(), sandbox.root) };
   },
 
   // M13, M14, M17: the provider and JSONL advance before any wake request.

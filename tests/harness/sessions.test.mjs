@@ -118,7 +118,38 @@ function prompts(file) {
     .map(({ message: { content } }) => (typeof content === 'string' ? content : content[0].text));
 }
 
+// Every way a user ends Pi prints how to resume as its last bytes (#52), the way stock Pi does for the same session.
+const quits = { '/quit': '/quit\r', 'Ctrl+D': '\x04', 'double Ctrl+C': '\x03\x03' };
+
+// The last two non-empty rows above the cursor once the terminal exits, where the shell's prompt comes next: the
+// resume hint and its command.
+async function quitWith(tty, keys) {
+  await ready(tty);
+  tty.write(keys);
+  assert.deepEqual(await tty.waitForExit(slow), { exitCode: 0, signal: 0 });
+  const { rows, cursor } = tty.screen();
+  return rows
+    .slice(0, cursor[1])
+    .map(row => row.trimEnd())
+    .filter(Boolean)
+    .slice(-2);
+}
+
 for (const hostModel of models) {
+  for (const [name, keys] of Object.entries(quits)) {
+    test(`${hostModel}: ${name} prints how to resume the session, as stock pi does`, async t => {
+      const w = world(t, hostModel);
+      const tty = w.light([]);
+      await say(tty, 'Bye');
+      const hosted = await quitWith(tty, keys);
+      const [file] = w.files();
+      const { id } = readJsonl(file)[0];
+      const stock = await quitWith(w.pi(['--session', id]), keys);
+      assert.equal(stock[1], `pi --session ${id}`);
+      assert.deepEqual(hosted, stock);
+    });
+  }
+
   test(`${hostModel}: light -c continues the last session and light -r resumes it`, async t => {
     const w = world(t, hostModel);
     let tty = w.light([]);

@@ -1,5 +1,6 @@
 // Stand-in for host/light-host.mjs in broker tests: a line-oriented terminal program plus the
-// LIGHT_HOST_CONTROL socket with canned replies. Input lines: `exit N`, `env`, `size`, `flood N`, `claim FILE`, `keep FILE`;
+// LIGHT_HOST_CONTROL socket with canned replies. Input lines: `exit N`, `env`, `size`, `flood N`, `burst N` (N bytes and a
+// marker on bare newlines, as Pi prints its resume hint, then exit), `claim FILE`, `keep FILE`;
 // anything else is echoed back as `echo:<line>`. Like Pi's host, it claims its `--session FILE` on its `events`
 // stream before it starts, and ends quietly if another session has the file. STUB_PROGRESS=a,b reports those
 // extension loads on `events` requests and then writes nothing until input; input `late` reports one more, silently.
@@ -83,7 +84,10 @@ process.stdin.on('data', chunk => {
     const [command, arg] = line.split(' ');
     line = '';
     if (command === 'exit') process.exit(Number(arg));
-    else if (command === 'late') {
+    else if (command === 'burst') {
+      process.stdout.write(`${'x'.repeat(Number(arg))}\n<burst-end>\n`);
+      process.exit(0);
+    } else if (command === 'late') {
       for (const socket of events) socket.write(`${JSON.stringify({ progress: { index: 3, name: 'late' } })}\n`);
     } else if (command === 'env') {
       const env = Object.fromEntries(

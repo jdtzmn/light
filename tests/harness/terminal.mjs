@@ -115,7 +115,8 @@ export function terminal(command, args, { cwd, env }) {
         { diagnostic, ...options },
       );
     },
-    waitForExit: () => eventually('PTY exit and terminal drain', () => pending === 0 && exit, { diagnostic }),
+    waitForExit: options =>
+      eventually('PTY exit and terminal drain', () => pending === 0 && exit, { diagnostic, ...options }),
     async dispose() {
       if (!exit) {
         try {
