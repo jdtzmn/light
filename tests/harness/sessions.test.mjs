@@ -19,7 +19,7 @@ const models = (process.env.LIGHT_TEST_MODELS ?? 'dedicated,worker,shared').spli
 // Pi takes seconds to start on a loaded machine.
 const slow = { ms: 60000 };
 
-function world(t, hostModel) {
+function world(t, hostModel, extraEnv = {}) {
   const root = mkdtempSync('/tmp/light-s-');
   const home = join(root, 'home');
   const agent = join(home, '.pi/agent');
@@ -49,6 +49,7 @@ function world(t, hostModel) {
     LIGHT_NODE: process.execPath,
     LIGHT_HOST_MODEL: hostModel,
     ...hostScripts,
+    ...extraEnv,
   };
   const ttys = [];
   const open = (command, args) => {
@@ -56,16 +57,22 @@ function world(t, hostModel) {
     ttys.push(tty);
     return tty;
   };
-  const run = async (...args) => (await exec(light, args, { env, cwd: project, timeout: 10000 })).stdout;
+  const run = async (...args) => (await exec(light, args, { env, cwd: project, timeout: 20000 })).stdout;
   const list = async () => JSON.parse(await run('ls', '--json')).sessions;
   t.after(async () => {
-    for (const tty of ttys) await tty.dispose();
-    const sessions = await list().catch(() => []);
-    for (const { id } of sessions) await run('kill', id).catch(() => {});
-    rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+    const errors = [];
+    try {
+      for (const tty of ttys) await tty.dispose();
+      const sessions = await list().catch(() => []);
+      for (const { id } of sessions) await run('kill', id).catch(error => errors.push(error));
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+    }
+    if (errors.length) throw new AggregateError(errors, 'teardown could not kill every session');
   });
   return {
     root,
+    run,
     list,
     light: args => open(light, args),
     pi: args => open(process.execPath, [stockPi, ...args]),
@@ -205,6 +212,20 @@ for (const hostModel of models) {
     await shows(tty, 'Five-complete');
     assert.ok(!tty.screen().rows.some(row => row.includes('Six-complete')));
     await quit(tty);
+  });
+
+  // A shared session's forced quit is a message to its shard, which a blocked shard never reads.
+  const blocksShard = hostModel === 'shared' && 'a busy Pi blocks its whole shard';
+  test(`${hostModel}: light kill forces a Pi that will not quit and reports it`, { skip: blocksShard }, async t => {
+    const w = world(t, hostModel, { PI_TEST_SHUTDOWN: 'hang' });
+    await ready(w.light([]));
+    const [{ id }] = await w.list();
+    const start = performance.now();
+    // lightd forces the quit after 5 s; the client used to give up first.
+    const reply = JSON.parse(await w.run('kill', id));
+    assert.equal(reply.forced, true, JSON.stringify(reply));
+    assert.ok(performance.now() - start >= 4900, `forced only after the quit timeout: ${performance.now() - start}ms`);
+    assert.deepEqual(await w.list(), []);
   });
 
   test(`${hostModel}: history survives a lightd restart`, async t => {

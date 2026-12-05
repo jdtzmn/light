@@ -32,7 +32,8 @@ const INPUT_LIMIT: usize = 512 * 1024;
 const OUTPUT_LIMIT: usize = 1024 * 1024;
 const REDRAW_LIMIT: usize = 512 * 1024;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
-const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a session gets to quit gracefully before lightd kills it.
+pub const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
 const IO_CHUNK: usize = 16 * 1024;
 /// How long a broker that has had a session lingers with no sessions and no clients before it exits.
 const IDLE_EXIT: Duration = Duration::from_secs(3);
