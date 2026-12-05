@@ -85,6 +85,19 @@ export async function installExtensionIsolation({ sessionOf, shared = [], loadin
   );
 
   return {
+    // The extension a stack ([{file, line}], innermost first) is running, named by its npm package or entry
+    // file ({extension, at}); just {at} in a dependency several extensions share; undefined for other code.
+    blame(frames) {
+      const found = vmLoader.blame(frames);
+      if (!found) return undefined;
+      const home = os.homedir();
+      const tilde = file => (file.startsWith(`${home}/`) ? `~${file.slice(home.length)}` : file);
+      const pkg = found.extension && info(found.extension).pkg;
+      return {
+        ...(found.extension && { extension: pkg === 'extension' ? tilde(found.extension) : pkg }),
+        ...(found.at && { at: tilde(found.at) }),
+      };
+    },
     // Ends what the session's extensions left running, then forgets their modules.
     closeSession(sid) {
       const resources = ledger.drain(sid);

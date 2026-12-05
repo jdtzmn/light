@@ -19,6 +19,7 @@ import { PATCHES, patchFileUrl } from './pi-patches.mjs';
 import { installExtensionIsolation } from './isolate/index.mjs';
 import { onLightdGone } from './lifeline.mjs';
 import { installSessionShims } from './session-shims.mjs';
+import { verdict, watchStalls } from './stall-watch.mjs';
 
 const als = new AsyncLocalStorage();
 const current = () => als.getStore();
@@ -170,6 +171,88 @@ const start = await als.run(loading, async () => (await import(entry)).default(a
 // The rest of this module would carry on inside the loading store (the await resumes in it); the host is no session.
 als.enterWith(undefined);
 
+// One session's synchronous work freezes them all: log every stall with the session and extension behind it,
+// keep a per-session tally for status replies, and warn in the session itself when it froze others.
+// A stall is confirmed when two or more of its samples (taken STALL_MS apart) agree; one whose samples disagree
+// (short callbacks from several sessions summed into one stall) is logged as mixed. A long native call
+// (spawnSync, a big sync read) answers a single sample, so it is logged and counted but never warned about: only a
+// confirmed stall of an extension, at least NOTICE_MS long, that froze an awake session is. Nor is a stall over
+// 5 s whose thread ran for under a quarter of it: a suspended process (SIGSTOP, a sleeping laptop) stops the
+// watchdog too, so samples from before the pause confirm a length nobody caused, and a debugger pause answers
+// samples from the paused frame.
+const NOTICE_MS = 250;
+// Per extension and session, so a repeat offender does not fill the chat.
+const NOTICE_INTERVAL_MS = 5 * 60 * 1000;
+// lightd.log gets the first line per cause, then how many more every LOG_INTERVAL_MS.
+const LOG_INTERVAL_MS = 60 * 1000;
+const hostLog = line => realStdio.stderr.get.call(process).write(`shared-host: ${line}\n`);
+const held = new Map();
+const flush = (key, { count, worstMs }) =>
+  count && hostLog(`${key}: ${count} more in the last 60 s${worstMs ? `, worst ${worstMs} ms` : ''}`);
+function logEvery(key, line, ms = 0) {
+  const entry = held.get(key);
+  if (entry) {
+    entry.count++;
+    entry.worstMs = Math.max(entry.worstMs, ms);
+    return;
+  }
+  hostLog(line);
+  const fresh = { count: 0, worstMs: 0 };
+  held.set(key, fresh);
+  setTimeout(() => {
+    held.delete(key);
+    flush(key, fresh);
+  }, LOG_INTERVAL_MS).unref();
+}
+process.on('exit', () => {
+  for (const [key, entry] of held) flush(key, entry);
+});
+const live = state => !state.ended && state.controller?.renderer === 'awake';
+watchStalls({
+  sample: frames => ({ session: current()?.id, ...isolation.blame(frames) }),
+  onStall: ({ ms, cpuMs, samples }) => {
+    const { session, extension, at, confirmed, mixed } = verdict(samples, s => `${s.session}\0${s.extension}`);
+    const state = session && sessions.get(session);
+    const others = [...sessions.values()].filter(other => other !== state && live(other)).length;
+    const who = mixed
+      ? 'several sessions or extensions'
+      : state
+        ? `${extension ? `extension ${extension}` : 'Pi'} in session ${session}`
+        : extension
+          ? `extension ${extension}`
+          : session || at
+            ? 'the host'
+            : 'unknown code';
+    logEvery(
+      `event loop blocked by ${who}`,
+      `event loop blocked ${ms} ms (${cpuMs} ms cpu) by ${who}${mixed ? ` (${samples.length} samples)` : ''}${at ? ` at ${at}` : ''}; ${others} other session(s) waited`,
+      ms,
+    );
+    if (!state) return;
+    state.blocked ??= { count: 0, worstMs: 0 };
+    const blocked = state.blocked;
+    blocked.count++;
+    blocked.worstMs = Math.max(blocked.worstMs, ms);
+    blocked.last = { ms, ...(extension && { extension }), ...(at && { at }) };
+    const descheduled = ms > 5000 && cpuMs < ms / 4;
+    if (!confirmed || !extension || others === 0 || ms < NOTICE_MS || descheduled || state.ended) return;
+    state.warned ??= new Map();
+    const warned = state.warned;
+    if (Date.now() - (warned.get(extension) ?? -Infinity) < NOTICE_INTERVAL_MS) return;
+    warned.set(extension, Date.now());
+    const message = `extension ${extension} blocked the shared Light host for ${ms} ms, freezing ${others} other session${others === 1 ? '' : 's'}.`;
+    // The broker's notice: shown as Pi shows its warnings, held while the session is napped.
+    als.run(state, () => Promise.resolve(state.handle?.dispatch('notice', { text: message })).catch(() => {}));
+  },
+  onError: ({ kind, message }) =>
+    kind === 'hook'
+      ? logEvery('stall sample hook failed', `stall sample hook failed (${message}); that stall is logged unattributed`)
+      : logEvery(
+          'stall attribution unavailable',
+          `stall attribution unavailable (${message}); stalls are logged without their session`,
+        ),
+});
+
 function spawnSession({ session: id, args = [], cwd, env = hostEnv, columns = 80, rows = 24 }) {
   if (typeof id !== 'string' || !id || sessions.has(id)) throw new Error('session id missing or in use');
   if (typeof cwd !== 'string') throw new Error('cwd is required');
@@ -282,7 +365,8 @@ function attach(state, socket) {
 
 async function forward(state, op, request = { op }) {
   try {
-    return await als.run(state, () => state.handle.dispatch(op, request));
+    const reply = await als.run(state, () => state.handle.dispatch(op, request));
+    return state.blocked ? { ...reply, blocked: state.blocked } : reply;
   } catch (error) {
     return { ok: false, renderer: 'exited', activity: 'idle', reason: error.message };
   }

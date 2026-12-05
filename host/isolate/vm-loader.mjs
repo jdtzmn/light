@@ -290,12 +290,38 @@ export const liveSessions = () => [...sessions.keys()];
 // (the importer's scope), everything else for the session's lifetime.
 const transformed = ({ format, native }) => format === 'esm' && !native;
 const scopeOf = (S, file, scope) => (transformed(formatOf(file)) && scope) || S.records;
+// file -> the entries of the extensions whose loads reached it, for blaming a stack on an extension. A dependency
+// several extensions share (one hoisted zod) names none of them.
+const owners = new Map();
+const soleOwner = file => {
+  const set = owners.get(file);
+  return set?.size === 1 ? set.values().next().value : undefined;
+};
+// Adds `from` to the owners of rec's file and of everything it loaded, until nothing changes.
+function claim(rec, from) {
+  if (!owners.has(rec.file)) owners.set(rec.file, new Set());
+  const set = owners.get(rec.file);
+  const size = set.size;
+  for (const owner of from) set.add(owner);
+  if (set.size > size) for (const dep of rec.deps) claim(dep, from);
+}
+// The importer `parent` reached `rec`, fresh or already evaluated (a session evaluates CommonJS and JSON once, so a
+// second extension's require finds the first one's record): parent's owners own rec and its dependencies too.
+function reach(parent, rec) {
+  parent?.deps?.add(rec);
+  claim(rec, owners.get(parent?.file) ?? [rec.owner]);
+}
+// The module whose compile or top-level code is running now: what a stall in a cold import is blamed on.
+let evaluating;
 function newRecord(S, file, parent, records) {
   const m = new Module(file);
   m.filename = file;
   m.paths = Module._nodeModulePaths(path.dirname(file));
   const rec = { file, pkg: infoOf(file)?.pkg ?? 'other', ...formatOf(file), module: m, status: 'loading', parent };
   rec.scope = transformed(rec) ? records : S.records;
+  rec.owner = parent?.owner ?? soleOwner(parent?.file) ?? file;
+  rec.deps = new Set();
+  reach(parent, rec);
   m.require = makeRequire(S, file, rec);
   records.set(file, rec);
   S.evaluated.add(file);
@@ -304,17 +330,35 @@ function newRecord(S, file, parent, records) {
 }
 function run(S, rec, mode) {
   const m = rec.module;
-  const fn = compile(rec.file, mode)(...bindings(S.sid, rec.pkg).list);
-  return fn.call(
-    rec.format === 'cjs' ? m.exports : undefined,
-    m.exports,
-    m.require,
-    m,
-    rec.file,
-    path.dirname(rec.file),
-    specifier => importFrom(S, rec, specifier),
-    specifier => resolveUrl(rec.file, specifier),
-  );
+  const outer = evaluating;
+  evaluating = rec;
+  try {
+    const fn = compile(rec.file, mode)(...bindings(S.sid, rec.pkg).list);
+    return fn.call(
+      rec.format === 'cjs' ? m.exports : undefined,
+      m.exports,
+      m.require,
+      m,
+      rec.file,
+      path.dirname(rec.file),
+      specifier => importFrom(S, rec, specifier),
+      specifier => resolveUrl(rec.file, specifier),
+    );
+  } finally {
+    evaluating = outer;
+  }
+}
+
+// The extension behind a stack ([{file, line}], innermost first): the innermost frame in a file only one extension
+// loaded, else the module being compiled or evaluated. `at` is the innermost frame in any extension's file, a
+// shared dependency included. {extension?: its entry file, at?: 'file:line'} or undefined.
+export function blame(frames) {
+  const known = frames.find(f => owners.has(f.file));
+  const at = known && `${known.file}:${known.line}`;
+  const sole = frames.find(f => soleOwner(f.file));
+  if (sole) return { extension: soleOwner(sole.file), at };
+  if (evaluating) return { extension: evaluating.owner, at: at ?? evaluating.file };
+  if (at) return { at };
 }
 function resolveUrl(parent, specifier) {
   const r = resolve(specifier, parent, 'import');
@@ -333,6 +377,7 @@ function requireFile(S, file, parent) {
   const records = scopeOf(S, file, parent?.scope);
   let rec = records.get(file);
   if (rec) {
+    reach(parent, rec);
     if (rec.status === 'error') throw rec.error;
     return rec.module.exports;
   }
@@ -378,6 +423,7 @@ async function importFile(S, file, parent, scope = parent?.scope) {
   const records = scopeOf(S, file, scope);
   let rec = records.get(file);
   if (rec) {
+    reach(parent, rec);
     if (rec.status === 'loading') {
       if (!rec.promise || isAncestor(rec, parent)) return rec;
       await rec.promise;

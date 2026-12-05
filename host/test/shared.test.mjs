@@ -21,7 +21,7 @@ async function setup(t) {
   const host = await startSharedHost();
   t.after(() => host.dispose());
   // Anything a session leaks to the host (stray errors, listener warnings) shows up on its real stderr.
-  t.after(() => assert.equal(host.stderr(), ''));
+  t.after(() => assert.equal(host.strayStderr(), ''));
   const start = async (label, options) => {
     const slot = sandbox.session(label);
     const tty = await host.spawn(label, { ...slot, args: [...slot.args, ...fixtures] }, options);
