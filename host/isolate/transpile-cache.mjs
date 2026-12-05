@@ -89,8 +89,11 @@ export function formatOf(file) {
 // Cache misses are transformed in a child process (transform.mjs says why), one at a time: compile() blocks until
 // the child has written the entry, so sessions loading at once queue on the host thread and never race on a file.
 // The relay worker and the child start on the first miss and stop once misses stop for IDLE_MS, so an idle host
-// carries neither. If the child fails (cannot start, crashes, no reply in TRANSFORM_TIMEOUT_MS), the host warns once
-// on its stderr (lightd's log) and transforms in-process from then on, as before #41.
+// carries neither. When the transform process fails, the host warns on its stderr (lightd's log) and the next miss
+// starts a fresh one. A failure that may be the file's own doing (no reply in TRANSFORM_TIMEOUT_MS, or the process
+// killed by a signal, as the OOM killer does) fails that load: retrying a huge bundle in the host could take the whole
+// shard down. Any other failure (cannot start, exits) transforms that file in the host; after MAX_FAILURES failures in
+// a row the host transforms everything itself, as before #41.
 const IDLE_MS = 5000;
 // pi-native.js (7 MB, billion-context) takes ~10 s on a loaded machine; allow 12 times that before giving up.
 const TRANSFORM_TIMEOUT_MS = 120_000;
@@ -99,8 +102,9 @@ const TRANSFORM_TIMEOUT_MS = 120_000;
 const { setTimeout, clearTimeout } = globalThis;
 const writeSync = fs.writeSync;
 const hostEnv = { ...process.env };
+const MAX_FAILURES = 3;
 let relay;
-let inProcess = false;
+let failures = 0;
 
 function stopRelay() {
   clearTimeout(relay.idle);
@@ -111,12 +115,18 @@ function stopRelay() {
 function transformOutOfProcess(request) {
   if (!relay) {
     const { port1, port2 } = new MessageChannel();
-    const worker = new Worker(new URL('./transform-relay.mjs', import.meta.url), {
-      env: hostEnv,
-      workerData: { port: port2, env: hostEnv },
-      transferList: [port2],
-    });
-    worker.unref();
+    try {
+      const worker = new Worker(new URL('./transform-relay.mjs', import.meta.url), {
+        env: hostEnv,
+        workerData: { port: port2, env: hostEnv },
+        transferList: [port2],
+      });
+      worker.unref();
+    } catch (error) {
+      // Thrown synchronously, e.g. for NODE_OPTIONS a worker rejects; the transform process cannot run either.
+      port1.close();
+      return { failed: error.message };
+    }
     relay = { port: port1 };
   }
   clearTimeout(relay.idle);
@@ -124,34 +134,43 @@ function transformOutOfProcess(request) {
   relay.port.postMessage({ done, request });
   const reply =
     Atomics.wait(done, 0, 0, TRANSFORM_TIMEOUT_MS) === 'timed-out'
-      ? { failed: `no reply in ${TRANSFORM_TIMEOUT_MS / 1000} s` }
+      ? { failed: `no reply in ${TRANSFORM_TIMEOUT_MS / 1000} s`, fatal: true }
       : receiveMessageOnPort(relay.port).message;
   if (reply.failed) stopRelay();
   else relay.idle = setTimeout(stopRelay, IDLE_MS).unref();
   return reply;
 }
 
-// The child's error (Pi's report of broken extension source, or a failed read or write), as thrown in the child.
-function rethrown({ name, message, stack, props }) {
+// The child's error (Pi's report of broken extension source, or a failed read or write), thrown from here.
+function rethrown({ name, message, props }) {
   const error = Object.assign(
     new (globalThis[name]?.prototype instanceof Error ? globalThis[name] : Error)(message),
     props,
   );
   if (error.name !== name) error.name = name;
-  error.stack = stack;
+  Error.captureStackTrace(error, transform);
   return error;
 }
 
 function transform(file, source, async) {
   const cached = cachePath(file, source, async);
   if (fs.existsSync(cached)) return fs.readFileSync(cached, 'utf8');
-  if (!inProcess) {
+  if (failures < MAX_FAILURES) {
     // The child reads the file again; should it have changed since, the reply names the entry for what it read.
     const reply = transformOutOfProcess({ file, async });
     if (reply.error) throw rethrown(reply.error);
-    if (!reply.failed) return fs.readFileSync(reply.cached, 'utf8');
-    inProcess = true;
-    writeSync(2, `light: transform process failed (${reply.failed}); transforming in the host from now on\n`);
+    if (!reply.failed) {
+      failures = 0;
+      return fs.readFileSync(reply.cached, 'utf8');
+    }
+    const last = ++failures === MAX_FAILURES ? '; transforming in the host from now on' : '';
+    if (reply.fatal) {
+      writeSync(2, `light: transform process failed (${reply.failed}) on ${file}; failing that load${last}\n`);
+      throw Object.assign(new Error(`transform process failed (${reply.failed}) on ${file}`), {
+        code: 'ERR_LIGHT_TRANSFORM',
+      });
+    }
+    writeSync(2, `light: transform process failed (${reply.failed}); transforming ${file} in the host${last}\n`);
   }
   return transformToCache(file, source, async).code;
 }

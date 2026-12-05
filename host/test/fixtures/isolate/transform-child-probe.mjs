@@ -1,9 +1,12 @@
 // Child for isolate-transform.test.mjs: compiles the files named on the command line through transpile-cache.mjs
 // (LIGHT_VM_CACHE set by the test), waits until the transform process has gone idle and exited, and prints this
-// process's memory, its remaining children and how much the host thread posted to the relay, as JSON.
+// process's memory, its remaining children, how much the host thread posted to the relay and the loads that failed,
+// as JSON. PROBE_CHILD_NODE_OPTIONS becomes the host's NODE_OPTIONS, which the transform process inherits.
 import { execFileSync } from 'node:child_process';
 import { MessagePort } from 'node:worker_threads';
-import { compile } from '../../../isolate/transpile-cache.mjs';
+
+if (process.env.PROBE_CHILD_NODE_OPTIONS) process.env.NODE_OPTIONS = process.env.PROBE_CHILD_NODE_OPTIONS;
+const { compile } = await import('../../../isolate/transpile-cache.mjs');
 
 // ps, not pgrep: macOS pgrep skips defunct children, and a child nobody reaped must count as still there.
 const children = () =>
@@ -21,8 +24,16 @@ MessagePort.prototype.postMessage = function (message, ...rest) {
   return postMessage.call(this, message, ...rest);
 };
 
-for (const file of process.argv.slice(2)) compile(file, 'esm');
-const busy = children();
+const errors = {};
+const busy = [];
+for (const file of process.argv.slice(2)) {
+  try {
+    compile(file, 'esm');
+  } catch (error) {
+    errors[file] = error.message;
+  }
+  busy.push(...children().filter(pid => !busy.includes(pid)));
+}
 // The relay and its child stop 5 s after the last miss (IDLE_MS); leave time for the exit and V8's memory reducer.
 await new Promise(resolve => setTimeout(resolve, 8000));
 globalThis.gc();
@@ -35,5 +46,12 @@ if (process.platform === 'darwin') {
   footprint = Number(value) * { B: 1, KB: 1024, MB: 1024 ** 2, GB: 1024 ** 3 }[unit];
 }
 process.stdout.write(
-  JSON.stringify({ busy, idle: children(), posted, rss: process.memoryUsage().rss, footprint: footprint ?? null }),
+  JSON.stringify({
+    busy,
+    idle: children(),
+    posted,
+    errors,
+    rss: process.memoryUsage().rss,
+    footprint: footprint ?? null,
+  }),
 );

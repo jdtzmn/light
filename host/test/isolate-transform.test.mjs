@@ -1,8 +1,8 @@
 // Cold-cache transforms run out of the host process (#41): a large module transformed into an empty LIGHT_VM_CACHE
-// must leave the host no bigger than loading it from a warm cache, the transform process must exit once idle, and
-// a transform process that dies must not fail the load.
+// must leave the host no bigger than loading it from a warm cache, the transform process must exit once idle, and a
+// failed transform process must cost at most the load that killed it.
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -37,13 +37,25 @@ const types = writeModule(
 const code = i =>
   `export function f${i}(value: number, label: string = 'x${i}'): { s: string } { return { s: label + value }; }\n`;
 const big = writeModule('big.ts', 7, code);
-const small = [writeModule('small-a.ts', 0.01, code), writeModule('small-b.ts', 0.01, code)];
-const run = (cacheDir, files) =>
-  JSON.parse(
-    execFileSync(process.execPath, ['--expose-gc', probe, ...files], { encoding: 'utf8', env: env(cacheDir) }),
-  );
+const small = ['a', 'b', 'c', 'd'].map(name => writeModule(`small-${name}.ts`, 0.01, code));
+// -> the probe's report plus its stderr; extraEnv reaches the probe (PROBE_CHILD_NODE_OPTIONS: the transform process).
+const run = (cacheDir, files, extraEnv = {}) => {
+  const result = spawnSync(process.execPath, ['--expose-gc', probe, ...files], {
+    encoding: 'utf8',
+    env: { ...env(cacheDir), ...extraEnv },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  return { ...JSON.parse(result.stdout), stderr: result.stderr };
+};
+const warnings = stderr => stderr.match(/light: transform process failed.*\n/g) ?? [];
+// A transform process killed between write and rename leaves its temp file behind; the next host removes it.
 const entries = cacheDir =>
-  Object.fromEntries(fs.readdirSync(cacheDir).map(f => [f, fs.readFileSync(path.join(cacheDir, f), 'utf8')]));
+  Object.fromEntries(
+    fs
+      .readdirSync(cacheDir)
+      .filter(f => !f.endsWith('.tmp'))
+      .map(f => [f, fs.readFileSync(path.join(cacheDir, f), 'utf8')]),
+  );
 
 test('a cold transform leaves the host as small as a warm load, and the transform process exits when idle', () => {
   const cacheDir = cache('cold');
@@ -64,15 +76,15 @@ test('a cold transform leaves the host as small as a warm load, and the transfor
   assert.ok(grown < 64, `cold ${measure} is ${grown.toFixed(1)} MiB over warm`);
 });
 
-test('a transform process that dies leaves the host transforming in-process, with one warning', async () => {
-  const cacheDir = cache('fallback');
+test('a transform process killed by a signal fails that load only, and the next miss gets a fresh one', async () => {
+  const cacheDir = cache('killed');
   const child = spawn(process.execPath, ['--expose-gc', probe, big, ...small], { env: env(cacheDir) });
   let stdout = '';
   let stderr = '';
   child.stdout.on('data', chunk => (stdout += chunk));
   child.stderr.on('data', chunk => (stderr += chunk));
   const exited = new Promise(resolve => child.on('exit', resolve));
-  // Kill the transform process while it works on the big module.
+  // Kill the transform process while it works on the big module, as the OOM killer would.
   let transformer;
   while (!transformer) {
     await new Promise(resolve => setTimeout(resolve, 50));
@@ -82,12 +94,42 @@ test('a transform process that dies leaves the host transforming in-process, wit
   }
   process.kill(transformer, 'SIGKILL');
   assert.equal(await exited, 0, stderr);
-  assert.deepEqual(stderr.match(/light: transform process failed.*\n/g), [
-    'light: transform process failed (exited with SIGKILL); transforming in the host from now on\n',
+  const out = JSON.parse(stdout);
+  // Not retried in the host: a bundle that killed the transform process could take the host down with it.
+  assert.deepEqual(out.errors, { [big]: `transform process failed (exited with SIGKILL) on ${big}` });
+  assert.deepEqual(warnings(stderr), [
+    `light: transform process failed (exited with SIGKILL) on ${big}; failing that load\n`,
   ]);
-  assert.deepEqual(JSON.parse(stdout).busy, [], 'no new transform process after the failure');
-  // The in-process transform wrote the same entries the transform process writes.
-  const reference = cache('reference');
-  run(reference, [big, ...small]);
+  assert.equal(out.busy.length, 1, 'the small modules went to a fresh transform process');
+  assert.notEqual(out.busy[0], transformer);
+  assert.deepEqual(out.idle, []);
+  const reference = cache('killed-reference');
+  run(reference, small);
+  assert.deepEqual(entries(cacheDir), entries(reference));
+  // The next host start removes a temp file the killed transform process may have left.
+  run(cacheDir, small);
+  assert.deepEqual(
+    fs.readdirSync(cacheDir).filter(f => f.endsWith('.tmp')),
+    [],
+  );
+});
+
+test('a transform process that cannot run leaves those files to the host, and three failures in a row all of them', () => {
+  const cacheDir = cache('fallback');
+  // Node rejects an unknown flag in NODE_OPTIONS, so neither the relay worker nor the transform process can start.
+  const out = run(cacheDir, small, { PROBE_CHILD_NODE_OPTIONS: '--light-no-such-flag' });
+  assert.deepEqual(out.errors, {});
+  assert.deepEqual(
+    warnings(out.stderr).map(line => line.replace(/ \([^)]*\)/, '').replace(/[^ ]*small-(.)\.ts/, '$1')),
+    [
+      'light: transform process failed; transforming a in the host\n',
+      'light: transform process failed; transforming b in the host\n',
+      'light: transform process failed; transforming c in the host; transforming in the host from now on\n',
+    ],
+  );
+  assert.deepEqual(out.idle, []);
+  // The host wrote the same entries the transform process writes.
+  const reference = cache('fallback-reference');
+  run(reference, small);
   assert.deepEqual(entries(cacheDir), entries(reference));
 });

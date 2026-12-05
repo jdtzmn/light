@@ -12,6 +12,7 @@ let pending;
 
 function reply(message) {
   const done = pending;
+  if (!done) return; // a late exit or error, after the host has its reply
   pending = undefined;
   port.postMessage(message);
   Atomics.store(done, 0, 1);
@@ -20,24 +21,32 @@ function reply(message) {
 
 function start() {
   // stderr goes where the host's goes (lightd's log for a hosted shard).
-  child = fork(new URL('./transform-child.mjs', import.meta.url), {
+  const forked = fork(new URL('./transform-child.mjs', import.meta.url), {
     env,
     execArgv: [],
     serialization: 'advanced',
     stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
   });
-  const failed = reason => {
-    child = undefined;
-    if (pending) reply({ failed: reason });
+  child = forked;
+  const failed = (reason, fatal) => {
+    forked.kill();
+    if (child === forked) child = undefined;
+    reply({ failed: reason, fatal });
   };
-  child.on('message', reply);
-  child.on('error', error => failed(error.message));
-  child.on('exit', (code, signal) => failed(`exited with ${signal ?? `code ${code}`}`));
+  forked.on('message', reply);
+  forked.on('error', error => failed(error.message));
+  // Killed by a signal: maybe the OOM killer on a huge file, which the host must not then transform itself.
+  forked.on('exit', (code, signal) => failed(`exited with ${signal ?? `code ${code}`}`, signal !== null));
 }
 
 port.on('message', ({ done, request }) => {
   pending = done;
-  if (!child) start();
-  child.send(request, error => error && pending && reply({ failed: error.message }));
+  try {
+    if (!child) start();
+    child.send(request, error => error && reply({ failed: error.message }));
+  } catch (error) {
+    // fork() or send() throwing (EMFILE, a closed channel): the host must not wait out its timeout.
+    reply({ failed: error.message });
+  }
 });
 port.on('close', () => child?.kill());

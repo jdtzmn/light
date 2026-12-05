@@ -9,8 +9,8 @@ process.on('message', ({ file, async }) => {
   try {
     process.send({ cached: transformToCache(file, fs.readFileSync(file, 'utf8'), async).cached });
   } catch (error) {
-    const { name, message, stack } = error;
-    process.send({ error: { name, message, stack, props: { ...error } } });
+    const { name, message } = error;
+    process.send({ error: { name, message, props: { ...error } } });
   }
 });
 process.on('disconnect', () => process.exit(0));

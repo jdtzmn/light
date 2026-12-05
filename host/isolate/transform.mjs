@@ -14,6 +14,17 @@ const JITI_VERSION = JSON.parse(fs.readFileSync(path.join(jitiRoot, 'package.jso
 export const TS = /\.(?:ts|mts|cts|tsx)$/;
 const CACHE_DIR = process.env.LIGHT_VM_CACHE ?? '/tmp/light-vm-cache';
 fs.mkdirSync(CACHE_DIR, { recursive: true });
+// A transform killed between write and rename leaves `<entry>.<pid>.tmp`; drop those whose writer is gone (another
+// host may be writing its own right now).
+for (const name of fs.readdirSync(CACHE_DIR)) {
+  const pid = Number(/\.(\d+)\.tmp$/.exec(name)?.[1]);
+  if (!pid) continue;
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    if (error.code === 'ESRCH') fs.rmSync(path.join(CACHE_DIR, name), { force: true });
+  }
+}
 
 // Where the transform of this exact source lives in the cache. Keyed by content, so a reinstall or upgrade with
 // unchanged files starts warm. The transform reads the path for TypeScript (by extension), names the file's basename
