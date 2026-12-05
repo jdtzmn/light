@@ -349,6 +349,20 @@ fn rejects_wrong_version_oversize_or_broker_error() {
 }
 
 #[test]
+fn a_reply_that_never_comes_reports_a_timeout() {
+    let broker = Broker::fixture();
+    let mut client = Client::spawn(&mut broker.client(&["nap", "1"]));
+    let (_socket, request) = broker.request();
+    assert_eq!(request["op"], "nap");
+    let output = client.0.take().unwrap().wait_with_output().unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "light: timed out waiting for lightd\n"
+    );
+    assert_eq!(output.status.code(), Some(1));
+}
+
+#[test]
 fn busy_host_control_is_retried() {
     let broker = Broker::fixture();
     let client = Client::spawn(&mut broker.client(&["status", "slot-A"]));
