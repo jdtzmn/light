@@ -13,6 +13,8 @@ export default function setup() {
     const say = line => process.stdout.write(`${line}\r\n`);
 
     const argv = session.args;
+    // Ends before the broker attaches, as a session whose Pi fails to start does.
+    if (argv.includes('--exit-at-start')) process.exit(3);
     const flag = argv.indexOf('--session');
     const transcript =
       flag === -1
@@ -55,7 +57,12 @@ export default function setup() {
           process.stdout.write(`${'x'.repeat(Number(arg))}\n<burst-end>\n`);
           process.exit(0);
         } else if (command === 'late') session.progress({ index: 3, name: 'late' });
-        else if (command === 'env') {
+        else if (command === 'block') {
+          // Holds the host's one event loop for `arg` ms, as a session loading its extensions does.
+          say('blocking');
+          const end = Date.now() + Number(arg);
+          while (Date.now() < end);
+        } else if (command === 'env') {
           const env = Object.fromEntries(
             Object.entries(process.env).filter(
               ([key]) =>

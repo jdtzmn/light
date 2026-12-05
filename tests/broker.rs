@@ -1562,6 +1562,117 @@ fn silent_shard_is_reported_after_the_start_timeout() {
     );
 }
 
+fn create_frame(daemon: &Daemon, argv: &[&str]) -> Value {
+    json!({"op":"create", "cwd":daemon.dir.canonicalize().unwrap(), "env":{}, "argv":argv, "cols":80, "rows":24})
+}
+
+/// How many sessions the shared host of session `id` runs, by its own count; None while a socket does not answer.
+fn shard_sessions(daemon: &Daemon, id: &str) -> Option<usize> {
+    let runtime = daemon.dir.join(id.split('-').next().unwrap());
+    fs::read_dir(runtime)
+        .ok()?
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with('w'))
+        .map(|entry| {
+            let mut stream = UnixStream::connect(entry.path()).ok()?;
+            writeln!(stream, "{}", json!({"op":"list"})).ok()?;
+            let mut reply = String::new();
+            stream.read_to_string(&mut reply).ok()?;
+            serde_json::from_str::<Value>(&reply).ok()?["sessions"]
+                .as_array()
+                .map(Vec::len)
+        })
+        .sum()
+}
+
+/// A session loading its extensions holds the shared host's one event loop for seconds (#51). A create meanwhile is
+/// granted at once, keeps its input, and starts once the host is free; one opening a file open elsewhere still joins.
+#[test]
+fn shared_create_is_granted_while_the_host_is_busy() {
+    let daemon = Daemon::start("shared");
+    let file = daemon.dir.join("open.jsonl");
+    let file = file.to_str().unwrap();
+    let (_owner, owner, _) = daemon.create(&["--session", file], json!({}), 80, 24);
+    let (mut busy, _, _) = daemon.create(&[], json!({}), 80, 24);
+    busy.input("block 5000\r");
+    busy.output_until(b"blocking");
+
+    let started = Instant::now();
+    let (mut fresh, mut joining) = (daemon.connect(), daemon.connect());
+    fresh.send(create_frame(&daemon, &[]));
+    joining.send(create_frame(&daemon, &["--session", file]));
+    for conn in [&mut fresh, &mut joining] {
+        let grant = conn.next();
+        assert_eq!(grant["op"], "grant", "{grant}");
+        conn.epoch = grant["epoch"].as_u64().unwrap();
+    }
+    assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+    fresh.input("early\r");
+    let output = fresh.output_until(b"echo:early");
+    assert!(String::from_utf8_lossy(&output).contains("ready size 80x24"));
+    grant_of(&mut joining, &owner);
+    joining.output_until(b"[redraw 1] size 80x24");
+}
+
+/// A shared create is granted before its spawn is answered, so a start that fails afterwards reaches the client as
+/// the reason it could not launch and an exit, not a pane that never draws (#51).
+#[test]
+fn shared_start_failing_after_its_grant_tells_the_client() {
+    let daemon = Daemon::start("shared");
+    let mut conn = daemon.connect();
+    conn.send(create_frame(&daemon, &["--exit-at-start"]));
+    let grant = conn.next();
+    assert_eq!(grant["op"], "grant", "{grant}");
+    conn.epoch = grant["epoch"].as_u64().unwrap();
+    conn.output_until(b"light: could not launch Pi host: worker host refused attach");
+    assert_eq!(conn.next_control(), json!({"op":"exit", "code":1}));
+    assert!(daemon.list().is_empty());
+}
+
+/// Sessions killed while the busy shared host has not answered their spawn end at once, and in the host once it
+/// answers: the host runs no session lightd does not know, which would load extensions and starve it further (#51).
+#[test]
+fn spawns_given_up_on_leave_no_session_in_the_shared_host() {
+    let daemon = Daemon::start("shared");
+    let (mut busy, _, _) = daemon.create(&[], json!({}), 80, 24);
+    busy.input("block 3000\r");
+    busy.output_until(b"blocking");
+    for _ in 0..3 {
+        let mut starting = daemon.connect();
+        starting.send(create_frame(&daemon, &[]));
+        let grant = starting.next();
+        assert_eq!(grant["op"], "grant", "{grant}");
+        let id = grant["id"].as_str().unwrap();
+        assert_eq!(daemon.request(json!({"op":"kill", "id":id}))["id"], id);
+        assert_eq!(starting.next_control(), json!({"op":"exit", "code":1}));
+    }
+    let list = daemon.list();
+    assert_eq!(list.len(), 1);
+    let id = list[0]["id"].as_str().unwrap();
+    until("the host to end what lightd gave up on", || {
+        shard_sessions(&daemon, id) == Some(1)
+    });
+    busy.input("still\r");
+    busy.output_until(b"echo:still");
+}
+
+/// A shared session resized while its spawn is pending starts at its create's size, then takes the new one.
+#[test]
+fn shared_session_resized_while_starting_takes_the_new_size() {
+    let daemon = Daemon::start("shared");
+    let (mut busy, _, _) = daemon.create(&[], json!({}), 80, 24);
+    busy.input("block 3000\r");
+    busy.output_until(b"blocking");
+    let mut conn = daemon.connect();
+    conn.send(create_frame(&daemon, &[]));
+    let grant = conn.next();
+    assert_eq!(grant["op"], "grant", "{grant}");
+    conn.epoch = grant["epoch"].as_u64().unwrap();
+    conn.send(json!({"op":"resize", "epoch":conn.epoch, "cols":100, "rows":30}));
+    let output = conn.output_until(b"\r\nsize 100x30");
+    assert!(String::from_utf8_lossy(&output).contains("ready size 80x24"));
+}
+
 #[test]
 fn killed_shard_relaunches_its_sessions_from_their_transcripts() {
     let daemon = Daemon::start_with("worker", &[("LIGHT_SESSIONS_PER_HOST", "3")]);
