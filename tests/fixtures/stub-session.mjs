@@ -58,7 +58,7 @@ parentPort.on('message', message => {
     id: message.id,
     reply: { ok: true, renderer: state.renderer, activity: state.activity, reason: `stub ${op}` },
   });
-  if (op === 'quit') setImmediate(() => process.exit(0));
+  if (op === 'quit' && !process.env.STUB_IGNORE_QUIT) setImmediate(() => process.exit(0));
 });
 
 if (flag !== -1 && (await claim(transcript, true))) process.exit(0);
