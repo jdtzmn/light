@@ -95,13 +95,13 @@ impl Shard {
         // Not waited for here: the shared host loads Pi before it listens, seconds the broker keeps serving through.
         let mut child = command.spawn()?;
         let stdout = child.stdout.take().expect("piped stdout");
-        let (sender, progress) = mpsc::channel();
+        let (sender, progress) = mpsc::sync_channel(1);
         // Read to the end, after start too, so the host never blocks on a full pipe.
         thread::Builder::new()
             .name("light-shard-stdout".into())
             .spawn(move || {
                 for _ in BufReader::new(stdout).split(b'\n') {
-                    let _ = sender.send(());
+                    let _ = sender.try_send(());
                 }
             })?;
         let started = Instant::now();
