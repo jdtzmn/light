@@ -117,6 +117,16 @@ for (const name of ['meta.mjs', 'entry-dir']) {
   }
 }
 
+// An extension replacing process.chdir (graceful-fs does) replaces only its session's.
+const patched = {};
+for (const sid of ['A', 'B']) {
+  process.env.LIGHT_ISOLATE_SESSION = sid;
+  patched[sid] = (await load(sid, path.join(dir, 'chdir-patch.mjs'))).extension;
+}
+delete process.env.LIGHT_ISOLATE_SESSION;
+out.chdirPatch = { A: await run('A', patched.A, 'chdir-patch'), B: await run('B', patched.B, 'chdir-patch') };
+out.chdirPatch.pi = process.chdir.patchedBy ?? null;
+
 out.closeA = isolation.closeSession('A');
 out.afterCloseA = {
   liveSessions: vmLoader.liveSessions(),

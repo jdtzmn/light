@@ -88,6 +88,10 @@ test("Pi's factory cache is kept per session: cached loads reuse the module unti
   assert.deepEqual(out.cache, { pi: [1, 2, 1], A: [1, 2, 3, 1] });
 });
 
+test('process.chdir replaced in one session stays in that session', () => {
+  assert.deepEqual(out.chdirPatch, { A: { patchedBy: 'A' }, B: { patchedBy: 'B' }, pi: null });
+});
+
 test('closing a session drains its resources and drops its registry', () => {
   assert.ok(out.closeA.resources.byKind.interval >= 1, JSON.stringify(out.closeA));
   assert.deepEqual(out.closeA.errors, []);

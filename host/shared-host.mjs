@@ -5,7 +5,7 @@
 //
 // Every session runs inside one AsyncLocalStorage store, and the process-wide surfaces Pi touches
 // answer from the calling code's store: process.stdin/stdout/stderr and console, process.env,
-// process.cwd/exit/kill and children (session-shims.mjs), fs.writeSync(1|2), tty.isatty, and
+// process.cwd/chdir/exit/kill and children (session-shims.mjs), fs.writeSync(1|2), tty.isatty, and
 // process listeners. Code that runs outside any store (the host itself) sees the real ones.
 import { started } from './start-progress.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -19,7 +19,7 @@ import { installDetachedChildren } from './detached-children.mjs';
 import { PATCHES, patchFileUrl } from './pi-patches.mjs';
 import { installExtensionIsolation } from './isolate/index.mjs';
 import { onLightdGone } from './lifeline.mjs';
-import { installSessionShims } from './session-shims.mjs';
+import { installSessionChdir, installSessionShims } from './session-shims.mjs';
 import { verdict, watchStalls } from './stall-watch.mjs';
 
 const als = new AsyncLocalStorage();
@@ -108,6 +108,7 @@ const isatty = tty.isatty;
 tty.isatty = fd => (current() !== undefined && (fd === 0 || fd === 1 || fd === 2)) || isatty(fd);
 syncBuiltinESMExports();
 installSessionShims(current);
+installSessionChdir(current);
 // graceful-fs (which Pi loads) swaps in a process.cwd that caches its first answer for good, the host's
 // own directory here; keep the per-session one in place.
 const sessionCwd = process.cwd;

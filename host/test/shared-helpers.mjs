@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { eventually } from '../../tests/harness/sandbox.mjs';
@@ -13,11 +13,13 @@ export const sharedNodeArgs = [
   '--no-warnings=ExperimentalWarning',
 ];
 
-// The shared host on its control socket, with worker-helpers' client terminals for its sessions.
+// The shared host on its control socket, with worker-helpers' client terminals for its sessions. The host runs in
+// its own directory (`cwd`), so a session's relative path that escapes to the host's cwd shows up there.
 export async function startSharedHost({ env = {} } = {}) {
-  const dir = mkdtempSync('/tmp/light-shared-host-');
+  const dir = realpathSync(mkdtempSync('/tmp/light-shared-host-'));
   const socket = join(dir, 'host.sock');
   const child = spawn(process.execPath, [...sharedNodeArgs, sharedHost], {
+    cwd: dir,
     // fd 3 is the lifeline lightd holds (src/broker/shard.rs).
     env: { ...process.env, ...env, LIGHT_HOST_CONTROL: socket, LIGHT_HOST_LIFELINE: '3' },
     stdio: ['ignore', 'ignore', 'pipe', 'pipe'],
@@ -41,6 +43,7 @@ export async function startSharedHost({ env = {} } = {}) {
   );
   return {
     pid: child.pid,
+    cwd: dir,
     socket,
     exited,
     alive: () => child.exitCode === null && child.signalCode === null,

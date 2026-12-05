@@ -19,7 +19,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import util from 'node:util';
 import vm from 'node:vm';
 import { sessionOf } from './context.mjs';
-import { withSid } from './ledger.mjs';
+import { hooks, withSid } from './ledger.mjs';
+import { withCwd } from './session-fs.mjs';
 import { bindings } from './session-globals.mjs';
 import { compile, formatOf, jsonFor, setDynamicImport } from './transpile-cache.mjs';
 
@@ -163,6 +164,9 @@ const realTimersPromises = process.getBuiltinModule('timers/promises');
 const realChild = process.getBuiltinModule('child_process');
 const realFs = process.getBuiltinModule('fs');
 const realFsPromises = process.getBuiltinModule('fs/promises');
+// Relative paths in them resolve against the calling session's cwd.
+const sessionFs = withCwd(realFs);
+const sessionFsPromises = withCwd(realFsPromises);
 const SKIP = new Set(['length', 'name', 'prototype', 'arguments', 'caller']);
 function bound(sid, pkg, fn) {
   const wrapped = function (...args) {
@@ -207,12 +211,13 @@ function builtinFor(S, pkg, name) {
       };
       break;
     case 'fs/promises':
-      value = { ...realFsPromises, watch: wrap(realFsPromises.watch) };
+      value = { ...realFsPromises, ...sessionFsPromises, watch: wrap(sessionFsPromises.watch) };
       break;
     case 'fs':
       value = {
         ...realFs,
-        ...pick(realFs, ['watch', 'watchFile', 'unwatchFile'], wrap),
+        ...sessionFs,
+        ...pick(sessionFs, ['watch', 'watchFile', 'unwatchFile'], wrap),
         promises: builtinFor(S, pkg, 'fs/promises'),
       };
       break;
@@ -231,6 +236,12 @@ function builtinFor(S, pkg, name) {
   S.builtins.set(key, value);
   return value;
 }
+// process.getBuiltinModule() in extension code: the same built-ins its import and require get (the real ones once
+// its session has closed).
+hooks.builtinModule = (sid, pkg, id) =>
+  typeof id === 'string' && isBuiltin(id) && sessions.has(sid)
+    ? builtinFor(sessions.get(sid), pkg, id.replace(/^node:/, ''))
+    : process.getBuiltinModule(id);
 const toPath = from =>
   from instanceof URL || String(from).startsWith('file:') ? fileURLToPath(from) : path.resolve(String(from));
 // import of a built-in: Node's namespace shape (default plus named), seen through babel's __esModule.

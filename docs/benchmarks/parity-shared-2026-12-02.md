@@ -77,5 +77,5 @@ These come in addition to the worker-host differences in the 2026-12-01 report.
 
 - Detached `!` children are kept in one process-wide list, not per session.
 - Chalk color level, the theme, and `process.title` are process-wide, so the last session to set them wins.
-- `process.chdir` is unsupported. Relative paths in raw `fs` calls resolve against the host's cwd, not the session's. Pi's tools and child processes use the session's cwd.
+- ~~`process.chdir` is unsupported. Relative paths in raw `fs` calls resolve against the host's cwd, not the session's.~~ Fixed in #8: `process.chdir` moves only the calling session's cwd, and relative paths in an extension's `fs` calls resolve against it. Pi's tools and child processes use the session's cwd.
 - A slow synchronous step in one session, such as a cold import, blocks every session on that host, because they share one thread. Fix 2 keeps the broker responsive, but sessions on a shard that is still loading wait together.

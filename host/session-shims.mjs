@@ -4,14 +4,16 @@
 // behaviour is untouched. A session is { cwd, stdin, stdout, stderr, exit(code) }, where the streams
 // are the session's terminal (stdout carries columns/rows and emits 'resize').
 //
-// Not covered: fs calls with relative paths still resolve against the host's OS cwd (Pi's built-in
-// tools resolve paths against process.cwd() themselves, so they are unaffected); sync child_process
-// calls get the session cwd but `stdio: 'inherit'` there still means the host's real stdio.
+// Not covered: sync child_process calls get the session cwd but `stdio: 'inherit'` there still means
+// the host's real stdio. Relative fs paths resolve against the session's cwd only in extension code
+// (isolate/session-fs.mjs); Pi resolves its own paths against process.cwd().
 import childProcess from 'node:child_process';
-import { closeSync } from 'node:fs';
+import { accessSync, closeSync, constants, realpathSync, statSync } from 'node:fs';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
+import path from 'node:path';
 import tty from 'node:tty';
+import { getSystemErrorMessage } from 'node:util';
 
 export function installSessionShims(current) {
   const { cwd, exit, kill } = process;
@@ -49,7 +51,7 @@ export function installSessionShims(current) {
   childProcess.ChildProcess.prototype.spawn = function (options) {
     const session = current();
     if (!session) return spawn.call(this, options);
-    options = { ...options, cwd: options.cwd ?? session.cwd };
+    options = { ...options, cwd: cwdFor(session, options.cwd) };
     const stdio =
       typeof options.stdio === 'string' ? [options.stdio, options.stdio, options.stdio] : [...(options.stdio ?? [])];
     const terminal = [0, 1, 2].map(fd => isTerminal(stdio[fd], fd));
@@ -69,11 +71,44 @@ export function installSessionShims(current) {
       const session = current();
       if (!session) return original.call(this, file, ...rest);
       const args = name !== 'execSync' && Array.isArray(rest[0]) ? rest.shift() : [];
-      const options = { ...rest[0], cwd: rest[0]?.cwd ?? session.cwd };
+      const options = { ...rest[0], cwd: cwdFor(session, rest[0]?.cwd) };
       return name === 'execSync' ? original.call(this, file, options) : original.call(this, file, args, options);
     };
   }
   syncBuiltinESMExports();
+}
+
+// A child's cwd option, relative to the session's cwd as stock's is to the process's.
+function cwdFor(session, directory) {
+  if (directory == null) return session.cwd;
+  const relative = typeof directory === 'string' && directory !== '' && !path.isAbsolute(directory);
+  return relative && session.cwd !== undefined ? `${session.cwd}/${directory}` : directory;
+}
+
+// For a host whose sessions share one OS cwd (a worker thread cannot chdir at all, as in stock Node):
+// chdir moves only the calling session's cwd. Like the real one it lands on the resolved real path and
+// throws the same errors. The path is appended, not path.resolve()d, so `link/..` is the link target's
+// parent, as the OS has it.
+export function installSessionChdir(current) {
+  const { chdir } = process;
+  const fail = code => Object.assign(new Error(code), { errno: -os.constants.errno[code], code });
+  process.chdir = directory => {
+    const session = current();
+    if (session?.cwd === undefined || typeof directory !== 'string') return chdir.call(process, directory);
+    let target;
+    try {
+      if (directory === '') throw fail('ENOENT');
+      target = realpathSync.native(path.isAbsolute(directory) ? directory : `${session.cwd}/${directory}`);
+      if (!statSync(target).isDirectory()) throw fail('ENOTDIR');
+      accessSync(target, constants.X_OK);
+    } catch (error) {
+      if (typeof error.errno !== 'number') throw error;
+      const { errno, code } = error;
+      const message = `${code}: ${getSystemErrorMessage(errno)}, chdir '${session.cwd}' -> '${directory}'`;
+      throw Object.assign(new Error(message), { errno, code, syscall: 'chdir', path: session.cwd, dest: directory });
+    }
+    session.cwd = target;
+  };
 }
 
 // Pi's Ctrl+Z suspends its whole process group; inside a shared host that is the host. Answer it the

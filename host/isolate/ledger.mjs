@@ -9,8 +9,12 @@ import net from 'node:net';
 import { syncBuiltinESMExports } from 'node:module';
 import { sessionOf } from './context.mjs';
 
-// session-globals.mjs installs this so child processes inherit the session's cwd/env overlay.
-export const hooks = { spawnDefaults: () => undefined };
+// session-globals.mjs installs spawnDefaults so child processes inherit the session's env overlay; vm-loader.mjs
+// installs builtinModule so an extension's process.getBuiltinModule() returns its session's built-ins.
+export const hooks = {
+  spawnDefaults: () => undefined,
+  builtinModule: (_sid, _pkg, id) => process.getBuiltinModule(id),
+};
 
 let forced;
 export function withSid(sid, pkg, fn) {
@@ -94,7 +98,7 @@ export function install() {
     return add('interval', h, () => ci(h), `${args[1] ?? 0}ms`);
   };
 
-  // Child processes: async ones are ledgered; all of them default to the session's cwd and env overlay.
+  // Child processes: async ones are ledgered; all of them default to the session's env overlay.
   for (const name of ['spawn', 'exec', 'execFile', 'fork', 'spawnSync', 'execSync', 'execFileSync']) {
     const original = childProcess[name];
     childProcess[name] = function (command, ...args) {
@@ -115,7 +119,7 @@ export function install() {
             index = 1;
           }
         }
-        args[index] = { ...args[index], cwd: args[index].cwd ?? defaults.cwd, env: args[index].env ?? defaults.env };
+        args[index] = { ...args[index], env: args[index].env ?? defaults.env };
       }
       const result = original.call(this, command, ...args);
       if (!name.endsWith('Sync'))
