@@ -107,7 +107,7 @@ export default function setup() {
         } else if (op === 'focus' && process.env.STUB_REFUSE_FOCUS) {
           return { ok: false, reason: 'focus refused by stub' };
         }
-        if (op === 'quit') setImmediate(() => process.exit(0));
+        if (op === 'quit' && !process.env.STUB_IGNORE_QUIT) setImmediate(() => process.exit(0));
         return { ok: true, renderer: state.renderer, activity: state.activity, reason: `stub ${op}` };
       },
     };

@@ -447,6 +447,28 @@ fn kill_quits_host_and_notifies_writer(model: &str) {
     host_reaped_unless_spare(&daemon, model, pid);
 }
 
+/// lightd replies to `light kill` once the session has ended, which for a Pi that ignores the quit is after
+/// it forces the host; the client waits for that rather than failing with a read timeout.
+fn kill_waits_for_a_session_that_ignores_quit(model: &str) {
+    let daemon = Daemon::start(model);
+    let (mut conn, id, pid) = daemon.create(&[], json!({"STUB_IGNORE_QUIT":"1"}), 80, 24);
+    let start = Instant::now();
+    let reply = daemon.light(&["kill", &id]);
+    assert_eq!(
+        (reply["op"].as_str(), reply["forced"].as_bool()),
+        (Some("ok"), Some(true)),
+        "{reply}"
+    );
+    assert!(
+        start.elapsed() >= light::broker::QUIT_TIMEOUT,
+        "forced after {:?}",
+        start.elapsed()
+    );
+    assert_eq!(conn.next_control()["op"], "exit");
+    assert!(find(&daemon.list(), &id).is_none());
+    host_reaped_unless_spare(&daemon, model, pid);
+}
+
 /// The shared model keeps its last shard running as a spare; the others stop an emptied host.
 fn host_reaped_unless_spare(daemon: &Daemon, model: &str, pid: u64) {
     if model == "shared" {
@@ -855,6 +877,7 @@ all_hosts!(
     detach_from_another_client_revokes_writer,
     resize_reaches_host_pty,
     kill_quits_host_and_notifies_writer,
+    kill_waits_for_a_session_that_ignores_quit,
     host_exit_propagates_and_cleans_up,
     list_status_and_nap_wake_relay_host_control,
     input_while_napped_is_delivered_in_order_after_wake,

@@ -4,7 +4,7 @@
 // anything else is echoed back as `echo:<line>`. Like Pi's host, it claims its `--session FILE` on its `events`
 // stream before it starts, and ends quietly if another session has the file. STUB_PROGRESS=a,b reports those
 // extension loads on `events` requests and then writes nothing until input; input `late` reports one more, silently.
-// STUB_WARNING=text is a warning on every `events` request.
+// STUB_WARNING=text is a warning on every `events` request. STUB_IGNORE_QUIT=1 acknowledges `quit` and keeps running.
 import net from 'node:net';
 
 const control = process.env.LIGHT_HOST_CONTROL;
@@ -62,7 +62,7 @@ const server = net.createServer(socket => {
     socket.end(
       `${JSON.stringify({ ok: true, renderer: state.renderer, activity: state.activity, reason: `stub ${op}` })}\n`,
     );
-    if (op === 'quit') socket.on('close', () => process.exit(0));
+    if (op === 'quit' && !process.env.STUB_IGNORE_QUIT) socket.on('close', () => process.exit(0));
   });
 });
 server.listen(control, async () => {

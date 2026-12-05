@@ -31,12 +31,19 @@ use std::time::{Duration, Instant};
 
 /// How long `light` waits for a lightd it started to accept connections.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
+/// A kill's reply comes once the session has ended, which can take until lightd forces the quit.
+const KILL_TIMEOUT: Duration = QUIT_TIMEOUT.saturating_add(Duration::from_secs(5));
 
 fn main() -> ExitCode {
     match run() {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
-            eprintln!("light: {error}");
+            // A socket timeout surfaces as WouldBlock, which reads as "Resource temporarily unavailable (os error 35)".
+            if error.kind() == io::ErrorKind::WouldBlock {
+                eprintln!("light: timed out waiting for lightd");
+            } else {
+                eprintln!("light: {error}");
+            }
             ExitCode::FAILURE
         }
     }
@@ -264,8 +271,7 @@ fn exchange(
         }
         wire::write_frame(&mut socket, request)?;
         if request["op"] == "kill" {
-            // lightd replies once the session has ended, which can take until it forces the quit.
-            socket.set_read_timeout(Some(QUIT_TIMEOUT + Duration::from_secs(5)))?;
+            socket.set_read_timeout(Some(KILL_TIMEOUT))?;
         }
         if let Some(spinner) = spinner.as_deref_mut() {
             // A create's reply waits for its host to start, which the spinner shows too.
