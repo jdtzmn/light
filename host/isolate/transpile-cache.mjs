@@ -118,6 +118,9 @@ function transformOutOfProcess(request) {
     try {
       const worker = new Worker(new URL('./transform-relay.mjs', import.meta.url), {
         env: hostEnv,
+        // Not the host's flags: some (--input-type) stop a worker from loading its file, and a relay that fails
+        // to start is only noticed when the host's wait times out.
+        execArgv: [],
         workerData: { port: port2, env: hostEnv },
         transferList: [port2],
       });
