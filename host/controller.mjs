@@ -173,6 +173,18 @@ export class HostController {
     this.redraw();
   }
 
+  // A client is leaving: park the cursor below the content, which Pi's stop() does for a quitting
+  // process but skips when preserving the screen. The alternate screen is left by the client's reset.
+  async detach() {
+    const renderer = this.mode?.renderer;
+    if (this.renderer === 'awake' && renderer && !('altScreenActive' in renderer)) {
+      renderer.beforeTerminalStop({});
+      // The reply must not overtake the bytes: a worker's stdout is acknowledged once its host has taken it.
+      await new Promise(resolve => process.stdout.write('', resolve));
+    }
+    return this.status();
+  }
+
   redraw() {
     if (this.renderer !== 'awake') return;
     // The broker resizes the PTY just before asking; its SIGWINCH may not have landed yet.
@@ -244,6 +256,8 @@ export class HostController {
         case 'redraw':
           this.reattach();
           return this.status();
+        case 'detach':
+          return this.detach();
         case 'nap':
           return this.nap();
         case 'wake':

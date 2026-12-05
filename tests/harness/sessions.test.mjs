@@ -19,7 +19,7 @@ const models = (process.env.LIGHT_TEST_MODELS ?? 'dedicated,worker,shared').spli
 // Pi takes seconds to start on a loaded machine.
 const slow = { ms: 60000 };
 
-function world(t, hostModel, extraEnv = {}) {
+function world(t, hostModel, extraEnv = {}, settings = {}) {
   const root = mkdtempSync('/tmp/light-s-');
   const home = join(root, 'home');
   const agent = join(home, '.pi/agent');
@@ -29,7 +29,13 @@ function world(t, hostModel, extraEnv = {}) {
   // Pi's own defaults (no --session-dir, no PI_CODING_AGENT_DIR): sessions go to ~/.pi/agent/sessions.
   writeFileSync(
     join(agent, 'settings.json'),
-    JSON.stringify({ defaultProvider: provider, defaultModel: model, extensions: [fixture], quietStartup: true }),
+    JSON.stringify({
+      defaultProvider: provider,
+      defaultModel: model,
+      extensions: [fixture],
+      quietStartup: true,
+      ...settings,
+    }),
   );
   const env = {
     HOME: home,
@@ -156,6 +162,26 @@ for (const hostModel of models) {
       assert.deepEqual(hosted, stock);
     });
   }
+
+  test(`${hostModel}: detaching leaves the shell's cursor below Pi's UI (#63)`, async t => {
+    const w = world(t, hostModel, {}, { tuiMode: 'regular' });
+    const tty = w.light([]);
+    await say(tty, 'Away');
+    tty.write('\x1cd');
+    assert.deepEqual(await tty.waitForExit(slow), { exitCode: 0, signal: 0 });
+    const { rows, cursor } = tty.screen();
+    const last = rows.findLastIndex(row => row.trim());
+    assert.ok(cursor[1] > last, `cursor on row ${cursor[1]}, Pi's last content on row ${last}`);
+
+    // Pi's idea of where its cursor is went stale; the next attach redraws all of it, once.
+    const back = w.light(['attach', '1']);
+    await shows(back, 'Away-complete');
+    await ready(back);
+    const screen = back.screen();
+    assert.equal(screen.rows.filter(row => row.includes('Away-complete')).length, 1, screen.rows.join('\n'));
+    back.write('/quit\r');
+    assert.deepEqual(await back.waitForExit(slow), { exitCode: 0, signal: 0 });
+  });
 
   test(`${hostModel}: light -c continues the last session and light -r resumes it`, async t => {
     const w = world(t, hostModel);

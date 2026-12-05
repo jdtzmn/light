@@ -4,7 +4,7 @@
 //   {op:'spawn', session, args, cwd, env?, columns?, rows?} -> {ok, session, threadId}
 //   {op:'attach', session} -> {ok} and then the connection carries the session's terminal bytes
 //   {op:'resize', session, columns, rows}
-//   {op:'status'|'redraw'|'nap'|'wake'|'focus'|'quit', session} -> the dedicated host's reply
+//   {op:'status'|'redraw'|'detach'|'nap'|'wake'|'focus'|'quit', session} -> the dedicated host's reply
 //   {op:'wait', session} -> a {relaunch: {session, args}} line whenever the session file, model or
 //     thinking level changes (how to resume it elsewhere if this process dies), then {ok, exitCode}
 //     once the session's worker has exited; a {claim: {serial, file, attach}} line when the session opens a
