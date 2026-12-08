@@ -408,6 +408,7 @@ function finish(state, code) {
   for (const [event, , wrapper] of state.listeners) removeListener.call(process, event, wrapper);
   state.listeners = [];
   state.stdin.push(null);
+  const roots = state.handle?.roots?.();
   try {
     als.run(state, () => state.handle?.end?.());
   } catch {}
@@ -415,8 +416,12 @@ function finish(state, code) {
   void Promise.resolve()
     .then(() => isolation.closeSession(state.id))
     .catch(() => {});
+  // Work the session left pending (Pi starts a 15 s AbortSignal.timeout as it starts) still holds this store
+  // until it runs; dropping the session from the store leaves that work only the store itself to hold.
+  state.handle = state.controller = undefined;
+  state.pending = [];
   closes++;
-  sentinel.closed(state.id, { state, ...state.handle?.roots?.() });
+  sentinel.closed(state.id, roots ?? {});
   // Before the exit report, so lightd knows not to place the next session here by the time it hears of this one.
   retireIfDue();
   state.client?.end();
