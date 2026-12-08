@@ -21,6 +21,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import test from 'node:test';
 import { promisify } from 'node:util';
+import { syntheticId, writeSyntheticHistory } from '../fixtures/history.mjs';
 import { model, provider } from '../fixtures/provider.mjs';
 import { eventually, fixture, hostScripts, readJsonl, repo, stockPi } from './sandbox.mjs';
 import { terminal, typeAndSubmit } from './terminal.mjs';
@@ -160,6 +161,53 @@ async function quitWith(tty, keys) {
 }
 
 for (const hostModel of models) {
+  test(`${hostModel}: focus wakes a long session to the answer completed while napped`, async t => {
+    const w = world(t, hostModel);
+    const session = join(w.root, 'focus.jsonl');
+    writeSyntheticHistory(session, {
+      cwd: join(w.root, 'project'),
+      id: syntheticId(hostModel, 'focus'),
+      bytes: 1024 ** 2,
+    });
+    const tty = w.light(['--session', session, '--tui-mode', 'fullscreen']);
+    await ready(tty);
+    const [{ id }] = await w.list();
+    const status = async () => JSON.parse(await w.run('status', id));
+    await typeAndSubmit(tty, 'fixture park FocusWake');
+    await shows(tty, 'FocusWake-chunk1');
+
+    tty.write('\x1b[O');
+    await eventually('automatic nap on blur', async () => (await status()).renderer === 'napped', slow);
+    writeFileSync(join(w.root, 'control', 'release-FocusWake'), '');
+    await eventually(
+      'turn completes without waking',
+      async () => {
+        const info = await status();
+        return info.activity === 'idle' && info.renderer === 'napped';
+      },
+      slow,
+    );
+    const complete = screen => screen.rows.some(row => row.includes('FocusWake-complete'));
+    assert.ok(!complete(tty.screen()), 'the napped renderer did not paint the result');
+
+    let painted;
+    const focusIn = performance.now();
+    const stop = tty.observe(screen => {
+      if (complete(screen)) painted ??= performance.now();
+    });
+    try {
+      tty.write('\x1b[I');
+      await tty.waitForScreen('result repainted on focus-in', complete, slow);
+    } finally {
+      stop();
+    }
+    assert.equal((await status()).renderer, 'awake');
+    assert.ok(painted !== undefined, 'the terminal observer saw the completed answer arrive');
+    t.diagnostic(`1 MiB history, focus-in to first correct frame: ${(painted - focusIn).toFixed(0)} ms`);
+    tty.write('/quit\r');
+    assert.deepEqual(await tty.waitForExit(slow), { exitCode: 0, signal: 0 });
+  });
+
   for (const [name, keys] of Object.entries(quits)) {
     test(`${hostModel}: ${name} prints how to resume the session, as stock pi does`, async t => {
       const w = world(t, hostModel);
