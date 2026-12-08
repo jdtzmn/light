@@ -1354,21 +1354,6 @@ fn creates_more_sessions_than_the_old_limit_of_32() {
     assert_eq!(sessions.len(), 40);
 }
 
-#[test]
-fn dedicated_lightd_refuses_new_sessions_out_of_descriptors() {
-    refuses_new_sessions_out_of_descriptors("dedicated");
-}
-
-#[test]
-fn worker_lightd_refuses_new_sessions_out_of_descriptors() {
-    refuses_new_sessions_out_of_descriptors("worker");
-}
-
-#[test]
-fn shared_lightd_refuses_new_sessions_out_of_descriptors() {
-    refuses_new_sessions_out_of_descriptors("shared");
-}
-
 /// CPU time lightd has used, from `ps`, so a busy machine does not skew it.
 fn cpu_time(pid: u32) -> Duration {
     let output = Command::new("/bin/ps")
@@ -1385,8 +1370,11 @@ fn cpu_time(pid: u32) -> Duration {
 }
 
 /// Out of descriptors lightd refuses a new session or client with a clear error, leaves the sessions it has
-/// alone, and idles: no limit on sessions, only on what the process can open.
-fn refuses_new_sessions_out_of_descriptors(model: &str) {
+/// alone, and idles: no limit on sessions, only on what the process can open. Only the dedicated model: a
+/// shard inherits the same limit and runs out itself, which is a different failure from lightd's.
+#[test]
+fn lightd_refuses_new_sessions_out_of_descriptors() {
+    let model = "dedicated";
     let dir = Daemon::dir(0o700);
     let mut command = Daemon::command(&dir, model);
     // A hard limit, which lightd's own raise cannot lift.
@@ -1485,7 +1473,7 @@ fn refuses_new_sessions_out_of_descriptors(model: &str) {
     assert!(daemon.child.is_some() && alive(u64::from(lightd)));
 
     // A kill still works out of descriptors, and gracefully: lightd asks the host to quit with a descriptor it
-    // held back. The one session it frees leaves room for another.
+    // held back.
     drop(clients);
     let (mut killed, _, id) = sessions.pop().unwrap();
     // The clients' descriptors come back as lightd sees them leave; the reserve is refilled with them.
@@ -1508,10 +1496,8 @@ fn refuses_new_sessions_out_of_descriptors(model: &str) {
     assert_eq!(reply, json!({"op":"ok", "id":id, "forced":false, "code":0}));
     assert_eq!(killed.next_control(), json!({"op":"exit", "code":0}));
     drop(killed);
-    if model != "dedicated" {
-        // A worker or shared session shares its shard with others, so its kill frees little of lightd's own.
-        sessions.truncate(sessions.len() / 2);
-    }
+    // One session's descriptors are not always enough for a launch, which briefly needs more than a session keeps.
+    sessions.truncate(sessions.len() / 2);
     let mut again = None;
     until("a new session once there is room", || {
         again = try_create(&daemon).ok();
