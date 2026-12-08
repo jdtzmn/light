@@ -2179,8 +2179,8 @@ fn killed_shard_relaunches_its_sessions_from_their_transcripts() {
 }
 
 /// A shared shard reads no kill while a stall holds it, so a forced quit cuts the stall off (host/stall-watch.mjs). One
-/// that is another session's is named to the client; one the host will not cut (the stub is no extension code) ends
-/// the shard, and the session with it.
+/// that is another session's is named to the client; one the host will not cut (the stub is no extension code) is
+/// left running, and the client told why, with the shard and its other sessions kept.
 #[test]
 fn shared_kill_leaves_a_stall_it_cannot_cut_off_running() {
     let daemon = Daemon::start("shared");
@@ -2206,7 +2206,8 @@ fn shared_kill_leaves_a_stall_it_cannot_cut_off_running() {
     assert_eq!(
         waiting,
         json!({"op":"error",
-            "message":"session 1 is waiting to end: its shard is blocked by session 2; light kill 2"})
+            "message":"session 1 is waiting to end: its shard is blocked by session 2; light kill 2 \
+                (lightd keeps trying for a minute and logs the outcome in lightd.log)"})
     );
     assert!(alive(shard));
     // The stall ends, and with it both sessions: the kills reach the host.

@@ -86,14 +86,17 @@ setInterval(() => {
 
 // Cut off the stall if the cut hook agrees it is target's. Answers {idle} when there is no stall, {busy} when it
 // is another session's, {cut} once the termination has ended it, and {stuck: reason} when it cannot be cut off by
-// the deadline; the session is then left as it is. Each hook evaluation carries a ticket in beat[1], so one that
-// runs late (after a native call returns) once this request is over does nothing.
+// the deadline; the session is then left as it is, unless the hook agreed ({ending: true}): the host then ends it
+// once its stall does. Each hook evaluation carries a ticket in beat[1] that the hook claims (negating it) before
+// it decides, so one that runs late (after a native call returns) once this request is over does nothing, and one
+// already deciding at the deadline is waited for.
 function cut(target, answer) {
   const tick = Atomics.load(beat, 0);
   if (tick !== seen || performance.now() - since < stallMs) return answer({ idle: true });
   if (cutting) return answer({ pending: true });
   cutting = true;
   let done = false, posted = 0, why = 'its stall is outside JavaScript (a native call that has not returned)';
+  let evaluating = 0, expired = false;
   const busyUntil = performance.now() + busyMs;
   const end = reply => {
     if (done) return;
@@ -103,21 +106,29 @@ function cut(target, answer) {
     cutting = false;
     answer(reply);
   };
-  const deadline = setTimeout(() => {
+  const giveUp = () => {
     if (posted) why = 'it was still blocked after ' + posted + ' terminations';
+    const outcome = posted ? 'it ends once its stall does' : 'leaving it stuck';
     try {
-      fs.writeSync(2, 'shared-host: could not cut off session ' + target + ': ' + why + '; leaving it stuck\\n');
+      fs.writeSync(2, 'shared-host: could not cut off session ' + target + ': ' + why + '; ' + outcome + '\\n');
     } catch {}
-    end({ stuck: why });
+    end({ stuck: why, ...(posted && { ending: true }) });
+  };
+  const deadline = setTimeout(() => {
+    if (evaluating && Atomics.compareExchange(beat, 1, evaluating, 0) !== evaluating) expired = true;
+    else giveUp();
   }, deadlineMs);
   const attempt = () => {
     if (done) return;
     if (Atomics.load(beat, 0) !== tick) return end(posted ? { cut: true } : { idle: true });
+    if (expired) return giveUp();
     const ticket = ++tickets;
+    evaluating = ticket;
     Atomics.store(beat, 1, ticket);
     const expression = 'globalThis[Symbol.for("light.stall-cut")](' + tick + ', ' + ticket + ', ' + JSON.stringify(target) + ')';
     try {
       post('Runtime.evaluate', { expression, returnByValue: true }, (error, reply) => {
+        evaluating = 0;
         if (done) return;
         const verdict = error
           ? { refuse: error.message }
@@ -125,10 +136,10 @@ function cut(target, answer) {
             ? { refuse: reply.exceptionDetails.exception?.description ?? reply.exceptionDetails.text }
             : reply.result.value;
         if (verdict?.stale) return attempt();
-        if (verdict?.busy) return performance.now() < busyUntil ? setTimeout(attempt, pollMs) : end(verdict);
+        if (verdict?.busy) return performance.now() < busyUntil && !expired ? setTimeout(attempt, pollMs) : end(verdict);
         if (!verdict?.cut) {
           why = verdict?.refuse ?? 'no verdict';
-          return setTimeout(attempt, pollMs);
+          return expired ? giveUp() : setTimeout(attempt, pollMs);
         }
         posted++;
         const sent = performance.now();
@@ -141,6 +152,7 @@ function cut(target, answer) {
       });
     } catch (error) {
       session = undefined;
+      evaluating = 0;
       why = String(error.message);
       setTimeout(attempt, pollMs);
     }
@@ -229,7 +241,8 @@ export function watchStalls({ sample, onStall, onError, cutSocket, cut }) {
     samples.push(sample(callsites()));
   };
   globalThis[CUT] = (tick, ticket, target) => {
-    if (tick !== Atomics.load(beat, 0) || ticket !== Atomics.load(beat, 1)) return { stale: true };
+    if (tick !== Atomics.load(beat, 0) || Atomics.compareExchange(beat, 1, ticket, -ticket) !== ticket)
+      return { stale: true };
     const frames = callsites({ internal: true });
     const own = frames.filter(frame => !frame.file.startsWith('node:'));
     const answer = cut({ target, frames, samples: [...samples, sample(own)] });

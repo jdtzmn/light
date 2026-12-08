@@ -102,6 +102,8 @@ export async function installExtensionIsolation({ sessionOf, shared = [], loadin
         ...(found.at && { at: tilde(found.at) }),
       };
     },
+    // Whether file is extension code, one instance per session, rather than code Node loaded once for the shard.
+    loaded: file => vmLoader.loaded(file),
     // A cut-off is about to drop the running task, and with it the finally blocks that restore this module state.
     cutting() {
       ledger.forgetForced();

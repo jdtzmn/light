@@ -32,9 +32,12 @@ export class HostController {
   notices = [];
 
   // Agent events and extension loads seen, so a host can tell a session that is moving from one that is stuck; and
-  // the tool calls running, which may be quiet for as long as their work takes.
+  // the tool calls running and model requests in flight (a turn's until its reply ends, or a compaction's), which may
+  // be quiet for as long as their work takes.
   progressed = 0;
   toolsRunning = 0;
+  awaitingModel = false;
+  compacting = false;
 
   attach(mode) {
     if (this.mode) return;
@@ -65,6 +68,11 @@ export class HostController {
       this.progressed++;
       if (event.type === 'tool_execution_start') this.toolsRunning++;
       if (event.type === 'tool_execution_end') this.toolsRunning = Math.max(0, this.toolsRunning - 1);
+      if (event.type === 'turn_start') this.awaitingModel = true;
+      if ((event.type === 'message_end' && event.message?.role === 'assistant') || event.type === 'agent_end')
+        this.awaitingModel = false;
+      if (event.type === 'compaction_start' || event.type === 'compaction_end')
+        this.compacting = event.type === 'compaction_start';
       return handleEvent(event);
     };
   }

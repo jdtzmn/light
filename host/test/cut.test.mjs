@@ -40,16 +40,18 @@ async function setup(t, env = {}) {
 
 // One per kind of task Node runs the stuck code in, which decides the Node frames the termination unwinds (the
 // allowlist in host/shared-host.mjs): processTicksAndRejections for the handler, a tick and an await continuation,
-// queueMicrotask's runMicrotask and runInAsyncScope, and the timers' listOnTimeout and processTimers.
-for (const how of ['sync', 'tick', 'await', 'microtask', 'timer']) {
-  test(`cut-off: a session stuck in ${how === 'sync' ? 'a handler' : `a ${how}`} ends alone`, {
+// queueMicrotask's runMicrotask and runInAsyncScope, and the timers' listOnTimeout and processTimers. The command
+// handler and the input handler also cover Pi's frames between its input loop and an extension (the same allowlist).
+for (const how of ['sync', 'input', 'tick', 'await', 'microtask', 'timer']) {
+  const what = { sync: 'a command handler', input: 'an input handler' }[how] ?? `a ${how}`;
+  test(`cut-off: a session stuck in ${what} ends alone`, {
     timeout: 120000,
   }, async t => {
     const { host, start, cutWhenStuck, works } = await setup(t);
     const b = await start('b');
     assert.deepEqual(await host.cut('b'), { ok: true, idle: true });
     const a = await start('a');
-    await typeAndSubmit(a, `/spin ${how}`);
+    await typeAndSubmit(a, how === 'input' ? 'spin-input' : `/spin ${how}`);
     if (how === 'sync') {
       // Another session's stall is not b's to end.
       const busy = await eventually('busy', async () => {
@@ -81,10 +83,25 @@ test('cut-off: the termination lands where the cut hook ran, so stuck code about
   assert.deepEqual(await a.waitForExit({ ms: 10000 }), { ok: true, exitCode: 1 });
   // Its loop would have ended as the hook returned; the termination landed first, not in what ran after it.
   await typeAndSubmit(b, '/spin report');
-  await b.waitForScreen('report', screen => has(screen, 'spin-returned=false'), { ms: 10000 });
+  await b.waitForScreen('report', screen => has(screen, 'spin-returned=false hook-calls=1'), { ms: 10000 });
   await works(b, 'after');
   assert.ok(host.alive());
   assert.doesNotMatch(host.strayStderr(), /could not cut off|TypeError|Error/);
+});
+
+test('cut-off: a termination the stuck code took is sent again, and the heartbeat confirms the second', {
+  timeout: 120000,
+}, async t => {
+  const { host, start, cutWhenStuck, works } = await setup(t);
+  const b = await start('b');
+  const a = await start('a');
+  await typeAndSubmit(a, '/spin swallow');
+  assert.deepEqual(await cutWhenStuck('a'), { ok: true, cut: true });
+  assert.deepEqual(await a.waitForExit({ ms: 10000 }), { ok: true, exitCode: 1 });
+  await typeAndSubmit(b, '/spin report');
+  await b.waitForScreen('report', screen => has(screen, 'hook-calls=2'), { ms: 10000 });
+  await works(b, 'after');
+  assert.ok(host.alive());
 });
 
 test('cut-off: a session stuck in an immediate is left stuck, naming the Node frame that blocks the cut', {
@@ -93,7 +110,7 @@ test('cut-off: a session stuck in an immediate is left stuck, naming the Node fr
   const { host, start, works } = await setup(t);
   const b = await start('b');
   const a = await start('a');
-  await typeAndSubmit(a, '/spin immediate 8000');
+  await typeAndSubmit(a, '/spin immediate 15000');
   const reply = await eventually('stuck', async () => {
     const reply = await host.cut('a');
     return reply.idle ? undefined : reply;
@@ -112,7 +129,7 @@ test('cut-off: a session stuck under host code is left stuck, naming the host fr
   const { host, start, works } = await setup(t);
   const b = await start('b');
   const a = await start('a');
-  await typeAndSubmit(a, '/spin listener 8000');
+  await typeAndSubmit(a, '/spin listener 15000');
   const reply = await eventually('stuck', async () => {
     const reply = await host.cut('a');
     return reply.idle ? undefined : reply;
@@ -143,10 +160,10 @@ test('cut-off: a cut in a microtask that leaves a mid-turn neighbour hung restar
   timeout: 120000,
 }, async t => {
   const { host, start, cutWhenStuck } = await setup(t, { LIGHT_TEST_CUT_PROGRESS_MS: '3000' });
-  const b = await start('b');
-  // Parked on a gate it polls for: mid-turn, with no agent event until released.
-  await typeAndSubmit(b, 'fixture park held');
-  await b.slot.waitForProviderEvent(event => event.type === 'request', 'parked', { ms: 20000 });
+  // Its turn_end handler never settles: mid-turn, waiting on neither a tool nor the model, with no agent event.
+  const b = await start('b', { LIGHT_TEST_SPIN_HOLD_TURN: '1' });
+  await typeAndSubmit(b, 'fixture fast held');
+  await b.slot.waitForProviderEvent(event => event.type === 'completed', 'replied', { ms: 20000 });
   const a = await start('a');
   await typeAndSubmit(a, '/spin microtask');
   assert.deepEqual(await cutWhenStuck('a'), { ok: true, cut: true });
@@ -157,7 +174,7 @@ test('cut-off: a cut in a microtask that leaves a mid-turn neighbour hung restar
 test('cut-off: a cut in a microtask keeps the shard while its mid-turn neighbours make progress', {
   timeout: 120000,
 }, async t => {
-  const { host, start, cutWhenStuck, works } = await setup(t, { LIGHT_TEST_CUT_PROGRESS_MS: '3000' });
+  const { host, start, cutWhenStuck, works } = await setup(t, { LIGHT_TEST_CUT_PROGRESS_MS: '10000' });
   const b = await start('b');
   await typeAndSubmit(b, 'fixture park moving');
   await b.slot.waitForProviderEvent(event => event.type === 'request', 'parked', { ms: 20000 });
@@ -171,25 +188,34 @@ test('cut-off: a cut in a microtask keeps the shard while its mid-turn neighbour
   await works(b, 'after');
 });
 
-test('cut-off: a cut in a microtask keeps the shard while a mid-turn neighbour waits on a quiet tool', {
-  timeout: 120000,
-}, async t => {
-  const { host, start, cutWhenStuck, works } = await setup(t, { LIGHT_TEST_CUT_PROGRESS_MS: '3000' });
-  const b = await start('b');
-  await typeAndSubmit(b, 'fixture quiet held');
-  await b.slot.waitForProviderEvent(event => event.type === 'tool-running', 'tool running', { ms: 20000 });
-  const a = await start('a');
-  await typeAndSubmit(a, '/spin microtask');
-  assert.deepEqual(await cutWhenStuck('a'), { ok: true, cut: true });
-  await eventually('judged', () => /all made progress or wait on a tool/.test(host.stderr()), { ms: 10000 });
-  assert.ok(host.alive());
-  b.slot.release('held');
-  await b.slot.waitForProviderEvent(event => event.type === 'settled', 'held settled', { ms: 20000 });
-  await works(b, 'after');
-});
+// Each quiet for longer than the judgement takes: a tool call (fixture quiet), and a model reply (fixture park).
+for (const [kind, what, waiting] of [
+  ['quiet', 'a quiet tool', 'tool-running'],
+  ['park', 'a quiet model reply', 'parked'],
+])
+  test(`cut-off: a cut in a microtask keeps the shard while a mid-turn neighbour waits on ${what}`, {
+    timeout: 120000,
+  }, async t => {
+    const { host, start, cutWhenStuck, works } = await setup(t, { LIGHT_TEST_CUT_PROGRESS_MS: '3000' });
+    const b = await start('b');
+    await typeAndSubmit(b, `fixture ${kind} held`);
+    await b.slot.waitForProviderEvent(event => event.type === waiting, waiting, { ms: 20000 });
+    const a = await start('a');
+    await typeAndSubmit(a, '/spin microtask');
+    assert.deepEqual(await cutWhenStuck('a'), { ok: true, cut: true });
+    await eventually('judged', () => /all made progress or wait on a tool or the model/.test(host.stderr()), {
+      ms: 10000,
+    });
+    assert.ok(host.alive());
+    b.slot.release('held');
+    await b.slot.waitForProviderEvent(event => event.type === 'settled', 'held settled', { ms: 20000 });
+    await works(b, 'after');
+  });
 
-for (const later of [false, true])
-  test(`cut-off: a stall while the host is mid-request for the session${later ? ' (in a continuation)' : ''} is left stuck, and the shard kept`, {
+// Holding the loop in the dispatch, in a continuation of it (as Pi's controller runs its requests), and once it has
+// answered but before the host has written its reply.
+for (const when of ['in', 'later', 'after'])
+  test(`cut-off: a stall while the host is mid-request (${when}) is left stuck, and the shard kept`, {
     timeout: 60000,
   }, async t => {
     const sandbox = createSandbox();
@@ -200,13 +226,13 @@ for (const later of [false, true])
     t.after(() => tty.dispose());
     await tty.waitForScreen('stub ready', screen => has(screen, 'ready'));
     // A control request whose dispatch holds the loop: the host's request state would not survive a cut.
-    const spun = host.call({ op: 'spin', session: 'a', ms: 6000, later });
+    const spun = host.call({ op: 'spin', session: 'a', ms: 12000, [when]: true });
     const reply = await eventually('stuck', async () => {
       const reply = await host.cut('a');
       return reply.idle ? undefined : reply;
     });
-    assert.deepEqual(reply, { ok: true, stuck: 'the host is mid-request for it' });
-    assert.match(host.stderr(), /could not cut off session a: the host is mid-request for it; leaving it stuck/);
+    assert.deepEqual(reply, { ok: true, stuck: 'the host is mid-request' });
+    assert.match(host.stderr(), /could not cut off session a: the host is mid-request; leaving it stuck/);
     assert.equal((await spun).ok, true);
     assert.ok(host.alive());
   });

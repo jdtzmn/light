@@ -41,9 +41,9 @@ const OUTPUT_LIMIT: usize = 1024 * 1024;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a session gets to quit gracefully before lightd kills it.
 pub const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
-/// How often a forced quit asks a shared shard to cut its session off, and how many times (Broker::cut_again).
+/// How often a forced quit asks a shared shard to cut its session off, and for how long (Broker::cut_again).
 const CUT_RETRY: Duration = Duration::from_secs(1);
-const CUT_TRIES: u32 = 60;
+const CUT_FOR: Duration = Duration::from_secs(60);
 const IO_CHUNK: usize = 16 * 1024;
 /// How long a broker that has had a session lingers with no sessions and no clients before it exits.
 const IDLE_EXIT: Duration = Duration::from_secs(3);
@@ -182,9 +182,9 @@ struct Quit {
     forced: bool,
     /// A forced quit's request to cut off the session's stall in its shared shard (Shard::cut).
     cut: Option<Receiver<io::Result<Value>>>,
-    /// When to ask for the next cut-off, and how many it has asked for: none once one is made or cannot be.
+    /// When to ask for the next cut-off, none once one is made or cannot be; and until when to keep asking.
     cut_at: Option<Instant>,
-    cuts: u32,
+    cut_until: Option<Instant>,
 }
 
 /// Where a session's Pi runs: its own host process on a PTY, or a worker in a shard. A session waits
@@ -285,7 +285,7 @@ impl Session {
             forced: false,
             cut: None,
             cut_at: None,
-            cuts: 0,
+            cut_until: None,
         });
     }
 
@@ -1221,7 +1221,7 @@ impl Broker {
             forced: false,
             cut: None,
             cut_at: None,
-            cuts: 0,
+            cut_until: None,
         });
         Ok(())
     }
@@ -1347,6 +1347,7 @@ impl Broker {
                         quit.forced = true;
                         // A shared shard reads no kill while a stall holds it: cut the stall off if it is this session's.
                         quit.cut_at = (!force).then(Instant::now);
+                        quit.cut_until = quit.cut_at.map(|at| at + CUT_FOR);
                         session.force();
                     }
                 } else if !quit.requested && session.work.is_none() {
@@ -1401,16 +1402,15 @@ impl Broker {
         if quit.cut.is_some() || quit.cut_at.is_none_or(|at| Instant::now() < at) {
             return;
         }
-        if quit.cuts == CUT_TRIES {
+        if quit.cut_until.is_some_and(|until| Instant::now() >= until) {
             quit.cut_at = None;
-            let message = format!("session {} did not end; it is left running", session.number);
+            let message = format!("session {} did not end within a minute; it is left running", session.number);
             eprintln!("lightd: {message}");
             if let Some(client) = quit.client.take() {
                 self.error(client, message);
             }
             return;
         }
-        quit.cuts += 1;
         quit.cut_at = None;
         quit.cut = shard.cut(&session.id);
     }
@@ -1423,12 +1423,13 @@ impl Broker {
         let (again, message) = if reply["cut"] == true {
             (false, None)
         } else if let Some(why) = reply["stuck"].as_str() {
-            (
-                false,
-                Some(format!(
-                    "session {number} could not be ended: {why}; it is left running"
-                )),
-            )
+            // One the shard agreed to cut off ends once its stall does.
+            let message = if reply["ending"] == true {
+                format!("session {number} could not be ended yet: {why}; it ends once its stall does")
+            } else {
+                format!("session {number} could not be ended: {why}; it is left running")
+            };
+            (false, Some(message))
         } else if reply["busy"].is_string() {
             let blocker = self.sessions.values().find(|other| other.id == reply["busy"]);
             let who = blocker.map_or_else(|| "another session".into(), |other| format!("session {}", other.number));
@@ -1443,7 +1444,8 @@ impl Broker {
             (
                 true,
                 Some(format!(
-                    "session {number} is waiting to end: its shard is blocked by {who}{extension}{fix}"
+                    "session {number} is waiting to end: its shard is blocked by {who}{extension}{fix} \
+                     (lightd keeps trying for a minute and logs the outcome in lightd.log)"
                 )),
             )
         } else {
@@ -1452,11 +1454,11 @@ impl Broker {
         };
         let quit = self.sessions.get_mut(&slot).unwrap().quit.as_mut().unwrap();
         quit.cut_at = again.then(|| Instant::now() + CUT_RETRY);
-        if let Some(message) = message
-            && let Some(client) = quit.client.take()
-        {
+        if let Some(message) = message {
             eprintln!("lightd: {message}");
-            self.error(client, message);
+            if let Some(client) = quit.client.take() {
+                self.error(client, message);
+            }
         }
     }
 

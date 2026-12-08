@@ -172,9 +172,11 @@ function idle(r) {
 
 function settle(r, reply) {
   const waiting = r.waiting.get(reply.id);
-  if (!waiting) return;
-  r.waiting.delete(reply.id);
-  waiting.resolve(delivered(waiting, reply));
+  if (waiting) {
+    r.waiting.delete(reply.id);
+    waiting.resolve(delivered(waiting, reply));
+  }
+  // One nobody waits for is a synchronous transform's whose importer a cut-off ended (host/stall-watch.mjs).
   idle(r);
 }
 
