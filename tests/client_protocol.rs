@@ -333,17 +333,6 @@ fn rejects_invalid_invocation_or_insecure_socket_before_connecting() {
     for args in [&["kill"][..], &["ls", "extra"]] {
         code(Client::spawn(&mut broker.client(args)).finish(), 2);
     }
-    for args in [&["attach"][..], &["detach", "slot-A"]] {
-        let output = Client::spawn(&mut broker.client(args)).finish();
-        assert_eq!(
-            String::from_utf8_lossy(&output.stderr),
-            format!(
-                "light: {} removed: a Light session ends with its terminal (#88)\n",
-                args[0]
-            )
-        );
-        code(output, 1);
-    }
     let pty = Pty::open();
     let client = pty.spawn(&mut broker.client(&[]), Some(libc::STDOUT_FILENO));
     let output = client.finish();
@@ -551,7 +540,41 @@ fn focus_reporting_survives_renderer_stop_without_losing_input() {
     assert_eq!(receive(&mut socket), focus(false));
     assert_eq!(
         receive(&mut socket),
-        json!({"op":"input", "epoch":42, "data":STANDARD.encode(b"\x1b[O")})
+        json!({"op":"input", "epoch":42, "data":STANDARD.encode(b"\x1b[O"), "focus":true})
+    );
+    send(&mut socket, json!({"op":"exit", "code":0}));
+    code(client.finish(), 0);
+}
+
+/// A paste whose end marker never comes must not hide focus reports for the rest of the session.
+#[test]
+fn turning_bracketed_paste_off_ends_a_paste_the_client_was_in() {
+    let broker = Broker::fixture();
+    let mut pty = Pty::open();
+    let client = pty.spawn(&mut broker.client(&[]), None);
+    let (mut socket, _) = broker.request();
+    grant(&mut socket);
+    pty.output_through(b"\x1b[?1004h");
+
+    let started = b"\x1b[200~ab";
+    pty.master.write_all(started).unwrap();
+    let mut received = Vec::new();
+    while received.len() < started.len() {
+        let frame = receive(&mut socket);
+        assert_eq!(frame["op"], "input");
+        received.extend(STANDARD.decode(frame["data"].as_str().unwrap()).unwrap());
+    }
+    assert_eq!(received, started);
+
+    send(
+        &mut socket,
+        json!({"op":"output", "epoch":42, "data":STANDARD.encode(b"\x1b[?2004l")}),
+    );
+    pty.output_through(b"\x1b[?2004l");
+    pty.master.write_all(b"\x1b[I").unwrap();
+    assert_eq!(
+        receive(&mut socket),
+        json!({"op":"terminal-focus", "epoch":42, "focused":true})
     );
     send(&mut socket, json!({"op":"exit", "code":0}));
     code(client.finish(), 0);

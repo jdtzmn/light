@@ -109,8 +109,8 @@ A shared host keeps whatever a closed session's extensions leave reachable, so `
 session still held in memory, and a host that has held enough (or closed 80 sessions) retires: new sessions start
 in another host, and the old one stops when its last session ends.
 
-Closing the terminal, or `light` dying, quits its session as `/quit` does. `light attach` and `light detach` were
-removed after 0.1.0-beta.1: a Light session ends with its terminal ([#88](https://github.com/jdtzmn/light/issues/88)).
+Closing the terminal, or `light` dying, quits its session as `/quit` does: a Light session ends with its terminal
+([#88](https://github.com/jdtzmn/light/issues/88)).
 The broker has no cap on sessions or clients. When it runs out of file descriptors it refuses a new session or client with `too many open files; close some sessions`, and the sessions it has keep working.
 
 Upgrading Light leaves the older release's `lightd` running its sessions on that release's host files. The new

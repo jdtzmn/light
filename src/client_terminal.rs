@@ -262,6 +262,8 @@ struct AlternateScreen {
     focus_disabled: bool,
     /// Pi itself asked for focus reports, so they reach it as well as Light.
     pi_focus: bool,
+    /// Pi switched bracketed paste off since the flag was last taken.
+    paste_disabled: bool,
     escape: bool,
     /// The parameter and intermediate bytes of the control sequence being read.
     sequence: Option<Vec<u8>>,
@@ -291,6 +293,9 @@ impl AlternateScreen {
                         {
                             if let Some(mode) = dec_modes(modes).rfind(|mode| matches!(mode, 47 | 1047 | 1049)) {
                                 self.on = (byte == b'h').then_some(mode);
+                            }
+                            if byte == b'l' && dec_modes(modes).any(|mode| mode == 2004) {
+                                self.paste_disabled = true;
                             }
                             if dec_modes(modes).any(|mode| mode == 1004) {
                                 self.focus_disabled = byte == b'l';
@@ -354,6 +359,9 @@ impl Relay<'_> {
                     let mut written = 0;
                     let result = write_counted(self.tty, &bytes, IO_TIMEOUT, true, &mut written);
                     self.screen.feed(&bytes[..written]);
+                    if std::mem::take(&mut self.screen.paste_disabled) {
+                        self.input.end_paste();
+                    }
                     result?;
                     if self.screen.focus_disabled
                         && !self.screen.string
@@ -414,7 +422,11 @@ impl Relay<'_> {
                 Input::Focus(focused) => {
                     self.send(json!({"op":"terminal-focus", "epoch":self.epoch, "focused":focused}))?;
                     if self.screen.pi_focus {
-                        self.send_input(if focused { b"\x1b[I" } else { b"\x1b[O" })?;
+                        let report: &[u8] = if focused { b"\x1b[I" } else { b"\x1b[O" };
+                        // Marked so the broker does not take Pi's own focus report for typing.
+                        self.send(
+                            json!({"op":"input", "epoch":self.epoch, "data":STANDARD.encode(report), "focus":true}),
+                        )?;
                     }
                 }
             }
@@ -445,6 +457,9 @@ impl Relay<'_> {
         restore(self.tty, &self.saved, self.screen);
         checked(unsafe { libc::raise(libc::SIGSTOP) })?;
         set_termios(self.tty.as_raw_fd(), &raw_mode(&self.saved))?;
+        // Whatever the decoder was holding, such as a paste's start, belongs to before the stop.
+        self.input = Decoder::default();
+        self.input_deadline = None;
         self.enable_focus()?;
         self.resize()?;
         self.send(json!({"op":"redraw", "epoch":self.epoch}))

@@ -4,11 +4,13 @@
 // anything else is echoed back as `echo:<line>`. Like Pi's host, it claims its `--session FILE` on its `events`
 // stream before it starts, and ends quietly if another session has the file. STUB_PROGRESS=a,b reports those
 // extension loads on `events` requests and then writes nothing until input; input `late` reports one more, silently.
-// STUB_WARNING=text is a warning on every `events` request. STUB_IGNORE_QUIT=1 acknowledges `quit` and keeps running.
+// STUB_DEFER_NAPS=N refuses the first N `nap` requests, as a dialog or editor holds the terminal; input `tick N` writes
+// a line every 100 ms, N times. STUB_WARNING=text is a warning on every `events` request. STUB_IGNORE_QUIT=1 acknowledges `quit` and keeps running.
 import net from 'node:net';
 
 const control = process.env.LIGHT_HOST_CONTROL;
 const state = { renderer: 'awake', activity: 'idle', redraws: 0 };
+let naps = 0;
 const size = () => `size ${process.stdout.columns}x${process.stdout.rows}`;
 const say = line => process.stdout.write(`${line}\r\n`);
 const argv = process.argv.slice(2);
@@ -50,6 +52,10 @@ const server = net.createServer(socket => {
       process.stdout._refreshSize();
       say(`[redraw ${++state.redraws}] ${size()}${state.notice ? ` notice=${state.notice}` : ''}`);
       state.notice = undefined;
+    } else if (op === 'nap' && naps++ < Number(process.env.STUB_DEFER_NAPS ?? 0)) {
+      say('[nap deferred]');
+      socket.end(`${JSON.stringify({ ok: false, reason: 'waiting for terminal UI' })}\n`);
+      return;
     } else if (op === 'nap') {
       state.renderer = 'napped';
     } else if (op === 'wake') {
@@ -100,7 +106,9 @@ process.stdin.on('data', chunk => {
       say(`env ${JSON.stringify({ env, cwd: process.cwd() })}`);
     } else if (command === 'size') say(size());
     else if (command === 'flood') say(`${'x'.repeat(Number(arg))}<flood-end>`);
-    else if (command === 'claim' || command === 'keep')
+    else if (command === 'tick') {
+      for (let n = 1; n <= Number(arg); n++) setTimeout(() => say(`tick ${n}`), n * 100);
+    } else if (command === 'claim' || command === 'keep')
       claim(arg, false, command === 'keep').then(owner =>
         say(`verdict ${owner ? (owner.number ?? 'unnamed') : 'none'}`),
       );

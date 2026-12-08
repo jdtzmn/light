@@ -44,9 +44,6 @@ pub const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
 const IO_CHUNK: usize = 16 * 1024;
 /// How long a broker that has had a session lingers with no sessions and no clients before it exits.
 const IDLE_EXIT: Duration = Duration::from_secs(3);
-const BLUR_GRACE: Duration = Duration::from_secs(2);
-const NO_FOCUS_IDLE: Duration = Duration::from_secs(15 * 60);
-const AUTO_NAP_RETRY: Duration = Duration::from_secs(5);
 static STOP_REQUESTS: AtomicUsize = AtomicUsize::new(0);
 
 type ClientId = u64;
@@ -157,16 +154,50 @@ impl Client {
     }
 }
 
+/// When a session naps, and how long to wait before asking again after the host defers or refuses.
+#[derive(Clone, Copy)]
+struct NapPolicy {
+    /// How long the terminal stays blurred before the renderer naps.
+    blur_grace: Duration,
+    /// How long without input or output before a terminal that never reports focus naps.
+    no_focus_idle: Duration,
+    retry: Duration,
+}
+
+impl NapPolicy {
+    /// The defaults, each overridable in milliseconds by `LIGHT_NAP_BLUR_MS`, `LIGHT_NAP_IDLE_MS` and
+    /// `LIGHT_NAP_RETRY_MS` so tests need not wait minutes, until sessions carry settings of their own.
+    fn from_env() -> Self {
+        let ms = |key, default: Duration| {
+            std::env::var(key)
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .map_or(default, Duration::from_millis)
+        };
+        Self {
+            blur_grace: ms("LIGHT_NAP_BLUR_MS", Duration::from_secs(2)),
+            no_focus_idle: ms("LIGHT_NAP_IDLE_MS", Duration::from_secs(15 * 60)),
+            retry: ms("LIGHT_NAP_RETRY_MS", Duration::from_secs(5)),
+        }
+    }
+}
+
 struct AutoNap {
+    policy: NapPolicy,
     focused: Option<bool>,
+    /// When the renderer should nap, if it is to.
     due: Option<Instant>,
+    /// The earliest the next wake attempt may start while the terminal is focused.
+    wake_after: Option<Instant>,
 }
 
 impl AutoNap {
-    fn new(now: Instant) -> Self {
+    fn new(policy: NapPolicy, now: Instant) -> Self {
         Self {
+            policy,
             focused: None,
-            due: Some(now + NO_FOCUS_IDLE),
+            due: Some(now + policy.no_focus_idle),
+            wake_after: None,
         }
     }
 
@@ -180,36 +211,89 @@ impl AutoNap {
     fn activity(&mut self, now: Instant) {
         self.due = match self.focused {
             Some(true) => None,
-            Some(false) => Some(now + BLUR_GRACE),
-            None => Some(now + NO_FOCUS_IDLE),
+            Some(false) => Some(now + self.policy.blur_grace),
+            None => Some(now + self.policy.no_focus_idle),
         };
+    }
+
+    /// Typing means the terminal has focus, even if its focus-in report never came.
+    fn typed(&mut self, now: Instant) {
+        if self.focused == Some(false) {
+            self.focused = Some(true);
+        }
+        self.activity(now);
+    }
+
+    /// Pi output keeps a session awake only while focus is unknown: a streaming turn may be being watched.
+    fn output(&mut self, now: Instant) {
+        if self.focused.is_none() {
+            self.activity(now);
+        }
     }
 }
 
 #[cfg(test)]
 mod auto_nap_tests {
-    use super::{AutoNap, BLUR_GRACE, NO_FOCUS_IDLE};
+    use super::{AutoNap, NapPolicy};
     use std::time::{Duration, Instant};
+
+    const POLICY: NapPolicy = NapPolicy {
+        blur_grace: Duration::from_secs(2),
+        no_focus_idle: Duration::from_secs(900),
+        retry: Duration::from_secs(5),
+    };
 
     #[test]
     fn falls_back_to_user_inactivity_only_until_focus_is_known() {
         let start = Instant::now();
-        let mut auto = AutoNap::new(start);
-        assert_eq!(auto.due, Some(start + NO_FOCUS_IDLE));
+        let mut auto = AutoNap::new(POLICY, start);
+        assert_eq!(auto.due, Some(start + POLICY.no_focus_idle));
         let later = start + Duration::from_secs(10);
         auto.activity(later);
-        assert_eq!(auto.due, Some(later + NO_FOCUS_IDLE));
+        assert_eq!(auto.due, Some(later + POLICY.no_focus_idle));
         auto.focus(true, later);
         auto.activity(later);
         assert_eq!(auto.due, None, "a focused user can read without typing");
         auto.focus(false, later);
-        assert_eq!(auto.due, Some(later + BLUR_GRACE));
+        assert_eq!(auto.due, Some(later + POLICY.blur_grace));
         auto.focus(false, later + Duration::from_secs(1));
-        assert_eq!(auto.due, Some(later + BLUR_GRACE), "duplicate blur is not activity");
+        assert_eq!(
+            auto.due,
+            Some(later + POLICY.blur_grace),
+            "duplicate blur is not activity"
+        );
         auto.focus(true, later + Duration::from_secs(1));
         assert_eq!(auto.due, None);
     }
+
+    #[test]
+    fn typing_while_blurred_means_the_focus_report_was_missed() {
+        let start = Instant::now();
+        let mut auto = AutoNap::new(POLICY, start);
+        auto.typed(start);
+        assert_eq!((auto.focused, auto.due), (None, Some(start + POLICY.no_focus_idle)));
+        auto.focus(false, start);
+        auto.typed(start + Duration::from_secs(1));
+        assert_eq!((auto.focused, auto.due), (Some(true), None));
+    }
+
+    #[test]
+    fn output_is_activity_only_while_focus_is_unknown() {
+        let start = Instant::now();
+        let mut auto = AutoNap::new(POLICY, start);
+        let later = start + Duration::from_secs(60);
+        auto.output(later);
+        assert_eq!(auto.due, Some(later + POLICY.no_focus_idle));
+        auto.focus(false, later);
+        auto.output(later + Duration::from_secs(1));
+        assert_eq!(
+            auto.due,
+            Some(later + POLICY.blur_grace),
+            "a blurred terminal naps mid-stream"
+        );
+    }
 }
+
 enum Action {
     Control,
     Nap,
@@ -311,13 +395,17 @@ impl Session {
         if self.work.is_some() || self.writer.is_none() || self.starting() {
             return;
         }
+        let now = Instant::now();
         let auto = &mut self.auto_nap;
-        if self.report.renderer == "napped" && auto.focused == Some(true) {
-            let _ = self.start(None, Action::Control, "wake");
-        } else if self.report.renderer != "napped" && self.input.is_empty() {
-            let now = Instant::now();
-            if auto.due.is_some_and(|due| now >= due) {
-                auto.due = Some(now + AUTO_NAP_RETRY);
+        if self.report.renderer == "napped" {
+            if auto.focused == Some(true) && auto.wake_after.is_none_or(|after| now >= after) {
+                auto.wake_after = Some(now + auto.policy.retry);
+                let _ = self.start(None, Action::Control, "wake");
+            }
+        } else {
+            auto.wake_after = None;
+            if self.input.is_empty() && auto.due.is_some_and(|due| now >= due) {
+                auto.due = Some(now + auto.policy.retry);
                 let _ = self.start(None, Action::Nap, "nap");
             }
         }
@@ -454,6 +542,7 @@ struct Broker {
     /// Whether the log already says lightd is out of descriptors, until a client is accepted again.
     exhausted: bool,
     fail_when: Option<PathBuf>,
+    nap: NapPolicy,
 }
 
 impl Drop for Broker {
@@ -529,6 +618,7 @@ pub fn run() -> io::Result<()> {
         exhausted: false,
         // Test-only: a lightd that fails on request, to cover how it ends when the event loop returns an error.
         fail_when: std::env::var_os("LIGHT_TEST_FAIL_WHEN_EXISTS").map(PathBuf::from),
+        nap: NapPolicy::from_env(),
     };
     if broker.host.model == Model::Shared {
         let _ = broker.start_spare();
@@ -939,7 +1029,7 @@ impl Broker {
                 redraw: false,
                 files: Vec::new(),
                 progress: None,
-                auto_nap: AutoNap::new(Instant::now()),
+                auto_nap: AutoNap::new(self.nap, Instant::now()),
             },
         );
         let epoch = self.grant(client, slot);
@@ -1251,8 +1341,13 @@ impl Broker {
                 self.release(slot);
                 return Err("input queue exceeded; session ended".into());
             }
-            if !decoded.is_empty() {
-                session.auto_nap.activity(Instant::now());
+            // Focus reports Pi asked for are not the user typing, and a napped Pi has no use for them.
+            if frame["focus"] == true {
+                if session.report.renderer == "napped" {
+                    return Ok(());
+                }
+            } else if !decoded.is_empty() {
+                session.auto_nap.typed(Instant::now());
             }
             session.input.extend(decoded);
             if session.report.renderer == "napped" && session.work.is_none() {
@@ -1354,6 +1449,7 @@ impl Broker {
             };
             // Pi has drawn: whatever was starting is done.
             session.progress = None;
+            session.auto_nap.output(Instant::now());
             if let Some(writer) = session.writer {
                 self.output(writer, &buffer[..read]);
             }
@@ -1566,7 +1662,7 @@ impl Broker {
                 self.error(id, report.reason.as_deref().unwrap_or("Pi host refused operation"));
             }
             Err(error) => self.error(id, error),
-            Ok(_) if matches!(work.action, Action::Control | Action::Nap) => {
+            Ok(_) if matches!(work.action, Action::Control) => {
                 let info = session.info("ok");
                 self.send(id, info);
             }

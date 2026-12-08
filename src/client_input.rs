@@ -70,6 +70,12 @@ impl Decoder {
         events
     }
 
+    /// Pi turned bracketed paste off, so a paste still open will never close.
+    pub(super) fn end_paste(&mut self) {
+        self.paste = false;
+        self.paste_end = 0;
+    }
+
     pub(super) fn pending(&self) -> bool {
         !self.pending.is_empty()
     }
@@ -99,6 +105,15 @@ mod tests {
         );
         assert!(decoder.feed(b"\x1b").is_empty());
         assert_eq!(decoder.flush(), b"\x1b", "a lone Escape remains input");
+    }
+
+    #[test]
+    fn ending_paste_mode_resumes_focus_reports() {
+        let mut decoder = Decoder::default();
+        decoder.feed(b"\x1b[200~lost end");
+        assert_eq!(decoder.feed(b"\x1b[I"), [Input::Bytes(b"\x1b[I".to_vec())]);
+        decoder.end_paste();
+        assert_eq!(decoder.feed(b"\x1b[I"), [Input::Focus(true)]);
     }
 
     #[test]

@@ -74,10 +74,6 @@ fn run() -> io::Result<u8> {
             }
             return new(request, &config);
         }
-        Route::Removed(verb) => {
-            eprintln!("light: {verb} removed: a Light session ends with its terminal (#88)");
-            return Ok(1);
-        }
         Route::Verb(Verb::Ls { json }) => {
             let mut sessions: Vec<Value> = daemons()?.into_iter().flat_map(|daemon| daemon.sessions).collect();
             sessions.sort_by_key(|session| session["number"].as_u64());

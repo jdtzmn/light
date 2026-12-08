@@ -66,7 +66,7 @@ Phases, in the order a cell runs them:
    it. Then half the sessions close and memory is sampled again.
 4. **latency** (local only): while sessions 2..N start, the runner types into session 1 and times each key from
    `tmux send-keys` until the character is painted (polling `capture-pane` every 2 ms). For Light it also naps
-   and wakes `wakes` sessions while typing. Typing pauses for memory samples. This needs a quiet machine; CI
+   and wakes `wakes` sessions while typing, by sending them terminal focus-out and focus-in reports. Typing pauses for memory samples. This needs a quiet machine; CI
    leaves it out.
 
 The `phases` key in a matrix picks which of these run (`memory` always runs when `churn` or `latency` do).

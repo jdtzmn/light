@@ -614,7 +614,10 @@ fn list_status_and_terminal_focus_relay_host_control(model: &str) {
     blur_until_napped(&daemon, &mut conn, &id);
     focus(&mut conn, true);
     conn.output_until(b"[woke]");
-    assert_eq!(find(&daemon.list(), &id).unwrap()["renderer"], "awake");
+    // The host's output can reach the client before the broker has taken the host's reply.
+    until("the renderer to report awake", || {
+        find(&daemon.list(), &id).unwrap()["renderer"] == "awake"
+    });
 }
 
 fn terminal_blur_naps_and_focus_wakes(model: &str) {
@@ -632,6 +635,68 @@ fn terminal_blur_naps_and_focus_wakes(model: &str) {
     blur_until_napped(&daemon, &mut conn, &id);
     focus(&mut conn, true);
     conn.output_until(b"[woke]");
+}
+
+fn renderer(daemon: &Daemon, id: &str) -> String {
+    find(&daemon.list(), id).unwrap()["renderer"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// A dialog or external editor makes the host refuse a nap; the broker asks again after the retry delay.
+fn a_nap_the_host_defers_is_retried(model: &str) {
+    let env = [("LIGHT_NAP_BLUR_MS", "200"), ("LIGHT_NAP_RETRY_MS", "300")];
+    let daemon = Daemon::start_with(model, &env);
+    let (mut conn, id, _) = daemon.create(&[], json!({"STUB_DEFER_NAPS":"2"}), 80, 24);
+    focus(&mut conn, false);
+    conn.output_until(b"[nap deferred]");
+    assert_eq!(renderer(&daemon, &id), "awake");
+    conn.output_until(b"[nap deferred]");
+    until("the third attempt to nap", || renderer(&daemon, &id) == "napped");
+}
+
+/// With no focus reports, a session naps once its host has been quiet and its user idle, not while a turn streams.
+fn streaming_output_keeps_a_session_awake_until_it_goes_quiet(model: &str) {
+    let daemon = Daemon::start_with(model, &[("LIGHT_NAP_IDLE_MS", "1000")]);
+    let (mut conn, id, _) = daemon.create(&[], json!({}), 80, 24);
+    conn.input("tick 20\r");
+    conn.output_until(b"tick 20");
+    assert_eq!(
+        renderer(&daemon, &id),
+        "awake",
+        "two seconds of output beat a one second idle limit"
+    );
+    until("the idle nap", || renderer(&daemon, &id) == "napped");
+}
+
+/// A focus-in lost on the way (tmux without focus-events) must not nap a session 2 s after every keystroke.
+fn typing_while_blurred_keeps_a_session_awake(model: &str) {
+    let daemon = Daemon::start_with(model, &[("LIGHT_NAP_BLUR_MS", "500")]);
+    let (mut conn, id, _) = daemon.create(&[], json!({}), 80, 24);
+    focus(&mut conn, false);
+    for _ in 0..6 {
+        std::thread::sleep(Duration::from_millis(200));
+        conn.input("x");
+    }
+    std::thread::sleep(Duration::from_millis(900));
+    assert_eq!(renderer(&daemon, &id), "awake");
+}
+
+/// The focus reports the client also passes on to Pi are not the user typing, and do not wake a napped session.
+fn focus_reports_for_pi_are_not_typing(model: &str) {
+    let daemon = Daemon::start_with(model, &[("LIGHT_NAP_BLUR_MS", "300")]);
+    let (mut conn, id, _) = daemon.create(&[], json!({}), 80, 24);
+    let report = |conn: &mut Conn| {
+        let data = STANDARD.encode("\x1b[O");
+        conn.send(json!({"op":"input", "epoch":conn.epoch, "data":data, "focus":true}));
+    };
+    focus(&mut conn, false);
+    report(&mut conn);
+    until("the nap", || renderer(&daemon, &id) == "napped");
+    report(&mut conn);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(renderer(&daemon, &id), "napped");
 }
 
 fn input_while_napped_is_delivered_in_order_after_wake(model: &str) {
@@ -1072,6 +1137,10 @@ all_hosts!(
     host_exit_propagates_and_cleans_up,
     list_status_and_terminal_focus_relay_host_control,
     terminal_blur_naps_and_focus_wakes,
+    a_nap_the_host_defers_is_retried,
+    streaming_output_keeps_a_session_awake_until_it_goes_quiet,
+    typing_while_blurred_keeps_a_session_awake,
+    focus_reports_for_pi_are_not_typing,
     input_while_napped_is_delivered_in_order_after_wake,
     client_disconnect_ends_the_session,
     light_hangup_ends_the_session,
