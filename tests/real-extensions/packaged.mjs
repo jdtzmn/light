@@ -20,7 +20,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { connect } from 'node:net';
-import { basename, dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { model, provider } from '../fixtures/provider.mjs';
@@ -98,8 +98,27 @@ function refuses(socket) {
   });
 }
 
-// A throwaway HOME, project and TMPDIR under `root` for running `prefix`'s light with the fixture provider.
+// The socket directories where this user's own lightds run, which no light of this test may see: from there
+// `light ls` would list, and `light kill` could end, the user's sessions.
+const own = [
+  process.env.LIGHT_SOCKET && dirname(process.env.LIGHT_SOCKET),
+  process.env.XDG_RUNTIME_DIR && join(process.env.XDG_RUNTIME_DIR, 'light'),
+  `/tmp/light-${process.getuid()}`,
+]
+  .filter(Boolean)
+  .map(dir => (existsSync(dir) ? realpathSync(dir) : resolve(dir)));
+
+// A throwaway HOME, project and TMPDIR under `root` for running `prefix`'s light with the fixture provider. `env`
+// sets LIGHT_SOCKET or XDG_RUNTIME_DIR, whose socket directory must be under `root`: light finds the lightds of
+// every release in its socket's directory.
 function sandbox(prefix, root, env) {
+  const sockets = env.LIGHT_SOCKET
+    ? dirname(env.LIGHT_SOCKET)
+    : env.XDG_RUNTIME_DIR && join(env.XDG_RUNTIME_DIR, 'light');
+  assert.ok(
+    sockets?.startsWith(`${root}/`) && !own.includes(sockets),
+    `refusing to run light with sockets in ${sockets}, outside the test's ${root}`,
+  );
   const home = join(root, 'home');
   const agent = join(home, '.pi/agent');
   const project = join(root, 'project');
@@ -247,17 +266,14 @@ function install(archive, root, prefix) {
     mkdirSync(prefix, { recursive: true });
     execFileSync('tar', ['-xzf', archive, '--strip-components=1', '-C', prefix, `${name}/bin`, `${name}/share`]);
   } else {
-    execFileSync(join(unpacked, name, 'bin/lightd'), ['install', prefix], { stdio: 'inherit' });
+    execFileSync(join(unpacked, name, 'bin/lightd'), ['install', prefix], {
+      stdio: 'inherit',
+      env: { PATH: '/usr/bin:/bin' },
+    });
   }
   rmSync(unpacked, { recursive: true });
   return entry;
 }
-
-// Whether a lightd runs on this machine, as `lightd install` checks before it removes a flat share/light/host.
-const lightdRuns = () =>
-  execFileSync('ps', ['-ax', '-o', 'args='], { encoding: 'utf8', maxBuffer: 64 << 20 })
-    .split('\n')
-    .some(args => basename(args.split(' ')[0]) === 'lightd');
 
 // The previous release's session runs on through this release's install, and a session of this release starts
 // beside it: each lightd runs its own release's host files, and one `light` lists and kills both.
@@ -310,11 +326,10 @@ async function upgrade(previous, root) {
             .join('\n'),
       });
     });
-    // The next install removes the previous release's host files, now that nothing runs them.
+    // The next install removes the previous release's host files, now that no lightd of this prefix runs them.
     install(archive, root, prefix);
     const kept = readdirSync(share).filter(entry => !entry.startsWith('.'));
-    if (old === 'host' && lightdRuns()) log(`upgrade: another lightd runs on this machine, so ${host(old)} stays`);
-    else assert.deepEqual(kept, [release], 'only this release stays installed');
+    assert.deepEqual(kept, [release], 'only this release stays installed');
   } catch (error) {
     for (const name of existsSync(join(run, 'light')) ? readdirSync(join(run, 'light')) : []) {
       if (name.endsWith('.log')) console.error(`${name}:\n${readFileSync(join(run, 'light', name), 'utf8')}`);
