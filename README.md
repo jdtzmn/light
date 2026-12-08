@@ -2,13 +2,13 @@
 
 # Light
 
-**Run many Pi agents. Detach, reattach, and use less memory.**
+**Run many Pi agents and use less memory.**
 
 </div>
 
 Light hosts [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) coding-agent sessions behind one
-small Rust daemon. Start a session, detach from it, and attach again later from any terminal. You still get stock
-Pi's TUI, unchanged, and parity tests compare it cell by cell against plain `pi`.
+small Rust daemon. A session lives as long as its terminal, as with plain `pi`. You still get stock Pi's TUI,
+unchanged, and parity tests compare it cell by cell against plain `pi`.
 
 ```
   light ──┐                    ┌── Pi session ┐
@@ -18,7 +18,6 @@ Pi's TUI, unchanged, and parity tests compare it cell by cell against plain `pi`
 
 ## Why
 
-- **Agents outlive terminals.** Sessions keep running when you detach or close the window. Reattach from another terminal or an SSH login.
 - **It's just Pi.** Pi 1.7.0 runs with your own extensions and settings. Light only adds the plumbing around it.
 - **Less memory per agent** *(in progress)*. A stock `pi` process costs about 225 MiB with real extensions. Light's
   shared host runs many sessions in one Node isolate and gives each one private extension state, at about
@@ -53,41 +52,38 @@ The binaries are `target/release/light` and `target/release/lightd`; they find t
 ```sh
 export PATH="$PWD/target/release:$PATH"
 light                            # start Pi here, in your cwd with your env
-                                 # ...work, then press Ctrl-\ d to detach
-light ls
-light attach                     # pick a session, or name one: light attach 1
+light ls                         # from another terminal: the sessions lightd runs
+light -c                         # after /quit or closing the terminal: continue where you left off
 ```
 
 The first `light` starts the broker, `lightd`, and `lightd` exits a few seconds after its last session ends. Every
-argument Light does not use goes to Pi, so `light --continue` is `pi --continue` in a session you can detach from,
-and `alias pi=light` works. Sessions are saved where stock Pi saves them (`~/.pi/agent/sessions`, or your
+argument Light does not use goes to Pi, so `light --continue` is `pi --continue`, and `alias pi=light` works.
+Closing the terminal ends its session as `/quit` does, so the session file is complete and `light -c`, `light -r`
+or `light --session` resumes it. Sessions are saved where stock Pi saves them (`~/.pi/agent/sessions`, or your
 `--session-dir`, `PI_CODING_AGENT_SESSION_DIR` or settings), so `light -c`, `light -r` and `light --session` find
 sessions you started with `pi`, and `pi -c` finds Light's. If the session you continue is already open in another
-Light session, `light` joins that one rather than open the file twice, which detaches the terminal that had it, and
-names any flags it could not apply. Pi's `/resume` inside a session will not switch to a session open in another;
-`light attach` it instead. Only hosted sessions are checked: `light -p`, non-TTY runs and stock `pi` can still open a
+Light session, `light` says which one and exits rather than open the file twice, and Pi's `/resume` inside a
+session will not switch to it either; use the terminal that has it. Only hosted sessions are checked: `light -p`, non-TTY runs and stock `pi` can still open a
 file a Light session has open. `light ls` with two sessions looks like this:
 
 ```console
 $ light ls
-SESSION       FOLDER                   MODEL      STATE  ACTIVITY  ATTACHED  AGE
-1 alpha-work  …ate/tmp/l28/proj/alpha  dedicated  awake  unknown   no        21s
-2             …vate/tmp/l28/proj/beta  dedicated  awake  unknown   no        9s
+SESSION       FOLDER                   MODEL      STATE  ACTIVITY  AGE
+1 alpha-work  …ate/tmp/l28/proj/alpha  dedicated  awake  unknown   21s
+2             …vate/tmp/l28/proj/beta  dedicated  awake  unknown   9s
 ```
 
 ## Commands
 
 | Command | Does |
 |---|---|
-| `light [pi args]` | Start a Pi session in the current directory and attach to it |
-| `light attach [SESSION]` | Attach to a session (and wake it if it is napped). Without SESSION, pick one with the arrow keys |
+| `light [pi args]` | Start a Pi session in the current directory, in this terminal |
 | `light ls [--json]` | List sessions as a table, or as JSON |
 | `light status SESSION` | One session's status as JSON |
-| `light detach SESSION` | Detach whichever client is attached |
 | `light nap SESSION` | Drop the session's renderer. The agent keeps running |
 | `light wake SESSION` | Rebuild the renderer |
 | `light kill SESSION` | Quit the session (forced after 5 s) |
-| `light -- [pi args]` | The same as `light [pi args]`, with every argument going to Pi, even `attach` or `--help` |
+| `light -- [pi args]` | The same as `light [pi args]`, with every argument going to Pi, even `ls` or `--help` |
 
 SESSION is the session's number from `light ls`, its Pi session name (`-n`), its folder name, or a prefix of its
 ID, tried in that order. The first of these that matches any session decides, so a number wins over a name that
@@ -104,8 +100,12 @@ If everything is slow, one session's extension may be blocking the shared host. 
 give that session a `blocked` field (`count`, `worstMs`, and the `last` stall's `ms`, `extension` and `at`), and
 `lightd.log` has a line for each stall naming the session and extension. Light never prints this into a session.
 
-While attached, press **Ctrl-\ then d** to detach. Press Ctrl-\ twice to send one Ctrl-\. One broker holds up to
-256 sessions.
+Closing the terminal, or `light` dying, quits its session as `/quit` does. `light attach` and `light detach` were
+removed after 0.1.0-beta.1: a Light session ends with its terminal ([#88](https://github.com/jdtzmn/light/issues/88)).
+One broker holds up to 256 sessions.
+
+If `light` says `lightd is from another Light version`, a `lightd` from before an upgrade is still running. Stop it
+with `pkill -x lightd`: its sessions quit as with `/quit`, and `light -r` resumes them.
 
 ## Configuration
 
@@ -121,7 +121,7 @@ starts, from the environment of the `light` that starts it. A running `lightd` k
 | `LIGHT_HOST_MODEL` | `dedicated` | `lightd`: `dedicated`, `worker`, or `shared` (see below) |
 | `LIGHT_SESSIONS_PER_HOST` | 5 (`worker`), 10 (`shared`) | `lightd`: sessions per shard process |
 | `LIGHT_PI_HOST`, `LIGHT_WORKER_HOST`, `LIGHT_SHARED_HOST` | `host/*.mjs` in the build checkout | `lightd`: host script for each model. `light` runs Pi directly through `LIGHT_PI_HOST` |
-| `LIGHT_ID_FD` | none | New sessions and `light attach`: write the session id to this fd (≥ 3), for scripts |
+| `LIGHT_ID_FD` | none | New sessions: write the session id to this fd (≥ 3), for scripts |
 
 You can still run `lightd` yourself, for example in the foreground to watch its errors. It then stays up until
 its first session has come and gone.

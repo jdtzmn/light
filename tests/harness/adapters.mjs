@@ -130,18 +130,6 @@ export async function createAdapter(target, sandbox, diagnostics, cleanup) {
         async () => !(await list()).some(entry => entry.id === live.id),
       );
     },
-    async detach(live) {
-      await command('detach', live.id);
-      await assertExit(live.tty);
-      await waitStatus(live, 'writer detached', value => value.attached === false || value.attachment === 'detached');
-    },
-    async reattach(live) {
-      live.tty = start(`${live.label}-reattach`, light, ['attach', live.id], {
-        ...live.slot,
-        env: { ...live.slot.env, ...model },
-      });
-      await waitStatus(live, 'writer attached', value => value.attached === true || value.attachment === 'attached');
-    },
     async nap(live) {
       await command('nap', live.id);
       await assertNapped(live);

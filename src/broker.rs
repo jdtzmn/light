@@ -32,7 +32,6 @@ const MAX_SESSIONS: usize = 256;
 const OPEN_FILES: libc::rlim_t = 4096;
 const INPUT_LIMIT: usize = 512 * 1024;
 const OUTPUT_LIMIT: usize = 1024 * 1024;
-const REDRAW_LIMIT: usize = 512 * 1024;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a session gets to quit gracefully before lightd kills it.
 pub const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -65,7 +64,6 @@ struct Client {
     out: VecDeque<Packet>,
     queued: usize,
     attachment: Option<(SessionId, u64)>,
-    pending_attach: bool,
     closing: bool,
     /// When the client last drained queued output (or the queue last became non-empty).
     progress: Instant,
@@ -81,7 +79,6 @@ impl Client {
             out: VecDeque::new(),
             queued: 0,
             attachment: None,
-            pending_attach: false,
             closing: false,
             progress: Instant::now(),
         }
@@ -149,12 +146,6 @@ impl Client {
 }
 
 enum Action {
-    Attach {
-        size: Size,
-        redraw: Vec<Vec<u8>>,
-        bytes: usize,
-        overflow: bool,
-    },
     Control,
     Quit,
 }
@@ -221,17 +212,18 @@ struct Session {
     work: Option<Work>,
     quit: Option<Quit>,
     pty_closed: bool,
+    /// The client is back from a suspend, so Pi should set the terminal up again once it is free to.
+    redraw: bool,
     /// The session files Pi has open, as its host claimed them: one, or two while it switches.
     files: Vec<PathBuf>,
-    /// The grant of the client that asked to hear the start, until Pi first draws; another attachment (or a
-    /// regrant) never hears of it.
+    /// The grant of the client that asked to hear the start, until Pi first draws; a regrant never hears of it.
     progress: Option<u64>,
 }
 
 impl Session {
     fn info(&self, op: &str) -> Value {
         let mut value = json!({"op":op,"id":self.id,"number":self.number,"name":self.name,
-            "cwd":self.launch.cwd,"age":self.started.elapsed().as_secs(),"attached":self.writer.is_some(),
+            "cwd":self.launch.cwd,"age":self.started.elapsed().as_secs(),
             "renderer":self.report.renderer,"activity":self.report.activity,"hostPid":self.pid()});
         if let Some(reason) = &self.report.reason {
             value["reason"] = json!(reason);
@@ -256,6 +248,16 @@ impl Session {
 
     fn starting(&self) -> bool {
         matches!(self.term, Term::Starting { .. })
+    }
+
+    /// Quit the session through Pi, as `/quit` does, unless it is already closing.
+    fn end(&mut self) {
+        self.quit.get_or_insert(Quit {
+            client: None,
+            deadline: Instant::now() + QUIT_TIMEOUT,
+            requested: false,
+            forced: false,
+        });
     }
 
     fn pid(&self) -> u32 {
@@ -472,12 +474,7 @@ impl Broker {
             if stops != 0 && !self.stopping {
                 self.stopping = true;
                 for session in self.sessions.values_mut() {
-                    session.quit.get_or_insert(Quit {
-                        client: None,
-                        deadline: Instant::now() + QUIT_TIMEOUT,
-                        requested: false,
-                        forced: false,
-                    });
+                    session.end();
                 }
             }
             if self.stopping && self.sessions.is_empty() {
@@ -647,8 +644,12 @@ impl Broker {
             .collect();
         for id in dead {
             let client = self.clients.remove(&id).unwrap();
-            if let Some((session, _)) = client.attachment {
-                self.release(session, None);
+            // A session lives as long as its terminal: losing the client ends it.
+            if let Some((slot, _)) = client.attachment {
+                self.release(slot);
+                if let Some(session) = self.sessions.get_mut(&slot) {
+                    session.end();
+                }
             }
         }
     }
@@ -670,7 +671,7 @@ impl Broker {
                 peer.hello = true;
                 peer.send(json!({"op":"hello","version":wire::VERSION,"model":model}), None);
             } else {
-                peer.send(json!({"op":"error","message":"expected hello version 1"}), None);
+                peer.send(json!({"op":"error","message":wire::HELLO_REFUSED}), None);
                 let _ = peer.flush();
                 peer.closing = true;
             }
@@ -681,10 +682,8 @@ impl Broker {
                 self.used = true;
                 self.create(client, frame)
             }
-            "attach" if !self.stopping => self.attach(client, &frame),
-            "create" | "attach" => Err("broker is shutting down".into()),
-            "input" | "resize" => self.terminal(client, op, &frame),
-            "detach" => self.detach(client, &frame),
+            "create" => Err("broker is shutting down".into()),
+            "input" | "resize" | "redraw" => self.terminal(client, op, &frame),
             "list" => {
                 let sessions: Vec<_> = self
                     .sessions
@@ -713,10 +712,10 @@ impl Broker {
 
     fn available(&self, client: ClientId) -> Result<(), String> {
         let client = &self.clients[&client];
-        if client.attachment.is_some() || client.pending_attach {
-            Err("detach before requesting another attachment".into())
+        if client.attachment.is_some() {
+            Err("this connection already has a session".into())
         } else if client.queued > OUTPUT_LIMIT / 4 {
-            Err("read queued replies before requesting an attachment".into())
+            Err("read queued replies before starting a session".into())
         } else {
             Ok(())
         }
@@ -780,6 +779,7 @@ impl Broker {
                 work: None,
                 quit: None,
                 pty_closed: false,
+                redraw: false,
                 files: Vec::new(),
                 progress: None,
             },
@@ -968,43 +968,6 @@ impl Broker {
             .ok_or_else(|| "expected a session id".into())
     }
 
-    fn attach(&mut self, client: ClientId, frame: &Value) -> Result<(), String> {
-        self.available(client)?;
-        let slot = self.target(client, frame)?;
-        self.begin_attach(client, slot, size(frame)?)
-    }
-
-    /// Hands `slot` to `client` at `size`: at once while its host starts, else once the host has redrawn.
-    fn begin_attach(&mut self, client: ClientId, slot: SessionId, size: Size) -> Result<(), String> {
-        let session = self.sessions.get_mut(&slot).unwrap();
-        if session.quit.is_some() || session.pty_closed {
-            return Err("session is closing".into());
-        }
-        if session.starting() {
-            // Nothing drawn yet to redraw: hand the session over, at the new size.
-            let _ = session.resize(size);
-            self.release(slot, Some("replaced"));
-            self.grant(client, slot);
-            return Ok(());
-        }
-        // Resize before asking for the redraw so the host repaints at the new geometry; completion
-        // resizes again (and reports failure) in case the old writer resized meanwhile.
-        if session.work.is_none() {
-            let _ = session.resize(size);
-        }
-        let action = Action::Attach {
-            size,
-            redraw: Vec::new(),
-            bytes: 0,
-            overflow: false,
-        };
-        session
-            .start(Some(client), action, "redraw")
-            .map_err(|error| error.to_string())?;
-        self.clients.get_mut(&client).unwrap().pending_attach = true;
-        Ok(())
-    }
-
     fn grant(&mut self, client: ClientId, slot: SessionId) -> u64 {
         let epoch = self.next_id();
         let session = self.sessions.get_mut(&slot).unwrap();
@@ -1015,7 +978,7 @@ impl Broker {
         epoch
     }
 
-    fn release(&mut self, slot: SessionId, reason: Option<&str>) {
+    fn release(&mut self, slot: SessionId) {
         if let Some(session) = self.sessions.get_mut(&slot) {
             let old = session.writer.take();
             session.input.clear();
@@ -1024,9 +987,6 @@ impl Broker {
             {
                 client.attachment = None;
                 client.discard_epoch(old.epoch);
-                if let Some(reason) = reason {
-                    client.send(json!({"op":"revoke","epoch":old.epoch,"reason":reason}), None);
-                }
             }
         }
     }
@@ -1034,12 +994,7 @@ impl Broker {
     fn terminal(&mut self, client: ClientId, op: &str, frame: &Value) -> Result<(), String> {
         let client = &self.clients[&client];
         let Some((slot, epoch)) = client.attachment else {
-            // Moving to the session that has its file (see `claim`): the old epoch's input is dropped.
-            return if client.pending_attach {
-                Ok(())
-            } else {
-                Err("stale attachment epoch".into())
-            };
+            return Err("stale attachment epoch".into());
         };
         match frame["epoch"].as_u64() {
             Some(sent) if sent == epoch => {}
@@ -1051,7 +1006,9 @@ impl Broker {
         if session.pty_closed || session.quit.is_some() {
             return Err("session is closing".into());
         }
-        if op == "resize" {
+        if op == "redraw" {
+            session.redraw = true;
+        } else if op == "resize" {
             session.resize(size(frame)?).map_err(|_| "could not resize PTY")?;
         } else {
             let data = frame["data"].as_str().ok_or("expected base64 input")?;
@@ -1060,8 +1017,9 @@ impl Broker {
             }
             let decoded = STANDARD.decode(data).map_err(|_| "invalid base64 input")?;
             if decoded.len() + session.input.len() > INPUT_LIMIT {
-                self.release(slot, Some("input queue exceeded"));
-                return Err("input queue exceeded; reattach to resume".into());
+                session.end();
+                self.release(slot);
+                return Err("input queue exceeded; session ended".into());
             }
             session.input.extend(decoded);
             if session.report.renderer == "napped" && session.work.is_none() {
@@ -1070,21 +1028,6 @@ impl Broker {
                     .map_err(|_| "could not wake the Pi host")?;
             }
         }
-        Ok(())
-    }
-
-    fn detach(&mut self, client: ClientId, frame: &Value) -> Result<(), String> {
-        let slot = self.target(client, frame)?;
-        let session = &self.sessions[&slot];
-        if let Some(epoch) = frame.get("epoch")
-            && session.writer.map(|w| (w.client, w.epoch)) != epoch.as_u64().map(|e| (client, e))
-        {
-            return Err("stale attachment epoch".into());
-        }
-        let same = session.writer.is_some_and(|writer| writer.client == client);
-        let reply = json!({"op":"ok","id":session.id});
-        self.release(slot, (!same).then_some("detached"));
-        self.send(client, reply);
         Ok(())
     }
 
@@ -1175,24 +1118,6 @@ impl Broker {
                     return true;
                 }
             };
-            if let Some(Work {
-                action:
-                    Action::Attach {
-                        redraw,
-                        bytes,
-                        overflow,
-                        ..
-                    },
-                ..
-            }) = session.work.as_mut()
-            {
-                if !*overflow && *bytes + read <= REDRAW_LIMIT {
-                    *bytes += read;
-                    redraw.push(buffer[..read].to_vec());
-                } else {
-                    *overflow = true;
-                }
-            }
             // Pi has drawn: whatever was starting is done.
             session.progress = None;
             if let Some(writer) = session.writer {
@@ -1261,6 +1186,9 @@ impl Broker {
                     quit.requested = true;
                     let _ = session.start(None, Action::Quit, "quit");
                 }
+            } else if session.redraw && session.work.is_none() && !session.starting() {
+                session.redraw = false;
+                let _ = session.start(None, Action::Control, "redraw");
             }
             match session.exit_code() {
                 Ok(Some(code)) => {
@@ -1281,16 +1209,12 @@ impl Broker {
                 Err(TryRecvError::Empty) => continue,
                 Err(TryRecvError::Disconnected) => Err(io::Error::other("host control stopped")),
             };
-            // Drain bytes written synchronously by redraw before assigning its output to the new epoch.
-            if matches!(work.action, Action::Attach { .. }) {
-                self.drain_pty(slot);
-            }
             self.complete(slot, result);
         }
     }
 
     /// One writer per session file: a session that opens a file another live session has is told which one; if it
-    /// opened it as it started, its client moves to that session and it ends (its host exits on hearing the owner).
+    /// opened it as it started, its client is refused and it ends (its host exits on hearing the owner).
     fn claim(
         &mut self,
         slot: SessionId,
@@ -1312,9 +1236,9 @@ impl Broker {
                     && session.files.contains(&file)
                     && !(session.pty_closed && matches!(session.term, Term::Pty { .. }))
             })
-            .map(|(&other, session)| (other, session.number, session.id.clone()));
+            .map(|(_, session)| (session.number, session.id.clone()));
         let session = self.sessions.get_mut(&slot).unwrap();
-        let Some((owner, number, id)) = owner else {
+        let Some((number, id)) = owner else {
             if !keep {
                 session.files.clear();
             }
@@ -1332,35 +1256,15 @@ impl Broker {
         if !attach {
             return;
         }
+        // One terminal per session file (#88): the second open is refused, and its host ends without a write.
         let Some(writer) = session.writer else {
-            eprintln!(
-                "lightd: session {} opened {}, already open in session {number}; it ends with no client to move",
-                session.number,
-                file.display()
-            );
             return;
         };
-        let (size, (flags, prompt)) = (session.launch.size, unapplied(&session.launch.argv));
-        // Quietly: to the client this is one attachment that changes session, as after a crash relaunch.
-        self.release(slot, None);
-        let mut text = format!("this session was already open in light session {number}, so you joined it");
-        if !flags.is_empty() {
-            text += &format!("; not applied: {}", flags.join(" "));
-        }
-        if !prompt.is_empty() {
-            text += &format!("; prompt not sent: {}", prompt.join(" "));
-        }
-        if !flags.is_empty() || !prompt.is_empty() {
-            self.sessions[&owner].control.notify(json!({"op":"notice","text":text}));
-        }
-        self.clients.get_mut(&writer.client).unwrap().pending_attach = true;
-        if let Err(error) = self.begin_attach(writer.client, owner, size) {
-            self.clients.get_mut(&writer.client).unwrap().pending_attach = false;
-            self.error(
-                writer.client,
-                format!("this session is open in session {number} ({error}); run `light attach {number}`"),
-            );
-        }
+        self.release(slot);
+        self.error(
+            writer.client,
+            format!("this session is already open in light session {number}"),
+        );
     }
 
     fn complete(&mut self, slot: SessionId, result: io::Result<Report>) {
@@ -1384,53 +1288,16 @@ impl Broker {
             let _ = session.start(None, Action::Control, "wake");
         }
         let Some(id) = work.client else { return };
-        let Some(client) = self.clients.get_mut(&id) else {
-            return;
-        };
-        if matches!(work.action, Action::Attach { .. }) {
-            client.pending_attach = false;
-        }
-        let report = match report {
-            Ok(report) if report.ok => report,
-            Ok(report) => {
+        match report {
+            Ok(report) if !report.ok => {
                 self.error(id, report.reason.as_deref().unwrap_or("Pi host refused operation"));
-                return;
             }
-            Err(error) => {
-                self.error(id, error);
-                return;
-            }
-        };
-        match work.action {
-            Action::Attach {
-                size,
-                redraw,
-                bytes,
-                overflow,
-            } => {
-                if client.closing
-                    || overflow
-                    || client.queued + bytes.div_ceil(3) * 4 + redraw.len() * 80 + 256 > OUTPUT_LIMIT
-                {
-                    self.error(id, "redraw output exceeded attachment limit");
-                    return;
-                }
-                if session.quit.is_some() || session.pty_closed || session.resize(size).is_err() {
-                    self.error(id, "Pi host is no longer attachable");
-                    return;
-                }
-                self.release(slot, Some("replaced"));
-                let epoch = self.grant(id, slot);
-                for bytes in redraw {
-                    self.output(Writer { client: id, epoch }, &bytes);
-                }
-            }
-            Action::Control => {
-                drop(report);
+            Err(error) => self.error(id, error),
+            Ok(_) if matches!(work.action, Action::Control) => {
                 let info = session.info("ok");
                 self.send(id, info);
             }
-            Action::Quit => {}
+            Ok(_) => {}
         }
     }
 
@@ -1439,9 +1306,6 @@ impl Broker {
         if let Some(work) = session.work.take()
             && let Some(id) = work.client
         {
-            if let Some(client) = self.clients.get_mut(&id) {
-                client.pending_attach = false;
-            }
             self.error(id, "Pi host exited during request");
         }
         if let Some(writer) = session.writer.take()
@@ -1535,9 +1399,6 @@ impl Broker {
             if let Some(work) = session.work.take()
                 && let Some(id) = work.client
             {
-                if let Some(client) = self.clients.get_mut(&id) {
-                    client.pending_attach = false;
-                }
                 self.error(id, "Pi host restarted during request");
             }
             if let Some(writer) = self.sessions[&slot].writer
@@ -1566,56 +1427,6 @@ fn canonical(file: &Path) -> PathBuf {
             .zip(file.file_name())
             .map_or_else(|| file.to_owned(), |(parent, name)| parent.join(name))
     })
-}
-
-/// Pi 1.7.0's long flags that take no value (dist/cli/args.js).
-const PI_SWITCHES: [&str; 14] = [
-    "--no-session",
-    "--no-tools",
-    "--no-builtin-tools",
-    "--no-extensions",
-    "--no-mcp",
-    "--no-skills",
-    "--no-prompt-templates",
-    "--no-themes",
-    "--no-context-files",
-    "--verbose",
-    "--approve",
-    "--no-approve",
-    "--offline",
-    "--print",
-];
-
-/// The launch arguments that do not just pick a session to open, which joining another session's Pi leaves out:
-/// (flags with their values, prompt words), read as `PiFlags` in the client reads them.
-fn unapplied(argv: &[String]) -> (Vec<String>, Vec<String>) {
-    let (mut flags, mut prompt) = (Vec::new(), Vec::new());
-    let mut args = argv.iter().peekable();
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--" => prompt.extend(args.by_ref().cloned()),
-            "-c" | "--continue" | "-r" | "--resume" => {}
-            "--session" | "--session-dir" => {
-                args.next();
-            }
-            arg if arg.starts_with("--session=") || arg.starts_with("--session-dir=") => {}
-            flag if PI_VALUE_FLAGS.contains(&flag) => {
-                flags.push(arg.clone());
-                flags.extend(args.next().cloned());
-            }
-            // Pi gives an unknown long flag (an extension's) the next plain argument.
-            flag if flag.starts_with("--") && !flag.contains('=') && !PI_SWITCHES.contains(&flag) => {
-                flags.push(arg.clone());
-                flags.extend(
-                    args.next_if(|next| !next.starts_with('-') && !next.starts_with('@'))
-                        .cloned(),
-                );
-            }
-            flag if flag.starts_with('-') => flags.push(arg.clone()),
-            _ => prompt.push(arg.clone()),
-        }
-    }
-    (flags, prompt)
 }
 
 /// Pi's session display name, from the last `--name NAME` or `-n NAME` before any `--`.

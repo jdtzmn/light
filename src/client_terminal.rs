@@ -16,10 +16,13 @@ const RESET: &[u8] = b"\x1b[<16u\x1b[=0;1u\x1b[>4;0m\x1b[?2004;1000;1002;1003;10
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 static STOP: AtomicI32 = AtomicI32::new(0);
 static RESIZE: AtomicBool = AtomicBool::new(true);
+static SUSPEND: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn signal(signum: libc::c_int) {
     if signum == libc::SIGWINCH {
         RESIZE.store(true, Relaxed);
+    } else if matches!(signum, libc::SIGTSTP | libc::SIGTTIN | libc::SIGTTOU) {
+        SUSPEND.store(true, Relaxed);
     } else {
         let _ = STOP.compare_exchange(0, signum, Relaxed, Relaxed);
     }
@@ -70,7 +73,7 @@ impl Terminal {
             if unsafe { libc::ttyname_r(fd, bytes.as_mut_ptr(), bytes.len()) } != 0 {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "new and attach require a terminal on stdin and stdout",
+                    "a session needs a terminal on stdin and stdout",
                 ));
             }
             Ok(unsafe { CStr::from_ptr(bytes.as_ptr()) }.to_bytes().to_vec())
@@ -134,11 +137,7 @@ impl Terminal {
         let fd = self.0.as_raw_fd();
         let mut saved: libc::termios = unsafe { std::mem::zeroed() };
         checked(unsafe { libc::tcgetattr(fd, &mut saved) })?;
-        let mut raw = saved;
-        unsafe { libc::cfmakeraw(&mut raw) };
-        // As in Node's raw mode, which Pi expects: a bare newline still returns the cursor to column 0.
-        raw.c_oflag = saved.c_oflag | libc::OPOST | libc::ONLCR;
-        set_termios(fd, &raw)?;
+        set_termios(fd, &raw_mode(&saved))?;
         Ok(Raw {
             tty: &mut self.0,
             saved,
@@ -155,15 +154,28 @@ struct Raw<'a> {
 
 impl Drop for Raw<'_> {
     fn drop(&mut self) {
-        let fd = self.tty.as_raw_fd();
-        // Discard unread input from the old attachment without waiting for terminal output to drain.
-        unsafe { libc::tcflush(fd, libc::TCIFLUSH) };
-        let _ = set_termios(fd, &self.saved);
-        let group = unsafe { libc::tcgetpgrp(fd) };
-        if group < 0 || group == unsafe { libc::getpgrp() } {
-            let _ = write_until(self.tty, &self.screen.reset(), Duration::from_millis(150), false);
-        }
+        restore(self.tty, &self.saved, &mut self.screen);
     }
+}
+
+fn raw_mode(saved: &libc::termios) -> libc::termios {
+    let mut raw = *saved;
+    unsafe { libc::cfmakeraw(&mut raw) };
+    // As in Node's raw mode, which Pi expects: a bare newline still returns the cursor to column 0.
+    raw.c_oflag = saved.c_oflag | libc::OPOST | libc::ONLCR;
+    raw
+}
+
+fn restore(tty: &mut File, saved: &libc::termios, screen: &mut AlternateScreen) {
+    let fd = tty.as_raw_fd();
+    // Discard unread input without waiting for terminal output to drain.
+    unsafe { libc::tcflush(fd, libc::TCIFLUSH) };
+    let _ = set_termios(fd, saved);
+    let group = unsafe { libc::tcgetpgrp(fd) };
+    if group < 0 || group == unsafe { libc::getpgrp() } {
+        let _ = write_until(tty, &screen.reset(), Duration::from_millis(150), false);
+    }
+    *screen = AlternateScreen::default();
 }
 
 fn set_termios(fd: RawFd, mode: &libc::termios) -> io::Result<()> {
@@ -190,7 +202,7 @@ pub(super) fn run(
     size: Size,
     socket: UnixStream,
     epoch: u64,
-    spinner: Option<Spinner<TtyWriter>>,
+    spinner: Spinner<TtyWriter>,
 ) -> io::Result<u8> {
     install_signals()?;
     socket.set_nonblocking(true)?;
@@ -199,23 +211,17 @@ pub(super) fn run(
         Relay {
             socket,
             tty: raw.tty,
+            saved: raw.saved,
             screen: &mut raw.screen,
             size,
             epoch,
             frame_started: None,
-            keys: DetachKey::default(),
-            detaching: false,
-            spinner,
+            spinner: Some(spinner),
         }
         .run()
     };
     match STOP.load(Relaxed) {
         0 => result,
-        libc::SIGTSTP | libc::SIGTTIN | libc::SIGTTOU => {
-            // V1 cannot fence stale terminal replies after resume. Suspend detached.
-            checked(unsafe { libc::raise(libc::SIGSTOP) })?;
-            Ok(0)
-        }
         signum => Ok((128 + signum) as u8),
     }
 }
@@ -231,56 +237,14 @@ pub(super) fn interrupted() -> Option<u8> {
 struct Relay<'a> {
     socket: UnixStream,
     tty: &'a mut File,
+    /// The terminal's mode before raw mode, which a suspend restores.
+    saved: libc::termios,
     screen: &'a mut AlternateScreen,
     size: Size,
     epoch: u64,
     frame_started: Option<Instant>,
-    keys: DetachKey,
-    detaching: bool,
     /// Shown until Pi's first output.
     spinner: Option<Spinner<TtyWriter>>,
-}
-
-/// Ctrl-\ then d detaches; Ctrl-\ twice sends one Ctrl-\; Ctrl-\ then anything else sends both.
-#[derive(Default)]
-struct DetachKey {
-    prefix: bool,
-}
-
-impl DetachKey {
-    const PREFIX: u8 = 0x1c;
-    // shortcut: the kitty-keyboard Ctrl-\ form is only recognized whole within one read, fine for keypresses.
-    const KITTY_PREFIX: &[u8] = b"\x1b[92;5u";
-
-    /// Returns the bytes to forward and whether the detach key completed.
-    fn feed(&mut self, mut bytes: &[u8]) -> (Vec<u8>, bool) {
-        let mut forward = Vec::with_capacity(bytes.len());
-        while let Some(&byte) = bytes.first() {
-            if !self.prefix
-                && let Some(rest) = bytes.strip_prefix(Self::KITTY_PREFIX)
-            {
-                self.prefix = true;
-                bytes = rest;
-                continue;
-            }
-            bytes = &bytes[1..];
-            if !self.prefix {
-                if byte == Self::PREFIX {
-                    self.prefix = true
-                } else {
-                    forward.push(byte)
-                }
-                continue;
-            }
-            self.prefix = false;
-            match byte {
-                b'd' => return (forward, true),
-                Self::PREFIX => forward.push(Self::PREFIX),
-                _ => forward.extend([Self::PREFIX, byte]),
-            }
-        }
-        (forward, false)
-    }
 }
 
 /// Whether the session's output has left the terminal on the alternate screen, and by which mode: the last
@@ -344,23 +308,15 @@ impl Relay<'_> {
             let frame = match wire::read_frame(&mut self) {
                 Ok(Some(frame)) => frame,
                 Ok(None) => {
-                    return Err(super::protocol(
-                        "broker disconnected before announcing exit or revocation",
-                    ));
+                    return Err(super::protocol("broker disconnected before announcing exit"));
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotConnected => return Ok(0),
                 Err(e) => return Err(e),
             };
             match frame["op"].as_str() {
-                Some("output" | "revoke") => {
+                Some("output") => {
                     if frame["epoch"].as_u64() != Some(self.epoch) {
                         return Err(super::protocol("unexpected attachment epoch"));
-                    }
-                    if frame["op"] == "revoke" {
-                        if !frame["reason"].is_string() {
-                            return Err(super::protocol("invalid revocation reason"));
-                        }
-                        return Ok(0);
                     }
                     let data = frame["data"]
                         .as_str()
@@ -389,7 +345,6 @@ impl Relay<'_> {
                         spinner.step(format!("Loading extensions ({index}) · {name}"));
                     }
                 }
-                Some("ok") if self.detaching => return Ok(0),
                 // The session's host crashed and was relaunched: later frames carry the new epoch.
                 Some("grant") => {
                     self.epoch = frame["epoch"]
@@ -412,6 +367,30 @@ impl Relay<'_> {
     fn send(&mut self, frame: serde_json::Value) -> io::Result<()> {
         write_until(&mut self.socket, &wire::encode(&frame)?, IO_TIMEOUT, true)
     }
+
+    fn resize(&mut self) -> io::Result<()> {
+        let mut size: libc::winsize = unsafe { std::mem::zeroed() };
+        checked(unsafe { libc::ioctl(self.tty.as_raw_fd(), libc::TIOCGWINSZ, &mut size) })?;
+        let next = (size.ws_col, size.ws_row);
+        if next.0 != 0 && next.1 != 0 && next != self.size {
+            self.send(json!({"op":"resize", "epoch":self.epoch, "cols":next.0, "rows":next.1}))?;
+            self.size = next;
+            if let Some(spinner) = self.spinner.as_mut() {
+                spinner.resize(next.0);
+            }
+        }
+        Ok(())
+    }
+
+    /// Job control: give the shell the terminal back and stop, keeping the session. Once continued, take the
+    /// terminal again and have Pi set it up anew, at its current size.
+    fn suspend(&mut self) -> io::Result<()> {
+        restore(self.tty, &self.saved, self.screen);
+        checked(unsafe { libc::raise(libc::SIGSTOP) })?;
+        set_termios(self.tty.as_raw_fd(), &raw_mode(&self.saved))?;
+        self.resize()?;
+        self.send(json!({"op":"redraw", "epoch":self.epoch}))
+    }
 }
 
 impl Read for Relay<'_> {
@@ -424,17 +403,11 @@ impl Read for Relay<'_> {
             {
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "incomplete broker frame"));
             }
+            if SUSPEND.swap(false, Relaxed) {
+                self.suspend()?;
+            }
             if RESIZE.swap(false, Relaxed) {
-                let mut size: libc::winsize = unsafe { std::mem::zeroed() };
-                checked(unsafe { libc::ioctl(self.tty.as_raw_fd(), libc::TIOCGWINSZ, &mut size) })?;
-                let next = (size.ws_col, size.ws_row);
-                if next.0 != 0 && next.1 != 0 && next != self.size {
-                    self.send(json!({"op":"resize", "epoch":self.epoch, "cols":next.0, "rows":next.1}))?;
-                    self.size = next;
-                    if let Some(spinner) = self.spinner.as_mut() {
-                        spinner.resize(next.0);
-                    }
-                }
+                self.resize()?;
             }
             if let Some(spinner) = self.spinner.as_mut() {
                 spinner.tick(Instant::now());
@@ -446,18 +419,11 @@ impl Read for Relay<'_> {
                 let mut bytes = [0; 8192];
                 match self.tty.read(&mut bytes) {
                     Ok(0) => return Err(io::Error::new(io::ErrorKind::NotConnected, "terminal closed")),
-                    Ok(_) if self.detaching => {}
                     Ok(count) => {
-                        let (input, detach) = self.keys.feed(&bytes[..count]);
-                        if !input.is_empty() {
-                            self.send(json!({"op":"input", "epoch":self.epoch, "data":STANDARD.encode(&input)}))?;
-                        }
-                        if detach {
-                            self.send(json!({"op":"detach", "epoch":self.epoch}))?;
-                            self.detaching = true;
-                        }
+                        self.send(json!({"op":"input", "epoch":self.epoch, "data":STANDARD.encode(&bytes[..count])}))?;
                     }
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                    // Interrupted: read in the background, whose SIGTTIN asks for a suspend.
+                    Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {}
                     Err(e) if e.raw_os_error() == Some(libc::EIO) && fds[1].revents & libc::POLLHUP != 0 => {
                         return Err(io::Error::new(io::ErrorKind::NotConnected, "terminal hung up"));
                     }
@@ -550,7 +516,7 @@ fn checked(result: libc::c_int) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AlternateScreen, DetachKey};
+    use super::AlternateScreen;
 
     #[test]
     fn alternate_screen_follows_mode_changes_split_across_frames() {
@@ -592,15 +558,5 @@ mod tests {
         assert!(screen.reset().ends_with(b"\x1b[?1047l"), "by the mode it entered with");
         screen.feed(b"\x1b[?1047l");
         assert_eq!(screen.reset(), super::RESET);
-    }
-
-    #[test]
-    fn detach_key_forwards_everything_else() {
-        let mut keys = DetachKey::default();
-        assert_eq!(keys.feed(b"ab\x1c"), (b"ab".to_vec(), false));
-        assert_eq!(keys.feed(b"x\x1c\x1c"), (b"\x1cx\x1c".to_vec(), false));
-        assert_eq!(keys.feed(b"q\x1cdz"), (b"q".to_vec(), true));
-        let mut keys = DetachKey::default();
-        assert_eq!(keys.feed(b"\x1b[92;5ud"), (Vec::new(), true));
     }
 }

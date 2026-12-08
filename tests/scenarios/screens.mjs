@@ -38,11 +38,10 @@ async function parked(sandbox, adapter, name) {
   return { slot, marker, live };
 }
 
-async function finish(sandbox, adapter, { slot, marker, live }, settle) {
+async function finish(sandbox, adapter, { slot, marker, live }) {
   slot.release(marker);
   await event(slot, 'completed', marker);
   await event(slot, 'settled');
-  await settle?.();
   const screen = await finalScreen(sandbox, live.tty, 'completed answer', shows(`${marker}-chunk1 ${marker}-complete`));
   await quit(adapter, live, slot);
   return screen;
@@ -68,13 +67,6 @@ export const screenScenarios = {
     const screen = await finalScreen(sandbox, live.tty, 'long answer', shows(`${marker}-complete`));
     await quit(adapter, live, slot);
     return screen;
-  },
-
-  // Stock has no detach: its uninterrupted final screen is the reference.
-  async 'screen-detach-reattach'(sandbox, adapter) {
-    const turn = await parked(sandbox, adapter, 'detach');
-    await adapter.detach?.(turn.live);
-    return finish(sandbox, adapter, turn, () => adapter.reattach?.(turn.live));
   },
 
   async 'screen-nap-wake'(sandbox, adapter) {

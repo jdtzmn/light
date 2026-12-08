@@ -239,38 +239,29 @@ for (const hostModel of models) {
     await quit(tty);
   });
 
-  test(`${hostModel}: opening a session that is open in light joins it instead of writing it twice`, async t => {
+  test(`${hostModel}: opening a session that is open in light is refused instead of writing it twice`, async t => {
     const w = world(t, hostModel);
     const first = w.light([]);
     await say(first, 'Eight');
     const [file] = w.files();
     const before = readJsonl(file).length;
 
-    // -c with a flag the running session cannot take: the client joins session 1 and says so.
-    const second = w.light(['-c', '--thinking', 'off']);
-    assert.deepEqual(await first.waitForExit(), { exitCode: 0, signal: 0 });
-    await shows(second, 'Eight-complete');
-    await shows(second, 'this session was already open in light session 1');
-    await say(second, 'Nine');
-    // The joining session added nothing of its own (no thinking level, no model): only the turn taken in it.
-    const kinds = readJsonl(file)
-      .slice(before)
-      .map(entry => entry.message?.role ?? entry.type);
-    assert.deepEqual(kinds, ['user', 'assistant']);
-    // The joining host exits on its own once lightd answers its claim.
+    // A session lives in one terminal (#88): -c, --session and the -r picker each say where it is and exit.
+    const refused = async tty => {
+      await shows(tty, 'this session is already open in light session 1');
+      assert.deepEqual(await tty.waitForExit(), { exitCode: 1, signal: 0 });
+    };
+    await refused(w.light(['-c', '--thinking', 'off']));
+    await refused(w.light(['--session', file]));
+    const picked = w.light(['-r']);
+    await shows(picked, 'Resume Session');
+    await shows(picked, 'fixture fast Eight');
+    picked.write('\r');
+    await refused(picked);
+    // The refused opens added nothing, and the first session keeps its terminal.
+    assert.equal(readJsonl(file).length, before);
     await eventually('one session', async () => (await w.list()).length === 1, slow);
-
-    // --session and the -r picker join it too.
-    const third = w.light(['--session', file]);
-    assert.deepEqual(await second.waitForExit(), { exitCode: 0, signal: 0 });
-    await shows(third, 'Nine-complete');
-    const fourth = w.light(['-r']);
-    await shows(fourth, 'Resume Session');
-    await shows(fourth, 'fixture fast Eight');
-    fourth.write('\r');
-    assert.deepEqual(await third.waitForExit(), { exitCode: 0, signal: 0 });
-    await shows(fourth, 'Nine-complete');
-    await eventually('one session', async () => (await w.list()).length === 1, slow);
+    await say(first, 'Nine');
 
     // A running session cannot /resume onto it.
     const other = w.light([]);
@@ -279,12 +270,12 @@ for (const hostModel of models) {
     await shows(other, 'Resume Session');
     await shows(other, 'fixture fast Eight');
     other.write('\r');
-    await shows(other, 'that session is open in light session 1');
+    await shows(other, 'that session is already open in light session 1');
     assert.equal((await w.list()).length, 2);
     await quit(other);
 
-    await say(fourth, 'Ten');
-    await quit(fourth);
+    await say(first, 'Ten');
+    await quit(first);
     assert.deepEqual(w.files(), [file]);
     assert.deepEqual(prompts(file), ['fixture fast Eight', 'fixture fast Nine', 'fixture fast Ten']);
   });
