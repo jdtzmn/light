@@ -5,7 +5,7 @@
 // stream before it starts, and ends quietly if another session has the file. STUB_PROGRESS=a,b reports those
 // extension loads on `events` requests and then writes nothing until input; input `late` reports one more, silently.
 // STUB_DEFER_NAPS=N refuses the first N `nap` requests, as a dialog or editor holds the terminal; input `tick N` writes
-// a line every 100 ms, N times. STUB_WARNING=text is a warning on every `events` request. STUB_IGNORE_QUIT=1 acknowledges `quit` and keeps running.
+// a line every 100 ms, N times, then `tick done`. STUB_WARNING=text is a warning on every `events` request. STUB_IGNORE_QUIT=1 acknowledges `quit` and keeps running.
 import net from 'node:net';
 
 const control = process.env.LIGHT_HOST_CONTROL;
@@ -108,6 +108,7 @@ process.stdin.on('data', chunk => {
     else if (command === 'flood') say(`${'x'.repeat(Number(arg))}<flood-end>`);
     else if (command === 'tick') {
       for (let n = 1; n <= Number(arg); n++) setTimeout(() => say(`tick ${n}`), n * 100);
+      setTimeout(() => say('tick done'), (Number(arg) + 1) * 100);
     } else if (command === 'claim' || command === 'keep')
       claim(arg, false, command === 'keep').then(owner =>
         say(`verdict ${owner ? (owner.number ?? 'unnamed') : 'none'}`),

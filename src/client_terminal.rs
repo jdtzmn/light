@@ -454,10 +454,15 @@ impl Relay<'_> {
     /// Job control: give the shell the terminal back and stop, keeping the session. Once continued, take the
     /// terminal again and have Pi set it up anew, at its current size.
     fn suspend(&mut self) -> io::Result<()> {
+        // Whatever the decoder was holding, such as a lone Esc, was typed before the stop.
+        let held = self.input.flush();
+        if !held.is_empty() {
+            self.send_input(&held)?;
+        }
         restore(self.tty, &self.saved, self.screen);
         checked(unsafe { libc::raise(libc::SIGSTOP) })?;
         set_termios(self.tty.as_raw_fd(), &raw_mode(&self.saved))?;
-        // Whatever the decoder was holding, such as a paste's start, belongs to before the stop.
+        // A paste's start also belongs to before the stop; its end will not come.
         self.input = Decoder::default();
         self.input_deadline = None;
         self.enable_focus()?;

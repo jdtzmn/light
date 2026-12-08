@@ -168,11 +168,15 @@ impl NapPolicy {
     /// The defaults, each overridable in milliseconds by `LIGHT_NAP_BLUR_MS`, `LIGHT_NAP_IDLE_MS` and
     /// `LIGHT_NAP_RETRY_MS` so tests need not wait minutes, until sessions carry settings of their own.
     fn from_env() -> Self {
-        let ms = |key, default: Duration| {
-            std::env::var(key)
-                .ok()
-                .and_then(|value| value.parse().ok())
-                .map_or(default, Duration::from_millis)
+        let ms = |key, default: Duration| match std::env::var(key) {
+            Ok(value) => match value.parse() {
+                Ok(millis) if millis > 0 => Duration::from_millis(millis),
+                _ => {
+                    eprintln!("lightd: ignoring {key}={value:?}: expected a positive number of milliseconds");
+                    default
+                }
+            },
+            Err(_) => default,
         };
         Self {
             blur_grace: ms("LIGHT_NAP_BLUR_MS", Duration::from_secs(2)),
@@ -224,7 +228,9 @@ impl AutoNap {
         self.activity(now);
     }
 
-    /// Pi output keeps a session awake only while focus is unknown: a streaming turn may be being watched.
+    /// Pi output keeps a session awake only while focus is unknown: a streaming turn may be being watched. Pi redraws
+    /// its working spinner every 80 ms for the whole turn, so a silent tool call still counts.
+    // shortcut: an extension's static working indicator stops that redraw; use the host's busy report then.
     fn output(&mut self, now: Instant) {
         if self.focused.is_none() {
             self.activity(now);
@@ -374,6 +380,8 @@ struct Session {
     /// The client is back from a suspend, so Pi should set the terminal up again once it is free to.
     redraw: bool,
     auto_nap: AutoNap,
+    /// The latest focus report meant for Pi that arrived while it was napped, delivered once it wakes.
+    focus_for_pi: Option<Vec<u8>>,
     /// The session files Pi has open, as its host claimed them: one, or two while it switches.
     files: Vec<daemons::Held>,
     /// The grant of the client that asked to hear the start, until Pi first draws; a regrant never hears of it.
@@ -381,14 +389,17 @@ struct Session {
 }
 
 impl Session {
-    fn can_send_input(&self) -> bool {
-        !self.pty_closed
-            && !self.input.is_empty()
-            && self.report.renderer != "napped"
-            && !self
+    /// The renderer is napped or being put to nap, so it takes no input until woken.
+    fn napping(&self) -> bool {
+        self.report.renderer == "napped"
+            || self
                 .work
                 .as_ref()
                 .is_some_and(|work| matches!(work.action, Action::Nap))
+    }
+
+    fn can_send_input(&self) -> bool {
+        !self.pty_closed && !self.input.is_empty() && !self.napping()
     }
 
     fn update_auto_nap(&mut self) {
@@ -1016,6 +1027,7 @@ impl Broker {
                 term,
                 writer: None,
                 input: VecDeque::new(),
+                focus_for_pi: None,
                 report: Report {
                     ok: true,
                     renderer: "awake".into(),
@@ -1298,6 +1310,7 @@ impl Broker {
         if let Some(session) = self.sessions.get_mut(&slot) {
             let old = session.writer.take();
             session.input.clear();
+            session.focus_for_pi = None;
             if let Some(old) = old
                 && let Some(client) = self.clients.get_mut(&old.client)
             {
@@ -1341,9 +1354,11 @@ impl Broker {
                 self.release(slot);
                 return Err("input queue exceeded; session ended".into());
             }
-            // Focus reports Pi asked for are not the user typing, and a napped Pi has no use for them.
+            // Focus reports Pi asked for are not the user typing, and do not wake it: the terminal-focus frame
+            // does that. A napped Pi gets the latest one when it wakes.
             if frame["focus"] == true {
-                if session.report.renderer == "napped" {
+                if session.napping() {
+                    session.focus_for_pi = Some(decoded);
                     return Ok(());
                 }
             } else if !decoded.is_empty() {
@@ -1648,6 +1663,14 @@ impl Broker {
             }
             Err(_) => Err("Pi host control unavailable or timed out".to_string()),
         };
+        if session.report.renderer != "napped"
+            && let Some(report) = session.focus_for_pi.take()
+        {
+            // Ahead of anything typed meanwhile, which the focus report should precede.
+            for byte in report.into_iter().rev() {
+                session.input.push_front(byte);
+            }
+        }
         // Input typed into a napped host while other work was in flight still needs its wake.
         if (work.client.is_some() || matches!(work.action, Action::Nap))
             && session.report.renderer == "napped"
@@ -1790,6 +1813,7 @@ impl Broker {
             session.host_model = self.host.model;
             session.pty_closed = false;
             session.input.clear();
+            session.focus_for_pi = None;
             session.report = Report {
                 ok: true,
                 renderer: "awake".into(),

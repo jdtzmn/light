@@ -661,7 +661,8 @@ fn streaming_output_keeps_a_session_awake_until_it_goes_quiet(model: &str) {
     let daemon = Daemon::start_with(model, &[("LIGHT_NAP_IDLE_MS", "1000")]);
     let (mut conn, id, _) = daemon.create(&[], json!({}), 80, 24);
     conn.input("tick 20\r");
-    conn.output_until(b"tick 20");
+    // Not "tick 20", which the terminal may echo back as the command is typed.
+    conn.output_until(b"tick done");
     assert_eq!(
         renderer(&daemon, &id),
         "awake",
@@ -672,15 +673,19 @@ fn streaming_output_keeps_a_session_awake_until_it_goes_quiet(model: &str) {
 
 /// A focus-in lost on the way (tmux without focus-events) must not nap a session 2 s after every keystroke.
 fn typing_while_blurred_keeps_a_session_awake(model: &str) {
-    let daemon = Daemon::start_with(model, &[("LIGHT_NAP_BLUR_MS", "500")]);
+    let daemon = Daemon::start_with(model, &[("LIGHT_NAP_BLUR_MS", "1000")]);
     let (mut conn, id, _) = daemon.create(&[], json!({}), 80, 24);
     focus(&mut conn, false);
-    for _ in 0..6 {
+    for _ in 0..8 {
         std::thread::sleep(Duration::from_millis(200));
         conn.input("x");
     }
-    std::thread::sleep(Duration::from_millis(900));
-    assert_eq!(renderer(&daemon, &id), "awake");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(
+        renderer(&daemon, &id),
+        "awake",
+        "1.6 s of typing outlasts a 1 s blur grace"
+    );
 }
 
 /// The focus reports the client also passes on to Pi are not the user typing, and do not wake a napped session.
@@ -697,6 +702,19 @@ fn focus_reports_for_pi_are_not_typing(model: &str) {
     report(&mut conn);
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(renderer(&daemon, &id), "napped");
+}
+
+/// The focus-in that goes to Pi right behind the terminal-focus frame reaches it once the wake completes.
+fn focus_in_for_pi_is_delivered_after_the_wake(model: &str) {
+    let daemon = Daemon::start(model);
+    let (mut conn, id, _) = daemon.create(&[], json!({}), 80, 24);
+    blur_until_napped(&daemon, &mut conn, &id);
+    focus(&mut conn, true);
+    let data = STANDARD.encode("\x1b[I");
+    conn.send(json!({"op":"input", "epoch":conn.epoch, "data":data, "focus":true}));
+    until("the renderer to wake", || renderer(&daemon, &id) == "awake");
+    conn.input("x\r");
+    conn.output_until(b"echo:\x1b[Ix");
 }
 
 fn input_while_napped_is_delivered_in_order_after_wake(model: &str) {
@@ -1141,6 +1159,7 @@ all_hosts!(
     streaming_output_keeps_a_session_awake_until_it_goes_quiet,
     typing_while_blurred_keeps_a_session_awake,
     focus_reports_for_pi_are_not_typing,
+    focus_in_for_pi_is_delivered_after_the_wake,
     input_while_napped_is_delivered_in_order_after_wake,
     client_disconnect_ends_the_session,
     light_hangup_ends_the_session,

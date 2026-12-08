@@ -104,6 +104,7 @@ process.stdin.on('data', chunk => {
     else if (command === 'flood') say(`${'x'.repeat(Number(arg))}<flood-end>`);
     else if (command === 'tick') {
       for (let n = 1; n <= Number(arg); n++) setTimeout(() => say(`tick ${n}`), n * 100);
+      setTimeout(() => say('tick done'), (Number(arg) + 1) * 100);
     } else if (command === 'claim' || command === 'keep')
       claim(arg, false, command === 'keep').then(owner =>
         say(`verdict ${owner ? (owner.number ?? 'unnamed') : 'none'}`),
