@@ -95,6 +95,8 @@ export default function setup() {
       dispatch(op, request) {
         if (op === 'claimed') verdicts.get(request.serial)?.(request.owner);
         if (op === 'notice') state.notice = request.text;
+        // Holds the host mid-request, which no cut-off may interrupt.
+        if (op === 'spin') for (const end = Date.now() + request.ms; Date.now() < end; );
         if (op === 'redraw') {
           state.renderer = 'awake';
           say(`[redraw ${++state.redraws}] ${size()}${state.notice ? ` notice=${state.notice}` : ''}`);

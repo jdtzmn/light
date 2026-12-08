@@ -324,6 +324,10 @@ function reach(parent, rec) {
 }
 // The module whose compile or top-level code is running now: what a stall in a cold import is blamed on.
 let evaluating;
+// A cut-off (host/stall-watch.mjs) runs no finally block, so a run() it interrupts would leave its module set.
+export function forgetEvaluating() {
+  evaluating = undefined;
+}
 function newRecord(S, file, parent, records) {
   const m = new Module(file);
   m.filename = file;

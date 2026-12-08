@@ -88,6 +88,11 @@ export default async function setup(als) {
       .catch(() => {});
     return {
       dispatch: (op, request) => state.controller.dispatch(op, request),
+      // Whether Pi is mid-turn, and the agent events it has had, to tell a turn that moves from a stuck one.
+      turn: () => ({
+        working: state.controller.status().activity === 'working',
+        events: state.controller.agentEvents,
+      }),
       // Forced end: stop the terminal and the agent without Pi's shutdown (no session_shutdown).
       kill() {
         const mode = state.controller.mode;

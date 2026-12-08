@@ -11,6 +11,7 @@ export const sharedNodeArgs = [
   '--experimental-vm-modules',
   '--experimental-import-meta-resolve',
   '--no-warnings=ExperimentalWarning',
+  '--no-force-async-hooks-checks',
 ];
 
 // The shared host on its control socket, with worker-helpers' client terminals for its sessions. The host runs in
@@ -25,10 +26,10 @@ export async function startSharedHost({ env = {}, nodeArgs = [] } = {}) {
     stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
   });
   let stdout = '';
+  let stderr = '';
   child.stdout.on('data', data => {
     stdout += data;
   });
-  let stderr = '';
   child.stderr.on('data', data => {
     stderr += data;
   });
@@ -60,6 +61,8 @@ export async function startSharedHost({ env = {}, nodeArgs = [] } = {}) {
     // What the host sees when lightd dies.
     cutLifeline: () => child.stdio[3].destroy(),
     call: request => call(socket, request),
+    // lightd's request to cut off a stuck session (host/stall-watch.mjs).
+    cut: session => call(`${socket}.cut`, { op: 'cut', session }),
     async spawn(id, slot, { columns = 100, rows = 28 } = {}) {
       const reply = await call(socket, {
         op: 'spawn',

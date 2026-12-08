@@ -102,6 +102,11 @@ export async function installExtensionIsolation({ sessionOf, shared = [], loadin
         ...(found.at && { at: tilde(found.at) }),
       };
     },
+    // A cut-off is about to drop the running task, and with it the finally blocks that restore this module state.
+    cutting() {
+      ledger.forgetForced();
+      vmLoader.forgetEvaluating();
+    },
     // Ends what the session's extensions left running, then forgets their modules.
     closeSession(sid) {
       const resources = ledger.drain(sid);

@@ -31,6 +31,8 @@ export class HostController {
   // Broker notices for whoever is looking, held while the view is not drawn.
   notices = [];
 
+  agentEvents = 0;
+
   attach(mode) {
     if (this.mode) return;
     this.mode = mode;
@@ -54,6 +56,12 @@ export class HostController {
     mode.renderInitialMessages = () => {
       this.launchNotices = [...mode.chatContainer.children];
       renderInitial();
+    };
+    // Agent events seen, so a host can tell a turn that is moving from one that is stuck.
+    const handleEvent = mode.handleEvent.bind(mode);
+    mode.handleEvent = event => {
+      this.agentEvents++;
+      return handleEvent(event);
     };
   }
 

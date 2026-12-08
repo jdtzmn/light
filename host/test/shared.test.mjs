@@ -192,7 +192,8 @@ test("shared: relative fs paths and process.chdir follow the extension's own ses
       assert.equal(readFileSync(join(cwd, `${name}.txt`), 'utf8'), name);
     assert.equal(readFileSync(join(cwd, 'sub', 'after-chdir.txt'), 'utf8'), 'after-chdir');
   }
-  assert.deepEqual(readdirSync(host.cwd), ['host.sock']);
+  // The control socket and the watchdog's cut-off socket.
+  assert.deepEqual(readdirSync(host.cwd).sort(), ['host.sock', 'host.sock.cut']);
 });
 
 test('shared: wait reports a relaunch argv that resumes the session file', { timeout: 60000 }, async t => {
