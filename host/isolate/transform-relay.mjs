@@ -1,37 +1,60 @@
-// Worker thread between transpile-cache.mjs and the transform process (transform-child.mjs). The host thread posts
+// Worker thread between transpile-cache.mjs and the transform processes (transform-child.mjs). The host thread posts
 // requests: require() blocks in Atomics.wait on the request's `done` flags, since compile() is synchronous, and
-// import() awaits the reply on the port (#56). This thread hands the child, which it starts on first use, one request
-// at a time, times it, and posts the reply, waking the host if it is waiting. Requests go in arrival order, except
-// that a require(), which holds the whole host, goes right after the transform in progress. When the transform
-// fails (the child dies or takes longer than `timeout`), that request gets the failure and the queued ones go to a
-// fresh child. The host stops this thread by closing its port: it then kills the child and ends once the child has
-// exited. Only this thread's event loop can reap the child, so terminating the worker instead would leave the child
-// defunct under the host.
+// import() awaits the reply on the port (#56). This thread hands each request to a pool of up to `workers` children,
+// which it starts as requests need them, times every transform, and posts the replies, waking the host if it is
+// waiting. A child transforms one file at a time. The next request is the oldest require() (it holds the whole host),
+// else the oldest import(), else the largest prefetch (#49): started largest first, the files that end last are the
+// small ones. A prefetch the host comes to need is boosted to import. At most one transform of a
+// file over HUGE_BYTES runs at a time: a 7 MB bundle grows its process by ~1.4 GB (#41), which several at once
+// would multiply. When a transform fails (its child dies or takes longer than `timeout`), that request gets the
+// failure, that child goes, and the other requests carry on with the rest and with fresh children. The host stops
+// this thread by closing its port: it then kills the children and ends once they have exited. Only this thread's
+// event loop can reap them, so terminating the worker instead would leave them defunct under the host.
 import { fork } from 'node:child_process';
 import { workerData } from 'node:worker_threads';
 
-const { port, env, timeout } = workerData;
-let child;
-let timer;
+const { port, env, timeout, workers } = workerData;
+const HUGE_BYTES = 1 << 20;
 let closed = false;
-const queue = []; // { id, done, request }; the child is transforming queue[0]
+const pending = []; // { id, done, request } not yet handed to a child
+const slots = new Set(); // { child, busy: { id, done, request } | undefined, timer }
 
-function reply(message) {
-  const [{ done }] = queue.splice(0, 1);
+const huge = request => (request.size ?? 0) > HUGE_BYTES;
+const rank = ({ done, request }) => (done ? 0 : request.priority === 'prefetch' ? 2 : 1);
+
+// The pending request to start next on a free child, or undefined.
+function pick() {
+  const hugeBusy = [...slots].some(slot => slot.busy && huge(slot.busy.request));
+  let best;
+  for (const candidate of pending) {
+    if (hugeBusy && huge(candidate.request)) continue;
+    if (
+      !best ||
+      rank(candidate) < rank(best) ||
+      (rank(candidate) === 2 && rank(best) === 2 && (candidate.request.size ?? 0) > (best.request.size ?? 0))
+    )
+      best = candidate;
+  }
+  return best;
+}
+
+function finish(slot, message) {
+  const { done } = slot.busy;
+  slot.busy = undefined;
   port.postMessage(message);
   if (done) {
     Atomics.store(done, 0, 1); // done[0]: replied; done[1]: received
     Atomics.notify(done, 0);
   }
-  next();
 }
 
-// The transform of queue[0] failed (or the idle child died): the child goes, and the next request starts a fresh one.
-function fail(reason, fatal) {
-  clearTimeout(timer);
-  child?.kill();
-  child = undefined;
-  if (queue.length) reply({ id: queue[0].id, failed: reason, fatal });
+// The child of `slot` failed, or died while idle: it goes, and a request that needs a child starts a fresh one.
+function fail(slot, reason, fatal) {
+  clearTimeout(slot.timer);
+  slots.delete(slot);
+  slot.child.kill();
+  if (slot.busy) finish(slot, { id: slot.busy.id, failed: reason, fatal });
+  dispatch();
 }
 
 function start() {
@@ -42,48 +65,74 @@ function start() {
     serialization: 'advanced',
     stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
   });
-  child = forked;
+  const slot = { child: forked, busy: undefined, timer: undefined };
+  slots.add(slot);
   // A late exit or error, after this child has been given up on, is not news.
-  const failed = (reason, fatal) => child === forked && fail(reason, fatal);
+  const failed = (reason, fatal) => slots.has(slot) && fail(slot, reason, fatal);
   forked.on('message', message => {
-    if (child !== forked) return;
-    clearTimeout(timer);
-    reply(message);
+    if (!slots.has(slot) || !slot.busy) return;
+    clearTimeout(slot.timer);
+    finish(slot, message);
+    dispatch();
   });
   forked.on('error', error => failed(error.message));
   // Killed by a signal: maybe the OOM killer on a huge file, which the host must not then transform itself.
   forked.on('exit', (code, signal) => failed(`exited with ${signal ?? `code ${code}`}`, signal !== null));
+  return slot;
 }
 
-function next() {
-  const head = queue[0];
-  if (!head || closed) return;
-  try {
-    if (!child) start();
-    const sent = child;
-    sent.send({ id: head.id, ...head.request }, error => error && child === sent && fail(error.message));
-  } catch (error) {
-    // fork() or send() throwing (EMFILE, a closed channel): the host must not wait out a timeout.
-    fail(error.message);
-    return;
+// Hands pending requests to free children, starting children up to the pool size.
+function dispatch() {
+  while (!closed) {
+    const next = pick();
+    if (!next) return;
+    let slot = [...slots].find(candidate => !candidate.busy);
+    if (!slot) {
+      if (slots.size >= workers) return;
+      try {
+        slot = start();
+      } catch (error) {
+        // fork() throwing (EMFILE): the host must not wait out a timeout.
+        pending.splice(pending.indexOf(next), 1);
+        port.postMessage({ id: next.id, failed: error.message });
+        if (next.done) {
+          Atomics.store(next.done, 0, 1);
+          Atomics.notify(next.done, 0);
+        }
+        continue;
+      }
+    }
+    pending.splice(pending.indexOf(next), 1);
+    slot.busy = next;
+    try {
+      const sent = slot.child;
+      sent.send({ id: next.id, ...next.request }, error => error && slot.child === sent && fail(slot, error.message));
+    } catch (error) {
+      fail(slot, error.message); // a closed channel
+      continue;
+    }
+    // No reply in time: maybe a file the transform cannot finish, which the host must not then transform itself.
+    slot.timer = setTimeout(() => fail(slot, `no reply in ${timeout / 1000} s`, true), timeout);
   }
-  // No reply in time: maybe a file the transform cannot finish, which the host must not then transform itself.
-  timer = setTimeout(() => fail(`no reply in ${timeout / 1000} s`, true), timeout);
 }
 
 port.on('message', message => {
-  if (message.done) {
-    Atomics.store(message.done, 1, 1);
-    queue.splice(1, 0, message);
-  } else queue.push(message);
-  if (queue.length === 1) next();
+  if (message.boost !== undefined) {
+    const boosted = pending.find(({ id }) => id === message.boost);
+    if (boosted) boosted.request = { ...boosted.request, priority: undefined };
+    return;
+  }
+  if (message.done) Atomics.store(message.done, 1, 1);
+  pending.push(message);
+  dispatch();
 });
 port.on('close', () => {
-  // Nothing more to reply to: the child's exit must not start another.
+  // Nothing more to reply to: the children's exits must not start others.
   closed = true;
-  queue.length = 0;
-  clearTimeout(timer);
-  const last = child;
-  child = undefined;
-  last?.kill();
+  pending.length = 0;
+  for (const slot of slots) {
+    clearTimeout(slot.timer);
+    slot.child.kill();
+  }
+  slots.clear();
 });

@@ -100,6 +100,21 @@ export const PATCHES = {
       LOADER_PREIMAGE.slice(LOADER_HEAD.length),
     policy: 'fail',
   },
+  // loadExtensionsInternal tells the host every path it is about to load, so their transforms can start together (#49).
+  // Progress of a kind: never worth a start, so on drift Pi gets its file as shipped (and loads as before).
+  extensionsLoading: {
+    name: 'extensionsLoading',
+    owner: EXTENSION_IMPORTER,
+    file: 'core/extensions/loader.js',
+    head: 'async function loadExtensionsInternal(paths, cwd, eventBus, runtime, useCache = false) {\n',
+    preimage: 'async function loadExtensionsInternal(paths, cwd, eventBus, runtime, useCache = false) {\n',
+    replacement:
+      'async function loadExtensionsInternal(paths, cwd, eventBus, runtime, useCache = false) {\n' +
+      '    try { globalThis[Symbol.for("light.extensionsLoading")]?.(paths); } catch { }\n',
+    policy: 'degrade',
+    warning:
+      "Pi's loadExtensionsInternal does not match the text Light patches, so a cold start transforms extensions one at a time; Pi changed and host/isolate/extension-importer.mjs needs updating",
+  },
   // clearExtensionCache() (a /reload) tells the host; the cache-clear on a cwd change stays silent.
   clearExtensionCache: {
     name: 'clearExtensionCache',

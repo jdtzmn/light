@@ -101,7 +101,13 @@ for (const imports of [false, true])
       await new Promise(resolve => setTimeout(resolve, 50));
       assert.equal(child.exitCode, null, `the probe exited before its transform process started: ${stderr}`);
       try {
-        transformer = Number(execFileSync('pgrep', ['-P', String(child.pid)], { encoding: 'utf8' }).trim());
+        // The lowest pid is the first process the relay started: the one given the big module, the first request.
+        transformer = Math.min(
+          ...execFileSync('pgrep', ['-P', String(child.pid)], { encoding: 'utf8' })
+            .trim()
+            .split('\n')
+            .map(Number),
+        );
       } catch (error) {
         if (error.status !== 1) throw error; // 1: none yet; anything else, such as no pgrep, is a broken run
       }
@@ -114,8 +120,8 @@ for (const imports of [false, true])
     assert.deepEqual(warnings(stderr), [
       `light: transform process failed (exited with SIGKILL) on ${big}; failing that load\n`,
     ]);
-    assert.equal(out.busy.length, 1, 'the small modules went to a fresh transform process');
-    assert.notEqual(out.busy[0], transformer);
+    assert.ok(out.busy.length >= 1, 'the small modules went to a fresh transform process');
+    assert.ok(!out.busy.includes(transformer));
     assert.deepEqual(out.idle, []);
     const reference = cache('killed-reference');
     run(reference, small, {}, imports);
@@ -152,9 +158,42 @@ for (const imports of [false, true])
 const medium = ['a', 'b', 'c'].map(name => writeModule(`medium-${name}.ts`, 0.25, code));
 
 test('a require() waits for the transform in progress, not for the imports queued behind it (#56)', () => {
-  const out = run(cache('require-first'), [...medium, small[0]], { PROBE_REQUIRE_LAST: '1' }, true);
+  // One transform process, so the imports do queue.
+  const out = run(
+    cache('require-first'),
+    [...medium, small[0]],
+    { PROBE_REQUIRE_LAST: '1', LIGHT_TRANSFORM_WORKERS: '1' },
+    true,
+  );
   assert.deepEqual(out.errors, {});
   assert.deepEqual(out.written, [medium[0], small[0], medium[1], medium[2]]);
+});
+
+test('concurrent imports are transformed by a pool of processes (#49)', () => {
+  const pooled = run(cache('pool'), medium, {}, true);
+  assert.deepEqual(pooled.errors, {});
+  assert.equal(pooled.busy.length, 3, 'one transform process per import');
+  assert.deepEqual(pooled.idle, []);
+  const single = run(cache('pool-one'), medium, { LIGHT_TRANSFORM_WORKERS: '1' }, true);
+  assert.equal(single.busy.length, 1);
+});
+
+const hugeFiles = ['a', 'b'].map(name => writeModule(`huge-${name}.ts`, 1.2, code));
+
+test('at most one file over 1 MiB is transformed at a time, whatever the pool size (#49)', () => {
+  const out = run(cache('huge'), [...hugeFiles, small[0]], {}, true);
+  assert.deepEqual(out.errors, {});
+  // The second huge file waits for the first's process; the small file does not.
+  assert.equal(out.busy.length, 2);
+  assert.equal(out.written.length, 3);
+});
+
+test('a prefetch queues behind loads and starts largest first, and a load of a prefetched file moves it up (#49)', () => {
+  const files = [medium[0], small[0], medium[1], small[1]];
+  const out = run(cache('prefetch'), files, { PROBE_PREFETCH: '1', LIGHT_TRANSFORM_WORKERS: '1' }, true);
+  assert.deepEqual(out.errors, {});
+  // The first request starts at once; the load of the last file jumps the queue, then the largest comes first.
+  assert.deepEqual(out.written, [medium[0], small[1], medium[1], small[0]]);
 });
 
 test('a relay worker that dies fails the imports it holds as one failure, and the host transforms them', () => {

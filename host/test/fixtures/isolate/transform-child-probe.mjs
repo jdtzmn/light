@@ -6,13 +6,15 @@
 // PROBE_STOP_RELAY=1 stops the relay worker once a transform process runs. PROBE_CHILD_NODE_OPTIONS becomes the
 // host's NODE_OPTIONS, which the transform process inherits. PROBE_SETTLE_MS waits that long after the transform
 // process exits, before memory is read.
+// With PROBE_IMPORT, PROBE_PREFETCH=1 first asks for every file's transform as a prefetch (#49), then loads only the
+// last file, which the relay should then move up.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { MessagePort, Worker } from 'node:worker_threads';
 
 if (process.env.PROBE_CHILD_NODE_OPTIONS) process.env.NODE_OPTIONS = process.env.PROBE_CHILD_NODE_OPTIONS;
-const { compile, compiling } = await import('../../../isolate/transpile-cache.mjs');
+const { compile, compiling, prefetch } = await import('../../../isolate/transpile-cache.mjs');
 const { cachePath } = await import('../../../isolate/transform.mjs');
 
 // The relay worker, as transpile-cache.mjs unrefs it.
@@ -46,7 +48,9 @@ const rejections = [];
 let required;
 if (process.env.PROBE_IMPORT) {
   required = process.env.PROBE_REQUIRE_LAST ? files.pop() : undefined;
-  const loads = files.map(file => Promise.resolve(compiling(file)).then(() => compile(file, 'async')));
+  if (process.env.PROBE_PREFETCH) for (const file of files) prefetch(file, fs.readFileSync(file, 'utf8'));
+  const loading = process.env.PROBE_PREFETCH ? files.slice(-1) : files;
+  const loads = loading.map(file => Promise.resolve(compiling(file)).then(() => compile(file, 'async')));
   if (required) compile(required, 'esm');
   if (process.env.PROBE_STOP_RELAY) {
     while (!children().length) await new Promise(resolve => setTimeout(resolve, 20));
@@ -54,7 +58,7 @@ if (process.env.PROBE_IMPORT) {
   }
   for (const [i, load] of (await Promise.allSettled(loads)).entries())
     if (load.status === 'rejected') {
-      errors[files[i]] = load.reason.message;
+      errors[loading[i]] = load.reason.message;
       rejections.push(load.reason);
     }
   if (required) files.push(required);

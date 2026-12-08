@@ -15,6 +15,7 @@ import { setSessionOf } from './context.mjs';
 import { PATCHES, patchFileUrl } from '../pi-patches.mjs';
 import { installExtensionImporter } from './extension-importer.mjs';
 import * as ledger from './ledger.mjs';
+import { prefetchExtensions } from './prefetch.mjs';
 import * as sessionGlobals from './session-globals.mjs';
 import * as vmLoader from './vm-loader.mjs';
 
@@ -80,6 +81,10 @@ export async function installExtensionIsolation({ sessionOf, shared = [], loadin
       cleared: () => {
         const sid = sessionOf();
         if (sid) vmLoader.clearFactories(sid);
+      },
+      // The extensions a session is about to load: their cold transforms start together (#49).
+      batch: paths => {
+        if (sessionOf()) prefetchExtensions(paths);
       },
     },
   );

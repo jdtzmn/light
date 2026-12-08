@@ -518,6 +518,9 @@ setDynamicImport(async (file, specifier) => {
   return synthetic;
 });
 
+// Pi's jiti.import(path) resolves the path first: a package directory ("extensions": ["./"]) means its index.
+export const entryOf = extensionPath => fs.realpathSync(fileURLToPath(piJiti.esmResolve(extensionPath)));
+
 // Step 1 of Pi's loader, per session: path -> factory (loader.js loadExtensionModule: jiti.import(path, { default: true })),
 // with Pi's factory cache kept per session: cached loads (a cacheToken) hit until the session clears it or its cwd changes.
 export async function loadFactory(sid, extensionPath, cacheToken) {
@@ -528,8 +531,7 @@ export async function loadFactory(sid, extensionPath, cacheToken) {
   }
   const cached = cacheToken && S.factories.get(extensionPath);
   if (cached) return cached;
-  // Pi's jiti.import(path) resolves the path first: a package directory ("extensions": ["./"]) means its index.
-  const file = fs.realpathSync(fileURLToPath(piJiti.esmResolve(extensionPath)));
+  const file = entryOf(extensionPath);
   const rec = await importFile(S, file, undefined, new Map());
   const exports = rec.module.exports;
   const factory =
