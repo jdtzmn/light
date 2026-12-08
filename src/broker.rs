@@ -1,6 +1,7 @@
 mod host;
 mod private;
 mod pty;
+mod reserve;
 mod shard;
 
 use crate::wire::{self, Decoder};
@@ -12,7 +13,7 @@ use serde_json::{Value, json};
 use shard::{Remote, Shard};
 use std::{
     collections::{BTreeMap, VecDeque},
-    fs::{self, File},
+    fs,
     io::{self, Read, Write},
     os::{
         fd::{AsFd, AsRawFd, RawFd},
@@ -31,7 +32,7 @@ use std::{
 const OPEN_FILES: libc::rlim_t = 4096;
 /// What a client is told when lightd has no descriptor left for it or its session.
 const OUT_OF_DESCRIPTORS: &str = "too many open files; close some sessions";
-/// How long accepting waits when it cannot even refuse a client; the listener stays readable meanwhile.
+/// How long accepting waits when it fails even with a reserved descriptor; the listener stays readable meanwhile.
 const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 const INPUT_LIMIT: usize = 512 * 1024;
 const OUTPUT_LIMIT: usize = 1024 * 1024;
@@ -348,9 +349,7 @@ struct Broker {
     // Set by the first create, so a hand-started lightd waits for its first session.
     used: bool,
     idle_since: Option<Instant>,
-    /// A descriptor held back so that, out of descriptors, accept() can still take a client to refuse it.
-    spare: Option<File>,
-    /// Until when accept() leaves the listener alone after failing even with the spare descriptor.
+    /// Until when accept() leaves the listener alone after failing even with a reserved descriptor.
     accept_pause: Option<Instant>,
     /// Whether the log already says lightd is out of descriptors, until a client is accepted again.
     exhausted: bool,
@@ -410,6 +409,7 @@ pub fn run() -> io::Result<()> {
     if let Err(error) = raise_open_files() {
         eprintln!("lightd: could not raise the open file limit: {error}");
     }
+    reserve::fill();
     let runtime = private::Workspace::create(socket.parent())?;
     let mut broker = Broker {
         sessions: BTreeMap::new(),
@@ -423,7 +423,6 @@ pub fn run() -> io::Result<()> {
         stopping: false,
         used: false,
         idle_since: None,
-        spare: File::open("/dev/null").ok(),
         accept_pause: None,
         exhausted: false,
         // Test-only: a lightd that fails on request, to cover how it ends when the event loop returns an error.
@@ -489,6 +488,7 @@ impl Broker {
                     session.end();
                 }
             }
+            reserve::fill();
             if self.fail_when.as_ref().is_some_and(|path| path.exists()) {
                 return Err(io::Error::other("failure requested by LIGHT_TEST_FAIL_WHEN_EXISTS"));
             }
@@ -590,19 +590,17 @@ impl Broker {
         self.accept_pause.is_some()
     }
 
-    /// Takes waiting clients. One descriptor is held back and freed for each accept, so that accepting works even
-    /// when lightd is out of descriptors (BSD and macOS drop the waiting client when accept() itself fails). A
-    /// client that leaves none to keep back is told why it is refused.
+    /// Takes waiting clients, with a descriptor freed from the reserve for each so that accepting works when lightd
+    /// is out of them (BSD and macOS drop the waiting client when accept() itself fails). A client that leaves too
+    /// few in the reserve is told why it is refused; otherwise it is served, so a kill can still be asked for.
     fn accept(&mut self) -> io::Result<()> {
         if self.accept_paused() {
             return Ok(());
         }
         for _ in 0..16 {
-            self.spare = None;
-            let accepted = self.socket.listener.accept();
-            self.spare = File::open("/dev/null").ok();
+            let accepted = reserve::lend(|| self.socket.listener.accept());
             match accepted {
-                Ok((stream, _)) if self.spare.is_none() => self.refuse(stream),
+                Ok((stream, _)) if reserve::low() => self.refuse(stream),
                 Ok((stream, _)) => {
                     self.exhausted = false;
                     if private::own_peer(&stream) && stream.set_nonblocking(true).is_ok() {
@@ -611,9 +609,9 @@ impl Broker {
                     }
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
-                // Not even the spare helped (the machine's table is full, or lightd's other threads took it).
+                // Not even the reserve helped (the machine's table is full, or lightd's other threads took it).
                 // The client stays waiting and the listener readable: leave it alone for a while, not spin.
-                Err(error) if out_of_descriptors(&error) => {
+                Err(error) if reserve::out_of_descriptors(&error) => {
                     self.log_exhausted();
                     self.accept_pause = Some(Instant::now() + ACCEPT_PAUSE);
                     break;
@@ -648,7 +646,7 @@ impl Broker {
             let _ = (&stream).read(&mut [0; 256]);
         }
         drop(stream);
-        self.spare = File::open("/dev/null").ok();
+        reserve::fill();
     }
 
     fn read_client(&mut self, id: ClientId) {
@@ -1472,13 +1470,9 @@ impl Broker {
     }
 }
 
-fn out_of_descriptors(error: &io::Error) -> bool {
-    matches!(error.raw_os_error(), Some(libc::EMFILE | libc::ENFILE))
-}
-
 /// Why a session did not start, as its client reads it.
 fn launch_error(error: &io::Error) -> String {
-    if out_of_descriptors(error) {
+    if reserve::out_of_descriptors(error) {
         OUT_OF_DESCRIPTORS.into()
     } else {
         format!("could not launch Pi host: {error}")

@@ -1364,6 +1364,11 @@ fn worker_lightd_refuses_new_sessions_out_of_descriptors() {
     refuses_new_sessions_out_of_descriptors("worker");
 }
 
+#[test]
+fn shared_lightd_refuses_new_sessions_out_of_descriptors() {
+    refuses_new_sessions_out_of_descriptors("shared");
+}
+
 /// CPU time lightd has used, from `ps`, so a busy machine does not skew it.
 fn cpu_time(pid: u32) -> Duration {
     let output = Command::new("/bin/ps")
@@ -1399,7 +1404,7 @@ fn refuses_new_sessions_out_of_descriptors(model: &str) {
     }
     let daemon = Daemon::launch(dir, model, command);
     let lightd = daemon.child.as_ref().unwrap().id();
-    let try_create = |daemon: &Daemon| -> Result<(Conn, u64), String> {
+    let try_create = |daemon: &Daemon| -> Result<(Conn, u64, String), String> {
         let mut stream = UnixStream::connect(daemon.socket()).unwrap();
         stream.set_read_timeout(Some(WAIT)).unwrap();
         // A lightd out of descriptors may refuse the client before it says hello, and close on it.
@@ -1428,7 +1433,11 @@ fn refuses_new_sessions_out_of_descriptors(model: &str) {
             }
             output.extend(STANDARD.decode(frame["data"].as_str().unwrap()).unwrap());
             if output.windows(6).any(|bytes| bytes == b"ready ") {
-                return Ok((conn, grant["hostPid"].as_u64().unwrap()));
+                return Ok((
+                    conn,
+                    grant["hostPid"].as_u64().unwrap(),
+                    grant["id"].as_str().unwrap().to_owned(),
+                ));
             }
         }
     };
@@ -1445,7 +1454,7 @@ fn refuses_new_sessions_out_of_descriptors(model: &str) {
     assert!(refusal.contains("too many open files"), "{refusal}");
 
     // The sessions made so far keep working.
-    for (conn, _) in &mut sessions {
+    for (conn, _, _) in &mut sessions {
         conn.input("still\r");
         conn.output_until(b"echo:still");
     }
@@ -1475,9 +1484,34 @@ fn refuses_new_sessions_out_of_descriptors(model: &str) {
     );
     assert!(daemon.child.is_some() && alive(u64::from(lightd)));
 
-    // Descriptors freed by ended sessions and by the clients make room again.
+    // A kill still works out of descriptors, and gracefully: lightd asks the host to quit with a descriptor it
+    // held back. The one session it frees leaves room for another.
     drop(clients);
-    sessions.truncate(sessions.len() / 2);
+    let (mut killed, _, id) = sessions.pop().unwrap();
+    // The clients' descriptors come back as lightd sees them leave; the reserve is refilled with them.
+    let mut reply = Value::Null;
+    until("the kill to be served", || {
+        // Still refused, with the client's own hello unanswered, until lightd has seen the clients leave.
+        let mut stream = UnixStream::connect(daemon.socket()).unwrap();
+        stream.set_read_timeout(Some(WAIT)).unwrap();
+        let _ = wire::write_frame(&mut stream, &json!({"op":"hello", "version":wire::VERSION}));
+        let _ = wire::write_frame(&mut stream, &json!({"op":"kill", "id":id}));
+        reply = loop {
+            match wire::read_frame(&mut stream) {
+                Ok(Some(frame)) if frame["op"] == "hello" => {}
+                Ok(Some(frame)) => break frame,
+                _ => break Value::Null,
+            }
+        };
+        reply["op"] == "ok"
+    });
+    assert_eq!(reply, json!({"op":"ok", "id":id, "forced":false, "code":0}));
+    assert_eq!(killed.next_control(), json!({"op":"exit", "code":0}));
+    drop(killed);
+    if model != "dedicated" {
+        // A worker or shared session shares its shard with others, so its kill frees little of lightd's own.
+        sessions.truncate(sessions.len() / 2);
+    }
     let mut again = None;
     until("a new session once there is room", || {
         again = try_create(&daemon).ok();
