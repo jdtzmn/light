@@ -100,9 +100,9 @@ help; `light -- --help` shows Pi's.
 
 If everything is slow, one session's extension may be blocking the shared host. `light ls --json` and `light status`
 give that session a `blocked` field (`count`, `worstMs`, and the `last` stall's `ms`, `extension` and `at`), and
-`lightd.log` has a line for each stall naming the session and extension. Light never prints this into a session.
+`lightd-<release>.log` has a line for each stall naming the session and extension. Light never prints this into a session.
 
-A shared host keeps whatever a closed session's extensions leave reachable, so `lightd.log` names each closed
+A shared host keeps whatever a closed session's extensions leave reachable, so `lightd-<release>.log` names each closed
 session still held in memory, and a host that has held enough (or closed 80 sessions) retires: new sessions start
 in another host, and the old one stops when its last session ends.
 
@@ -110,8 +110,14 @@ Closing the terminal, or `light` dying, quits its session as `/quit` does. `ligh
 removed after 0.1.0-beta.1: a Light session ends with its terminal ([#88](https://github.com/jdtzmn/light/issues/88)).
 The broker has no cap on sessions or clients. When it runs out of file descriptors it refuses a new session or client with `too many open files; close some sessions`, and the sessions it has keep working.
 
-If `light` says `lightd is from another Light version`, a `lightd` from before an upgrade is still running. Stop it
-with `pkill -x lightd`: its sessions quit as with `/quit`, and `light -r` resumes them.
+Upgrading Light leaves the older release's `lightd` running its sessions on that release's host files. The new
+`light` starts its own `lightd` beside it. `light ls`, `status` and `kill` cover the sessions of both,
+and session numbers never repeat between them. `light ls` adds a `RELEASE` column while sessions of another release run,
+and marks those of a `lightd` from 0.1.0-beta.2 or earlier `legacy`. Each `lightd` exits after its last session.
+
+If `light` says `lightd at … is from Light …`, `LIGHT_SOCKET` names a socket another release's `lightd` serves. Unset
+it, point it elsewhere, or stop that `lightd` with `pkill -x lightd` (this stops every release's): its sessions quit as
+with `/quit`, and `light -r` resumes them.
 
 ## Configuration
 
@@ -149,12 +155,12 @@ is ignored with a warning that lists the valid keys, so a config written for a n
 
 Everything else is environment-only. The variables marked with `lightd` are read when the daemon starts, from the
 environment of the `light` that starts it (with the user file's `host.*` values filled in for any variable you did
-not set). `lightd` writes its errors to `lightd.log` beside the socket, and `light` prints the end of that log
+not set). `lightd` writes its errors to `lightd-<release>.log` beside the socket, and `light` prints the end of that log
 when `lightd` fails to start.
 
 | Variable | Default | |
 |---|---|---|
-| `LIGHT_SOCKET` | `$XDG_RUNTIME_DIR/light/light.sock`, else `/tmp/light-<uid>/light.sock` | Broker socket. It must sit in a private (0700) directory |
+| `LIGHT_SOCKET` | `$XDG_RUNTIME_DIR/light/light-<release>.sock`, else `/tmp/light-<uid>/light-<release>.sock` | Broker socket, one per release. It must sit in a private (0700) directory. `light` also reaches the `lightd`s of the other `*.sock` files beside it |
 | `LIGHT_NODE` | `node` on `PATH` | `lightd`: absolute path to the Node binary for hosts, used as given. `light` runs Pi directly with it too. Unset, worker and shared shards run the executable the `node` on `PATH` reports as `process.execPath`, so a version-manager shim works |
 | `LIGHT_HOST_MODEL` | `dedicated` | `lightd`: `dedicated`, `worker`, or `shared` (see below). Also `host.model` |
 | `LIGHT_SESSIONS_PER_HOST` | 5 (`worker`), 10 (`shared`) | `lightd`: sessions per shard process. Also `host.sessionsPerShard` |

@@ -2,13 +2,13 @@ use serde_json::Value;
 use std::io::{self, Read, Write};
 
 pub const MAX_FRAME: usize = 1024 * 1024;
+/// The version a session's hello must match. A hello with `"admin":true` is accepted at any version for the admin
+/// ops (`daemons::ADMIN_OPS`), whose frames stay as they are so every release's `light` can list and control every
+/// release's sessions.
 pub const VERSION: u64 = 2;
-/// What lightd answers a hello of another version; clients match its start, "expected hello version".
+/// What lightd answers a non-admin hello of another version; clients match its start, "expected hello version".
 pub const HELLO_REFUSED: &str = "expected hello version 2: this lightd is from another Light version; \
     use the light installed with it, or stop it with `pkill -x lightd` (its sessions quit as with /quit)";
-/// What `light` says when lightd speaks another version: the installer leaves a running lightd in place.
-pub const OTHER_VERSION: &str = "lightd is from another Light version; stop it with `pkill -x lightd` \
-    (its sessions quit as with /quit; `light -r` resumes them), then run light again";
 /// The broker runs one host control per session at a time and refuses the rest with this message.
 pub const BUSY: &str = "host control is busy; retry";
 

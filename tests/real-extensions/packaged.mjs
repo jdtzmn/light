@@ -133,7 +133,7 @@ async function session(prefix, root, hostModel) {
     PI_OFFLINE: '1',
     PI_SKIP_VERSION_CHECK: '1',
     PI_TEST_CONTROL: control,
-    LIGHT_SOCKET: join(run, 'light.sock'),
+    LIGHT_SOCKET: join(run, `light-${release}.sock`),
     ...(hostModel === 'dedicated' ? {} : { LIGHT_HOST_MODEL: hostModel }),
   };
   const light = join(prefix, 'bin/light');
@@ -190,16 +190,16 @@ async function session(prefix, root, hostModel) {
     assert.ok(await refuses(env.LIGHT_SOCKET), 'the socket refuses');
     assert.deepEqual(
       readdirSync(run).sort(),
-      ['light.lock', 'lightd.log'],
-      'only the lock and log stay beside the socket',
+      [`light-${release}.lock`, `lightd-${release}.log`, 'numbers'],
+      'only the lock, log and session-number counter stay beside the socket',
     );
     // Pi's own caches (jiti's for extensions, Node's compile cache), which stock Pi leaves too.
     const caches = ['jiti', 'node-compile-cache'];
     const leftover = readdirSync(tmp).filter(name => !caches.includes(name));
     assert.deepEqual(leftover, [], "nothing of light's in TMPDIR");
   } catch (error) {
-    const log = join(run, 'lightd.log');
-    console.error(`lightd.log:\n${existsSync(log) ? readFileSync(log, 'utf8') : '(none)'}`);
+    const log = join(run, `lightd-${release}.log`);
+    console.error(`lightd-${release}.log:\n${existsSync(log) ? readFileSync(log, 'utf8') : '(none)'}`);
     throw error;
   } finally {
     await tty.dispose();

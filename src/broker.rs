@@ -4,15 +4,17 @@ mod pty;
 mod reserve;
 mod shard;
 
+use crate::daemons;
 use crate::wire::{self, Decoder};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use host::{Claim, Control, Host, Launch, Model, Prepared, Report};
 pub use host::{PI_VALUE_FLAGS, pi_command};
+pub(crate) use private::own_peer;
 use pty::{Pty, Size};
 use serde_json::{Value, json};
 use shard::{Remote, Shard};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fs,
     io::{self, Read, Write},
     os::{
@@ -64,6 +66,8 @@ struct Client {
     stream: UnixStream,
     decoder: Decoder,
     hello: bool,
+    /// Said the admin hello, so served only `daemons::ADMIN_OPS`, whatever its release.
+    admin: bool,
     deadline: Option<Instant>,
     out: VecDeque<Packet>,
     queued: usize,
@@ -79,6 +83,7 @@ impl Client {
             stream,
             decoder: Decoder::default(),
             hello: false,
+            admin: false,
             deadline: Some(Instant::now() + FRAME_TIMEOUT),
             out: VecDeque::new(),
             queued: 0,
@@ -344,7 +349,8 @@ struct Broker {
     runtime: private::Workspace,
     socket: private::Socket,
     serial: u64,
-    numbers: u64,
+    /// The numbers this lightd gave its sessions, from the counter it shares with other releases' lightds.
+    numbers: BTreeSet<u64>,
     stopping: bool,
     // Set by the first create, so a hand-started lightd waits for its first session.
     used: bool,
@@ -405,7 +411,8 @@ pub fn run() -> io::Result<()> {
     // Configuration errors come before the socket appears, so a `light` starting lightd sees it exit.
     let host = Host::resolve()?;
     let socket = private::Socket::bind(&path)?;
-    restart_log(&path.with_file_name("lightd.log"));
+    restart_log(&daemons::log(&path));
+    daemons::renumber(&socket.path)?;
     if let Err(error) = raise_open_files() {
         eprintln!("lightd: could not raise the open file limit: {error}");
     }
@@ -419,7 +426,7 @@ pub fn run() -> io::Result<()> {
         runtime,
         socket,
         serial: 0,
-        numbers: 0,
+        numbers: BTreeSet::new(),
         stopping: false,
         used: false,
         idle_since: None,
@@ -725,17 +732,25 @@ impl Broker {
         let model = self.host.model.name();
         let peer = self.clients.get_mut(&client).unwrap();
         if !peer.hello {
-            if op == "hello" && frame["version"].as_u64() == Some(wire::VERSION) {
+            let admin = frame["admin"] == true;
+            if op == "hello" && (admin || frame["version"].as_u64() == Some(wire::VERSION)) {
                 peer.hello = true;
-                peer.send(
-                    json!({"op":"hello","version":wire::VERSION,"model":model,"sessionsPerHost":self.host.per_shard}),
-                    None,
-                );
+                peer.admin = admin;
+                let hello = json!({
+                    "op":"hello", "version":wire::VERSION, "model":model,
+                    "sessionsPerHost":self.host.per_shard, "release":crate::release()
+                });
+                peer.send(hello, None);
             } else {
                 peer.send(json!({"op":"error","message":wire::HELLO_REFUSED}), None);
                 let _ = peer.flush();
                 peer.closing = true;
             }
+            return;
+        }
+        if peer.admin && !daemons::ADMIN_OPS.contains(&op) {
+            let message = format!("{op} is not an admin op");
+            self.error(client, message);
             return;
         }
         let result = match op {
@@ -786,6 +801,9 @@ impl Broker {
         self.available(client)?;
         let progress = frame["progress"] == true;
         let launch: Launch = serde_json::from_value(frame).map_err(|_| "invalid launch request")?;
+        let number =
+            daemons::number(self.socket.parent()).map_err(|error| format!("could not number the session: {error}"))?;
+        self.numbers.insert(number);
         let slot = self.next_id();
         let id = format!("{}-{slot:x}", self.runtime.0.file_name().unwrap().to_string_lossy());
         let launch = self
@@ -814,12 +832,11 @@ impl Broker {
             }
         };
         let (control, term) = launched.map_err(|error| launch_error(&error))?;
-        self.numbers += 1;
         self.sessions.insert(
             slot,
             Session {
                 id,
-                number: self.numbers,
+                number,
                 name: name(&launch.argv),
                 started: Instant::now(),
                 launch,
@@ -968,54 +985,22 @@ impl Broker {
         }
     }
 
-    /// The session a request names by ID, number, name, folder name or ID prefix, in that order, else the
-    /// client's attachment. A reference that matches several sessions of the first kind it matches is ambiguous,
-    /// and an ended session's number is an error rather than a name or folder.
+    /// The session a request names (see `daemons::resolve`), else the client's attachment.
     fn target(&self, client: ClientId, frame: &Value) -> Result<SessionId, String> {
         if let Some(reference) = frame.get("id") {
             let reference = reference.as_str().ok_or("invalid session id")?;
-            let find = |matches: &dyn Fn(&Session) -> bool| {
-                self.sessions
-                    .iter()
-                    .filter(|(_, session)| matches(session))
-                    .map(|(&slot, _)| slot)
-                    .collect::<Vec<_>>()
-            };
-            // A number that named a session never names another.
-            if let Ok(number) = reference.parse::<u64>()
-                && (1..=self.numbers).contains(&number)
-                && !self.sessions.values().any(|s| s.number == number)
-            {
-                return Err(format!("session {number} has ended"));
-            }
-            // The first kind of match with any sessions decides.
-            let kinds: [&dyn Fn(&Session) -> bool; 5] = [
-                &|s| s.id == reference,
-                &|s| reference.parse() == Ok(s.number),
-                &|s| s.name.as_deref() == Some(reference),
-                &|s| s.launch.cwd.file_name().is_some_and(|folder| folder == reference),
-                &|s| !reference.is_empty() && s.id.starts_with(reference),
-            ];
-            let found = kinds
-                .iter()
-                .map(|kind| find(kind))
-                .find(|found| !found.is_empty())
-                .unwrap_or_default();
-            return match found[..] {
-                [slot] => Ok(slot),
-                [] => Err(format!("unknown session {reference:?}")),
-                _ => Err(format!(
-                    "ambiguous session {reference:?} matches: {}",
-                    found
-                        .iter()
-                        .map(|slot| {
-                            let s = &self.sessions[slot];
-                            format!("{} {} {}", s.number, s.id, s.launch.cwd.display())
-                        })
-                        .collect::<Vec<_>>()
-                        .join("; ")
-                )),
-            };
+            let named: Vec<_> = self
+                .sessions
+                .values()
+                .map(|s| daemons::Named {
+                    id: &s.id,
+                    number: s.number,
+                    name: s.name.as_deref(),
+                    cwd: &s.launch.cwd,
+                })
+                .collect();
+            let found = daemons::resolve(reference, &named, |number| self.numbers.contains(&number))?;
+            return Ok(*self.sessions.keys().nth(found).unwrap());
         }
         self.clients[&client]
             .attachment
@@ -1426,12 +1411,13 @@ impl Broker {
             let Term::Shard { remote, .. } = &mut session.term else {
                 // Its shard never started, or died before the session's handshake finished.
                 let model = self.host.model.name();
+                let release = crate::release();
                 let message = if matches!(session.term, Term::Starting { spawning: Some(_), .. }) {
                     format!(
-                        "light: could not launch Pi host: {model} host exited before the session started; see lightd.log\r\n"
+                        "light: could not launch Pi host: {model} host exited before the session started; see lightd-{release}.log\r\n"
                     )
                 } else {
-                    format!("light: could not launch Pi host: {model} host did not start; see lightd.log\r\n")
+                    format!("light: could not launch Pi host: {model} host did not start; see lightd-{release}.log\r\n")
                 };
                 if let Some(writer) = session.writer {
                     self.output(writer, message.as_bytes());

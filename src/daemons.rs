@@ -1,0 +1,276 @@
+//! The lightds of several Light releases side by side. Each listens on its own socket in one private directory,
+//! numbers its sessions from a counter they share there, and serves any release's `light` after an admin hello.
+
+use crate::install::flock;
+use crate::wire;
+use serde_json::{Value, json};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Seek, Write};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// What a lightd serves after an admin hello (`{"op":"hello","version":N,"admin":true}`), whatever version N is.
+/// Frozen across releases: later ones may add ops and fields, never change these. Its hello reply carries `release`.
+pub const ADMIN_OPS: [&str; 3] = ["list", "status", "kill"];
+/// How long a `light` waits on a lightd's connection before giving up on it.
+pub const TIMEOUT: Duration = Duration::from_secs(5);
+
+/// lightd's log, beside its socket.
+pub fn log(socket: &Path) -> PathBuf {
+    socket.with_file_name(format!("lightd-{}.log", crate::release()))
+}
+
+/// The other sockets in `own`'s directory, each another release's lightd unless it is gone.
+pub fn siblings(own: &Path) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = fs::read_dir(own.parent().expect("validated socket path"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path != own && path.extension().is_some_and(|extension| extension == "sock"))
+        .collect();
+    found.sort();
+    found
+}
+
+/// Connects to the lightd at `path`, which must run as this user behind a private directory. No lightd there is
+/// NotFound, whether the socket is missing or stale.
+pub fn connect(path: &Path, timeout: Duration) -> io::Result<UnixStream> {
+    let not_running = |error: io::Error| match error.kind() {
+        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => {
+            io::Error::new(io::ErrorKind::NotFound, "lightd is not running")
+        }
+        _ => error,
+    };
+    let private =
+        |metadata: &fs::Metadata| metadata.uid() == unsafe { libc::geteuid() } && metadata.mode() & 0o077 == 0;
+    let directory = fs::symlink_metadata(path.parent().expect("validated socket path")).map_err(not_running)?;
+    let node = fs::symlink_metadata(path).map_err(not_running)?;
+    if !directory.is_dir() || !private(&directory) || !node.file_type().is_socket() || !private(&node) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "light requires a same-user socket in a private directory",
+        ));
+    }
+    let stream = UnixStream::connect(path).map_err(not_running)?;
+    if !crate::broker::own_peer(&stream) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "light broker is not running as the current user",
+        ));
+    }
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
+    Ok(stream)
+}
+
+/// Sends one request and reads its reply.
+pub fn ask(stream: &mut UnixStream, request: &Value) -> io::Result<Value> {
+    wire::write_frame(stream, request)?;
+    wire::read_frame(stream)?.ok_or_else(|| io::Error::new(io::ErrorKind::ConnectionAborted, "broker disconnected"))
+}
+
+/// Says the admin hello, or else this release's, to the lightd at `path`, returning the connection and the lightd's
+/// release, which those from before releases had sockets of their own do not name.
+pub fn hello(path: &Path, admin: bool) -> io::Result<(UnixStream, Option<String>)> {
+    let mut stream = connect(path, TIMEOUT)?;
+    let hello = ask(
+        &mut stream,
+        &json!({"op":"hello", "version":wire::VERSION, "admin":admin}),
+    )?;
+    if hello["op"] != "hello" {
+        return Err(io::Error::other(format!(
+            "lightd at {} is from a Light release that does not answer this light",
+            path.display()
+        )));
+    }
+    Ok((stream, hello["release"].as_str().map(String::from)))
+}
+
+/// The sessions of the lightd at `path`, each named by an ID, and its release.
+pub fn list(path: &Path) -> io::Result<(Option<String>, Vec<Value>)> {
+    let (mut stream, release) = hello(path, true)?;
+    let reply = ask(&mut stream, &json!({"op":"list"}))?;
+    if reply["op"] == "error" {
+        return Err(io::Error::other(format!("broker error: {}", reply["message"])));
+    }
+    let sessions = reply["sessions"]
+        .as_array()
+        .filter(|sessions| {
+            sessions
+                .iter()
+                .all(|session| session["id"].as_str().is_some_and(|id| !id.is_empty()))
+        })
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid sessions in list response"))?;
+    Ok((release, sessions.clone()))
+}
+
+/// The session-number counter the lightds in `dir` share, locked until dropped.
+struct Counter(File);
+
+impl Counter {
+    fn open(dir: &Path) -> io::Result<Self> {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(dir.join("numbers"))?;
+        flock(&file, libc::LOCK_EX)?;
+        Ok(Self(file))
+    }
+
+    fn read(&mut self) -> io::Result<u64> {
+        let mut text = String::new();
+        self.0.rewind()?;
+        self.0.read_to_string(&mut text)?;
+        Ok(text.trim().parse().unwrap_or(0))
+    }
+
+    fn write(&mut self, number: u64) -> io::Result<()> {
+        self.0.set_len(0)?;
+        self.0.rewind()?;
+        self.0.write_all(format!("{number}\n").as_bytes())
+    }
+}
+
+/// Takes the next session number in `dir`.
+pub fn number(dir: &Path) -> io::Result<u64> {
+    let mut counter = Counter::open(dir)?;
+    let number = counter.read()? + 1;
+    counter.write(number)?;
+    Ok(number)
+}
+
+/// The highest session number taken in `dir`.
+pub fn numbered(dir: &Path) -> io::Result<u64> {
+    Counter::open(dir)?.read()
+}
+
+/// Starts the numbers over when no other lightd runs beside the one at `own`, which has bound its socket, so a
+/// lightd starting later counts on. Otherwise numbering goes on past every running session, including those of a
+/// lightd from before the shared counter.
+pub fn renumber(own: &Path) -> io::Result<()> {
+    let (mut running, mut highest) = (false, 0);
+    for path in siblings(own) {
+        match list(&path) {
+            Ok((_, sessions)) => {
+                running = true;
+                highest = sessions
+                    .iter()
+                    .filter_map(|session| session["number"].as_u64())
+                    .fold(highest, u64::max);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            // It may be a lightd, so numbering carries on.
+            Err(_) => running = true,
+        }
+    }
+    let mut counter = Counter::open(own.parent().expect("validated socket path"))?;
+    let start = if running { counter.read()?.max(highest) } else { 0 };
+    counter.write(start)
+}
+
+/// A session as references name it.
+pub struct Named<'a> {
+    pub id: &'a str,
+    pub number: u64,
+    pub name: Option<&'a str>,
+    pub cwd: &'a Path,
+}
+
+/// Which of `sessions` a reference names: by ID, number, name, folder name or ID prefix, in that order. A reference
+/// that matches several sessions of the first kind it matches is ambiguous, and the number of an ended session, one
+/// `taken` but not among `sessions`, is an error rather than a name or folder.
+pub fn resolve(reference: &str, sessions: &[Named], taken: impl Fn(u64) -> bool) -> Result<usize, String> {
+    // A number that named a session never names another.
+    if let Ok(number) = reference.parse::<u64>()
+        && number > 0
+        && taken(number)
+        && !sessions.iter().any(|s| s.number == number)
+    {
+        return Err(format!("session {number} has ended"));
+    }
+    // The first kind of match with any sessions decides.
+    let kinds: [&dyn Fn(&Named) -> bool; 5] = [
+        &|s| s.id == reference,
+        &|s| reference.parse() == Ok(s.number),
+        &|s| s.name == Some(reference),
+        &|s| s.cwd.file_name().is_some_and(|folder| folder == reference),
+        &|s| !reference.is_empty() && s.id.starts_with(reference),
+    ];
+    let found = kinds
+        .iter()
+        .map(|kind| (0..sessions.len()).filter(|&i| kind(&sessions[i])).collect::<Vec<_>>())
+        .find(|found| !found.is_empty())
+        .unwrap_or_default();
+    match found[..] {
+        [index] => Ok(index),
+        [] => Err(format!("unknown session {reference:?}")),
+        _ => Err(format!(
+            "ambiguous session {reference:?} matches: {}",
+            found
+                .iter()
+                .map(|&i| format!(
+                    "{} {} {}",
+                    sessions[i].number,
+                    sessions[i].id,
+                    sessions[i].cwd.display()
+                ))
+                .collect::<Vec<_>>()
+                .join("; ")
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn named<'a>(id: &'a str, number: u64, name: Option<&'a str>, cwd: &'a str) -> Named<'a> {
+        Named {
+            id,
+            number,
+            name,
+            cwd: Path::new(cwd),
+        }
+    }
+
+    #[test]
+    fn references_resolve_over_every_lightds_sessions_in_order_of_kind() {
+        // Two lightds' sessions, `h1-…` from one and `h2-…` from the other, numbered from one counter.
+        let sessions = [
+            named("h1-1", 1, Some("fixer"), "/src/alpha"),
+            named("h2-2", 2, None, "/src/beta"),
+            named("h1-4", 4, Some("4"), "/src/2"),
+            named("h2-5", 5, Some("beta"), "/src/gamma"),
+        ];
+        let taken = |n| n <= 5;
+        let resolve = |reference| resolve(reference, &sessions, taken);
+        assert_eq!(resolve("h2-2"), Ok(1));
+        assert_eq!(resolve("fixer"), Ok(0));
+        assert_eq!(resolve("alpha"), Ok(0));
+        // A number beats a name or folder that looks like one; a name beats a folder.
+        assert_eq!(resolve("2"), Ok(1));
+        assert_eq!(resolve("4"), Ok(2));
+        assert_eq!(resolve("beta"), Ok(3));
+        assert_eq!(resolve("h2-5"), Ok(3));
+        assert_eq!(resolve("3"), Err("session 3 has ended".into()));
+        assert_eq!(resolve("9"), Err("unknown session \"9\"".into()));
+        assert_eq!(resolve(""), Err("unknown session \"\"".into()));
+        // An ambiguous prefix lists the matches from both lightds.
+        let ambiguous = resolve("h").unwrap_err();
+        assert!(
+            ambiguous.starts_with("ambiguous session \"h\" matches: 1 h1-1 /src/alpha; 2 h2-2"),
+            "{ambiguous}"
+        );
+        assert_eq!(
+            resolve("h1"),
+            Err("ambiguous session \"h1\" matches: 1 h1-1 /src/alpha; 4 h1-4 /src/2".into())
+        );
+    }
+}

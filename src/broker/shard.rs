@@ -157,8 +157,9 @@ impl Shard {
         }
         if now >= self.deadline {
             return Err(io::Error::other(format!(
-                "{} host did not start; see lightd.log",
-                self.model.name()
+                "{} host did not start; see lightd-{}.log",
+                self.model.name(),
+                crate::release()
             )));
         }
         Ok(false)

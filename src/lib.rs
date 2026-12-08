@@ -1,5 +1,6 @@
 pub mod broker;
 pub mod config;
+pub mod daemons;
 pub mod install;
 pub mod wire;
 
@@ -21,9 +22,11 @@ pub fn socket_path() -> io::Result<PathBuf> {
     let path = match env::var_os("LIGHT_SOCKET") {
         Some(path) => PathBuf::from(path),
         None => match env::var_os("XDG_RUNTIME_DIR") {
-            Some(dir) => PathBuf::from(dir).join("light/light.sock"),
-            None => PathBuf::from(format!("/tmp/light-{}/light.sock", unsafe { libc::geteuid() })),
-        },
+            Some(dir) => PathBuf::from(dir).join("light"),
+            None => PathBuf::from(format!("/tmp/light-{}", unsafe { libc::geteuid() })),
+        }
+        // Each release has a socket of its own, so an upgrade starts a lightd beside the one still running.
+        .join(format!("light-{}.sock", release())),
     };
     if !path.is_absolute() || path.file_name().is_none() || path.parent() == Some(std::path::Path::new("/")) {
         return Err(io::Error::new(

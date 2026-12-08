@@ -7,10 +7,20 @@ pub(super) const WIDTH: usize = 80;
 const SESSION_WIDTH: usize = 16;
 const HEADER: [&str; 6] = ["SESSION", "FOLDER", "MODEL", "STATE", "ACTIVITY", "AGE"];
 
-/// The header and one line per session, each at most `WIDTH` characters.
-pub(super) fn lines(sessions: &[Value], home: Option<&str>) -> Vec<String> {
-    let cells: Vec<[String; 6]> = sessions.iter().map(|session| row(session, home)).collect();
-    let mut widths = HEADER.map(str::len);
+/// The header and one line per session, each at most `WIDTH` characters. When any session runs on a lightd of
+/// another release than `release`, a last column names each session's.
+pub(super) fn lines(sessions: &[Value], home: Option<&str>, release: &str) -> Vec<String> {
+    let mixed = sessions.iter().any(|session| session["release"] != release);
+    let mut header: Vec<String> = HEADER.map(String::from).into();
+    let mut cells: Vec<Vec<String>> = sessions.iter().map(|session| row(session, home).into()).collect();
+    if mixed {
+        header.push("RELEASE".into());
+        for (row, session) in cells.iter_mut().zip(sessions) {
+            // lightds from before releases had sockets of their own do not name theirs.
+            row.push(session["release"].as_str().unwrap_or("legacy").into());
+        }
+    }
+    let mut widths: Vec<usize> = header.iter().map(String::len).collect();
     for row in &cells {
         for (width, cell) in widths.iter_mut().zip(row) {
             *width = (*width).max(cell.chars().count());
@@ -18,14 +28,13 @@ pub(super) fn lines(sessions: &[Value], home: Option<&str>) -> Vec<String> {
     }
     let others: usize = widths.iter().enumerate().filter(|(i, _)| *i != 1).map(|(_, w)| w).sum();
     widths[1] = WIDTH
-        .saturating_sub(others + 2 * (HEADER.len() - 1))
+        .saturating_sub(others + 2 * (header.len() - 1))
         .max(HEADER[1].len());
-    let header = HEADER.map(String::from);
     std::iter::once(&header)
         .chain(&cells)
         .map(|row| {
             let mut line = String::new();
-            for (i, (cell, width)) in row.iter().zip(widths).enumerate() {
+            for (i, (cell, &width)) in row.iter().zip(&widths).enumerate() {
                 let cell = if i == 1 { tail(cell, width) } else { cell.clone() };
                 line += &format!("{cell:width$}  ");
             }
@@ -91,13 +100,13 @@ mod tests {
     fn table_fits_eighty_columns_and_drops_the_start_of_long_folders() {
         let sessions = [
             json!({"number":1, "name":null, "cwd":"/home/me/code/light", "model":"shared", "renderer":"awake",
-                "activity":"working", "age":42}),
+                "activity":"working", "age":42, "release":"1.0"}),
             json!({"number":12, "name":"a name longer than sixteen", "cwd":"/srv/a/very/long/path/that/cannot/possibly/fit/in/the/folder/column",
-                "model":"dedicated", "renderer":"napped", "activity":"idle", "age":7300}),
+                "model":"dedicated", "renderer":"napped", "activity":"idle", "age":7300, "release":"1.0"}),
             json!({"number":3, "name":"x", "cwd":"/home/me", "model":"worker", "renderer":"starting",
-                "activity":"unknown", "age":200000}),
+                "activity":"unknown", "age":200000, "release":"1.0"}),
         ];
-        let lines = lines(&sessions, Some("/home/me"));
+        let lines = lines(&sessions, Some("/home/me"), "1.0");
         assert_eq!(
             lines,
             [
@@ -108,6 +117,26 @@ mod tests {
             ]
         );
         assert!(lines.iter().all(|line| line.chars().count() <= WIDTH));
+    }
+
+    #[test]
+    fn sessions_of_other_releases_add_a_release_column() {
+        let sessions = [
+            json!({"number":1, "cwd":"/a", "model":"worker", "renderer":"awake", "activity":"idle", "age":1, "release":"1.0"}),
+            json!({"number":2, "cwd":"/b", "model":"worker", "renderer":"awake", "activity":"idle", "age":1, "release":"0.9"}),
+            json!({"number":3, "cwd":"/c", "model":"dedicated", "renderer":"awake", "activity":"idle", "age":1, "release":null}),
+        ];
+        let lines = lines(&sessions, None, "1.0");
+        assert_eq!(lines[0].split_whitespace().last(), Some("RELEASE"));
+        assert_eq!(
+            lines[1..]
+                .iter()
+                .map(|line| line.split_whitespace().last().unwrap())
+                .collect::<Vec<_>>(),
+            ["1.0", "0.9", "legacy"]
+        );
+        assert!(lines.iter().all(|line| line.chars().count() <= WIDTH));
+        assert!(!self::lines(&sessions[..1], None, "1.0")[0].contains("RELEASE"));
     }
 
     #[test]

@@ -63,7 +63,7 @@ impl Drop for Workspace {
 
 pub(super) struct Socket {
     pub listener: UnixListener,
-    path: PathBuf,
+    pub path: PathBuf,
     _lock: File,
 }
 
@@ -140,7 +140,7 @@ fn uid() -> libc::uid_t {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn own_peer(stream: &UnixStream) -> bool {
+pub(crate) fn own_peer(stream: &UnixStream) -> bool {
     let mut credentials: libc::ucred = unsafe { std::mem::zeroed() };
     let mut len = std::mem::size_of_val(&credentials) as libc::socklen_t;
     let result = unsafe {
@@ -156,7 +156,7 @@ pub(super) fn own_peer(stream: &UnixStream) -> bool {
 }
 
 #[cfg(not(target_os = "linux"))]
-pub(super) fn own_peer(stream: &UnixStream) -> bool {
+pub(crate) fn own_peer(stream: &UnixStream) -> bool {
     let (mut peer, mut group) = (0, 0);
     let result = unsafe { libc::getpeereid(stream.as_raw_fd(), &mut peer, &mut group) };
     result == 0 && peer == uid()
