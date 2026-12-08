@@ -18,7 +18,7 @@ import { pathToFileURL } from 'node:url';
 import vm from 'node:vm';
 import { MessageChannel, Worker, receiveMessageOnPort } from 'node:worker_threads';
 import { NAMES } from './session-globals.mjs';
-import { TS, cachePath, transformToCache } from './transform.mjs';
+import { TS, cacheHit, cachePath, transformToCache } from './transform.mjs';
 
 // jiti's hasESMSyntax (dist/jiti.cjs): decides whether a .js file without type:module needs the transform.
 const ESM_SYNTAX =
@@ -267,7 +267,7 @@ const stackHere = caller => {
 
 function transform(file, source, async) {
   const cached = cachePath(file, source, async);
-  if (fs.existsSync(cached)) return fs.readFileSync(cached, 'utf8');
+  if (cacheHit(cached)) return fs.readFileSync(cached, 'utf8');
   if (failures < MAX_FAILURES) {
     // The child reads the file again; should it have changed since, the reply names the entry for what it read.
     const written = entry(file, transformOutOfProcess({ file, async }), stackHere(transform));
@@ -284,7 +284,7 @@ const awaited = new Map(); // cache entry -> promise of the counted reply
 export function compiling(file) {
   if (failures >= MAX_FAILURES || compiled.has(`async\0${file}`)) return;
   const cached = cachePath(file, readSource(file), true);
-  if (fs.existsSync(cached)) return;
+  if (cacheHit(cached)) return;
   let reply = awaited.get(cached);
   if (!reply) {
     reply = transformAwaited({ file, async: true }).finally(() => awaited.delete(cached));

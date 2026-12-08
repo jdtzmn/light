@@ -4,6 +4,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -12,8 +13,38 @@ const piRequire = createRequire(fileURLToPath(import.meta.resolve('@earendil-wor
 const jitiRoot = path.resolve(path.dirname(piRequire.resolve('jiti')), '..');
 const JITI_VERSION = JSON.parse(fs.readFileSync(path.join(jitiRoot, 'package.json'), 'utf8')).version;
 export const TS = /\.(?:ts|mts|cts|tsx)$/;
-const CACHE_DIR = process.env.LIGHT_VM_CACHE ?? '/tmp/light-vm-cache';
-fs.mkdirSync(CACHE_DIR, { recursive: true });
+// lightd passes the directory (src/lib.rs vm_cache_dir); this default only serves a host started without it.
+// A per-user directory outside the install tree: the installer replaces share/light, and entries are keyed by content,
+// so daemons and hosts of different Light versions can share it.
+const defaultCacheDir = () =>
+  path.join(
+    process.platform === 'darwin'
+      ? path.join(os.homedir(), 'Library/Caches')
+      : (process.env.XDG_CACHE_HOME ?? path.join(os.homedir(), '.cache')),
+    'light/vm-cache',
+  );
+const CACHE_DIR = process.env.LIGHT_VM_CACHE ?? defaultCacheDir();
+fs.mkdirSync(CACHE_DIR, { recursive: true, mode: 0o700 });
+// Nothing else evicts entries, and every extension or Pi update leaves its old ones behind: an entry unused for
+// PRUNE_MS goes. A hit refreshes its mtime (cacheHit), at most once per TOUCH_MS, so a used entry stays and a read costs
+// no write. The sweep runs at most once per PRUNE_EVERY_MS across hosts, tracked by a marker's mtime.
+export const PRUNE_MS = 30 * 24 * 3600_000;
+const TOUCH_MS = 24 * 3600_000;
+const PRUNE_EVERY_MS = 24 * 3600_000;
+export function pruneCache(dir = CACHE_DIR, now = Date.now()) {
+  const marker = path.join(dir, '.pruned');
+  try {
+    if (now - fs.statSync(marker).mtimeMs < PRUNE_EVERY_MS) return;
+  } catch {}
+  fs.writeFileSync(marker, '');
+  for (const name of fs.readdirSync(dir)) {
+    if (!name.endsWith('.js')) continue;
+    const entry = path.join(dir, name);
+    try {
+      if (now - fs.statSync(entry).mtimeMs > PRUNE_MS) fs.rmSync(entry, { force: true });
+    } catch {}
+  }
+}
 // A transform killed between write and rename leaves `<entry>.<pid>.tmp`; drop those whose writer is gone (another
 // host may be writing its own right now).
 for (const name of fs.readdirSync(CACHE_DIR)) {
@@ -24,6 +55,22 @@ for (const name of fs.readdirSync(CACHE_DIR)) {
   } catch (error) {
     if (error.code === 'ESRCH') fs.rmSync(path.join(CACHE_DIR, name), { force: true });
   }
+}
+try {
+  pruneCache();
+} catch {} // a cache that cannot be swept still works
+
+// Whether the cache holds `entry`; a hit keeps it from being pruned.
+export function cacheHit(entry) {
+  const stat = fs.statSync(entry, { throwIfNoEntry: false });
+  if (!stat) return false;
+  if (Date.now() - stat.mtimeMs > TOUCH_MS) {
+    try {
+      const now = new Date();
+      fs.utimesSync(entry, now, now);
+    } catch {}
+  }
+  return true;
 }
 
 // Where the transform of this exact source lives in the cache. Keyed by content, so a reinstall or upgrade with

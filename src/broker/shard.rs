@@ -77,11 +77,13 @@ impl Shard {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
-        // LIGHT_VM_CACHE: the shared host's on-disk transform cache (host/isolate/transpile-cache.mjs).
-        for key in ["LIGHT_WORKER_HEAP_MB", "LIGHT_VM_CACHE"] {
-            if let Some(value) = std::env::var_os(key) {
-                command.env(key, value);
-            }
+        if let Some(value) = std::env::var_os("LIGHT_WORKER_HEAP_MB") {
+            command.env("LIGHT_WORKER_HEAP_MB", value);
+        }
+        // The shared host's on-disk transform cache (host/isolate/transform.mjs); the scrubbed environment has
+        // no HOME or XDG_CACHE_HOME for the host to find a per-user directory itself.
+        if let Some(dir) = crate::vm_cache_dir() {
+            command.env("LIGHT_VM_CACHE", dir);
         }
         // Both ends are close-on-exec, so only this shard inherits the read end and no other process the write end.
         // macOS sets that flag just after pipe(), so lightd must keep spawning from its main thread only.
