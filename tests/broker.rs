@@ -1882,6 +1882,71 @@ fn real_host_ends_commands_when_lightd_is_killed(model: &str, variable: &str, sc
     outlive_none(&pids);
 }
 
+/// A real shard whose session starts a child process and never finishes shutting down; returns the session's id
+/// and the child's pid.
+fn leaky_session(daemon: &Daemon) -> (String, u64) {
+    let leaky = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/leaky-extension.mjs");
+    let (dir, _conn, id, _) = real_pi_with(daemon, &["--extension", leaky.to_str().unwrap()]);
+    let file = dir.join("control/child.pid");
+    until("extension child", || {
+        fs::read_to_string(&file).is_ok_and(|pid| pid.ends_with('\n'))
+    });
+    let child = fs::read_to_string(&file).unwrap().trim().parse().unwrap();
+    assert!(alive(child));
+    (id, child)
+}
+
+#[test]
+fn real_worker_host_ends_extension_children_when_a_session_is_forced_to_quit() {
+    real_host_ends_extension_children("worker", "LIGHT_WORKER_HOST", "host/worker-host.mjs", "kill");
+}
+
+#[test]
+fn real_shared_host_ends_extension_children_when_a_session_is_forced_to_quit() {
+    real_host_ends_extension_children("shared", "LIGHT_SHARED_HOST", "host/shared-host.mjs", "kill");
+}
+
+#[test]
+fn real_worker_host_ends_extension_children_when_lightd_stops() {
+    real_host_ends_extension_children("worker", "LIGHT_WORKER_HOST", "host/worker-host.mjs", "stop");
+}
+
+#[test]
+fn real_shared_host_ends_extension_children_when_lightd_stops() {
+    real_host_ends_extension_children("shared", "LIGHT_SHARED_HOST", "host/shared-host.mjs", "stop");
+}
+
+#[test]
+fn real_worker_host_ends_extension_children_when_lightd_is_killed() {
+    real_host_ends_extension_children("worker", "LIGHT_WORKER_HOST", "host/worker-host.mjs", "sigkill");
+}
+
+#[test]
+fn real_shared_host_ends_extension_children_when_lightd_is_killed() {
+    real_host_ends_extension_children("shared", "LIGHT_SHARED_HOST", "host/shared-host.mjs", "sigkill");
+}
+
+/// A process an extension starts shares its shard's process group, so a shard that is killed or exits past its
+/// deadline must end the group: the child would otherwise outlive the session, the shard and lightd (#71).
+fn real_host_ends_extension_children(model: &str, variable: &str, script: &str, ending: &str) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut daemon = Daemon::start_with(model, &[(variable, root.join(script).to_str().unwrap())]);
+    let (id, child) = leaky_session(&daemon);
+    match ending {
+        // lightd forces the quit once its deadline passes, then drops the shard that no longer has a session.
+        "kill" => assert_eq!(daemon.light(&["kill", &id])["forced"], true),
+        "stop" => {
+            daemon.stop();
+        }
+        _ => {
+            let mut lightd = daemon.child.take().unwrap();
+            lightd.kill().unwrap();
+            lightd.wait().unwrap();
+        }
+    }
+    outlive_none(&[child]);
+}
+
 #[test]
 fn real_dedicated_host_ends_commands_when_lightd_fails() {
     real_host_ends_commands_when_lightd_fails("dedicated", "LIGHT_PI_HOST", "host/light-host.mjs");
@@ -1952,6 +2017,11 @@ fn run_sleep(dir: &Path, conn: &mut Conn) -> u64 {
 /// A new session of real Pi, answering from tests/fixtures/provider.mjs, once it has started: its dir, a
 /// writer on it, its id and its host's pid.
 fn real_pi(daemon: &Daemon) -> (PathBuf, Conn, String, u64) {
+    real_pi_with(daemon, &[])
+}
+
+/// `real_pi` with extra Pi arguments.
+fn real_pi_with(daemon: &Daemon, extra: &[&str]) -> (PathBuf, Conn, String, u64) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let dir = daemon.dir.canonicalize().unwrap();
     for name in ["home", "agent", "control"] {
@@ -1969,7 +2039,10 @@ fn real_pi(daemon: &Daemon) -> (PathBuf, Conn, String, u64) {
         "light-fixture",
         "--model",
         "synthetic-v1",
-    ];
+    ]
+    .into_iter()
+    .chain(extra.iter().copied());
+    let argv: Vec<&str> = argv.collect();
     let mut conn = daemon.connect();
     conn.send(json!({"op":"create", "cwd":dir, "env":env, "argv":argv, "cols":100, "rows":30}));
     let grant = conn.next();
