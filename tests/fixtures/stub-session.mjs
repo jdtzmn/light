@@ -46,12 +46,6 @@ parentPort.on('message', message => {
   } else if (op === 'wake') {
     state.renderer = 'awake';
     say('[woke]');
-  } else if (op === 'focus' && process.env.STUB_REFUSE_FOCUS) {
-    return parentPort.postMessage({
-      type: 'reply',
-      id: message.id,
-      reply: { ok: false, reason: 'focus refused by stub' },
-    });
   }
   parentPort.postMessage({
     type: 'reply',

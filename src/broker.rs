@@ -870,7 +870,6 @@ impl Broker {
                 Ok(())
             }
             "status" => self.control(client, &frame, "status"),
-            "focus" => self.control(client, &frame, "focus"),
             "kill" => self.kill(client, &frame),
             "reload" if !self.stopping => self.reload(client, &frame),
             "reload" => Err("broker is shutting down".into()),
@@ -1284,9 +1283,6 @@ impl Broker {
         session
             .start(Some(client), Action::Control, op)
             .map_err(|error| error.to_string())?;
-        if op == "focus" {
-            session.auto_nap.activity(Instant::now());
-        }
         Ok(())
     }
 

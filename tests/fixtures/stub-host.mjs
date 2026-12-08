@@ -55,9 +55,6 @@ const server = net.createServer(socket => {
     } else if (op === 'wake') {
       state.renderer = 'awake';
       say('[woke]');
-    } else if (op === 'focus' && process.env.STUB_REFUSE_FOCUS) {
-      socket.end(`${JSON.stringify({ ok: false, reason: 'focus refused by stub' })}\n`);
-      return;
     }
     socket.end(
       `${JSON.stringify({ ok: true, renderer: state.renderer, activity: state.activity, reason: `stub ${op}` })}\n`,

@@ -347,7 +347,7 @@ fn launch(args: Vec<OsString>) -> io::Result<Value> {
             environment.insert(utf8(key)?, Value::String(utf8(value)?));
         }
     }
-    Ok(json!({"op":"create", "cwd":cwd, "env":environment, "argv":argv, "progress":true, "autoNap":true}))
+    Ok(json!({"op":"create", "cwd":cwd, "env":environment, "argv":argv, "progress":true}))
 }
 
 fn id_fd() -> io::Result<Option<fs::File>> {

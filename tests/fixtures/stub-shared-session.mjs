@@ -104,8 +104,6 @@ export default function setup() {
         } else if (op === 'wake') {
           state.renderer = 'awake';
           say('[woke]');
-        } else if (op === 'focus' && process.env.STUB_REFUSE_FOCUS) {
-          return { ok: false, reason: 'focus refused by stub' };
         }
         // STUB_HANG_ON_QUIT, a file it makes first, blocks the whole host without spinning, so it answers nothing
         // more, not even the kill after the quit.
