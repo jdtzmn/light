@@ -19,3 +19,12 @@ if (fd) {
 export function onLightdGone(callback) {
   gone = callback;
 }
+
+// A shard leads its own process group (src/broker/shard.rs) and the processes its extensions start belong to it.
+// A shard whose sessions outlast their shutdown deadline ends the group instead of exiting alone, which would leave
+// those processes running with no session. Does nothing for a host not leading its group, such as one run by hand.
+export function endGroup() {
+  try {
+    process.kill(-process.pid, 'SIGKILL');
+  } catch {}
+}

@@ -34,6 +34,8 @@ pub const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(6);
 
 pub(super) struct Shard {
     child: Child,
+    /// Whether `exited` has reaped the shard: its pid, and with it the group it led, may then be someone else's.
+    reaped: bool,
     pub control: PathBuf,
     /// Listening on `control`; until then the broker holds the shard's sessions (see `poll`).
     pub ready: bool,
@@ -107,6 +109,7 @@ impl Shard {
         let started = Instant::now();
         Ok(Self {
             child,
+            reaped: false,
             control,
             ready: false,
             model: host.model,
@@ -144,14 +147,21 @@ impl Shard {
     /// The shard's exit status once it has died; signals map to 128 + signal like a shell.
     pub fn exited(&mut self) -> Option<i32> {
         use std::os::unix::process::ExitStatusExt;
-        match self.child.try_wait() {
+        let status = self.child.try_wait();
+        self.reaped |= !matches!(status, Ok(None));
+        match status {
             Ok(None) => None,
             Ok(Some(status)) => Some(status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0))),
             Err(_) => Some(1),
         }
     }
 
+    /// Kills the shard and everything in its group: the processes its extensions started would otherwise outlive
+    /// it, adopted by init. The group is its own (see `start`), and is only signalled while the shard is unreaped.
     pub fn kill(&mut self) {
+        if !self.reaped {
+            unsafe { libc::kill(-(self.child.id() as libc::pid_t), libc::SIGKILL) };
+        }
         let _ = self.child.kill();
     }
 
@@ -273,7 +283,7 @@ fn handshake(control: &Path, id: &str, request: &Value, deadline: Instant, model
 impl Drop for Shard {
     fn drop(&mut self) {
         // Only an empty or dead shard is dropped while lightd runs, so nothing graceful is lost.
-        let _ = self.child.kill();
+        self.kill();
         let _ = self.child.wait();
         let _ = fs::remove_file(&self.control);
     }

@@ -18,7 +18,7 @@ import { pathToFileURL } from 'node:url';
 import { installDetachedChildren } from './detached-children.mjs';
 import { PATCHES, patchFileUrl } from './pi-patches.mjs';
 import { installExtensionIsolation } from './isolate/index.mjs';
-import { onLightdGone } from './lifeline.mjs';
+import { endGroup, onLightdGone } from './lifeline.mjs';
 import { installSessionChdir, installSessionShims } from './session-shims.mjs';
 import { verdict, watchStalls } from './stall-watch.mjs';
 
@@ -150,6 +150,13 @@ process.removeListener = process.off = function (event, listener) {
   }
   return removeListener.call(this, event, listener);
 };
+// The host's own stderr is lightd's, whose reader may be gone. A write that fails with EPIPE must not become
+// an uncaught error, which the handler below would write to the same stream again, forever.
+const hostStderr = () => {
+  const stream = realStdio.stderr.get.call(process);
+  if (!stream.listenerCount('error')) stream.on('error', () => {});
+  return stream;
+};
 // Like an uncaught error in a worker, it reaches the session's terminal and ends that session only.
 // Pi's own handler (prepended, so it runs first) restores the terminal and exits the session itself.
 const crashed = error => {
@@ -157,7 +164,7 @@ const crashed = error => {
   const session = current();
   // shortcut: an error with no session store (a callback whose async context was lost) is logged and
   // the host keeps running; upgrade by attributing such resources if they ever show up.
-  if (!session?.listeners) return realStdio.stderr.get.call(process).write(`shared-host: ${error?.stack ?? error}\n`);
+  if (!session?.listeners) return hostStderr().write(`shared-host: ${error?.stack ?? error}\n`);
   if (session.ended) return;
   session.stderr.write(`${error?.stack ?? error}\n`);
   finish(session, 1);
@@ -180,7 +187,7 @@ als.enterWith(undefined);
 // (short callbacks from several sessions summed into one stall) is logged as mixed.
 // lightd.log gets the first line per cause, then how many more every LOG_INTERVAL_MS.
 const LOG_INTERVAL_MS = 60 * 1000;
-const hostLog = line => realStdio.stderr.get.call(process).write(`shared-host: ${line}\n`);
+const hostLog = line => hostStderr().write(`shared-host: ${line}\n`);
 const held = new Map();
 const flush = (key, { count, worstMs }) =>
   count && hostLog(`${key}: ${count} more in the last 60 s${worstMs ? `, worst ${worstMs} ms` : ''}`);
@@ -462,9 +469,18 @@ async function stop(signal) {
   server.close();
   const states = [...sessions.values()];
   for (const state of states) void forward(state, 'quit');
-  const deadline = new Promise(resolve => setTimeout(resolve, SHUTDOWN_TIMEOUT).unref());
+  let late = false;
+  // Not unref'd: with its sessions hung the host may have nothing else alive, and would exit before this fires
+  // and ends the group.
+  const deadline = new Promise(resolve =>
+    setTimeout(() => {
+      late = true;
+      resolve();
+    }, SHUTDOWN_TIMEOUT),
+  );
   await Promise.race([Promise.all(states.map(state => state.done)), deadline]);
   for (const state of sessions.values()) kill(state);
+  if (late) endGroup();
   process.exit(0);
 }
 // Signal callbacks run in whichever store first set up the signal's handle; the quit flow is the host's.
