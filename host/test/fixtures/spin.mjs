@@ -65,7 +65,8 @@ export default function spinner(pi) {
           const calls = (host[CALLS] ?? 0) + 1;
           host[CALLS] = calls;
           const answer = hook(...args);
-          if (calls === 1) for (let i = 0; i < 1000; i++) noop();
+          // Calls for a while, past any interrupt check: the first takes the termination.
+          if (calls === 1) for (const end = Date.now() + 50; Date.now() < end; ) noop();
           return answer;
         };
         return void setTimeout(spin, 10);

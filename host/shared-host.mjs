@@ -357,6 +357,9 @@ const where = frame => `${frameName(frame)} (${frame.file}:${frame.line})`;
 // A cut-off that empties the microtask queue may take other sessions' jobs with it: a mid-turn session that then
 // shows no progress for this long is taken as hung, and the shard restarts.
 const PROGRESS_MS = Number(process.env.LIGHT_TEST_CUT_PROGRESS_MS) || 30000;
+// One waiting on a tool call or the model may be quiet for as long as that work takes, and the cut-off may as well
+// have dropped the result it waits for: it is judged the same way, after this much longer.
+const WAITING_MS = Number(process.env.LIGHT_TEST_CUT_WAITING_MS) || 300000;
 
 // frames: the whole stack, innermost first, Node's frames included; an async frame (`async`) is a caller awaiting,
 // not on the stack. {cut: true} has the caller terminate the task at once (host/stall-watch.mjs).
@@ -366,11 +369,11 @@ function cut({ target, frames, samples }) {
   const blamed = isolation.blame(own) ?? {};
   if (!state?.listeners || state.ended) return { refuse: 'the stall is outside any session' };
   if (state.id !== target) return { busy: state.id, ...(blamed.extension && { extension: blamed.extension }) };
-  // Asked again while the first termination is in flight: send another.
-  if (state.cutting) return { cut: true };
   if (critical) return { refuse: 'the host is mid-request' };
   const blocking = frames.find(frame => !frame.async && !droppable(frame));
   if (blocking) return { refuse: `it is stuck under ${where(blocking)}` };
+  // Asked again while the first termination is in flight, and still where it may land: send another.
+  if (state.cutting) return { cut: true };
   if (verdict(samples, sample => sample.session).session !== target)
     return { refuse: 'its stall samples name other code' };
   // From here the session takes no more input or requests: it ends with the cut-off.
@@ -412,22 +415,24 @@ function cutOff(state, { extension, at }, queueRan) {
     .map(other => [other, other.handle?.turn?.()])
     .filter(([, turn]) => turn?.working);
   if (!working.length) return hostLog(`${dropped}; no other session was mid-turn`);
-  setTimeout(() => {
-    // One waiting on a tool call or the model is not judged, as either may be quiet for as long as its work takes;
-    // one whose tool result or model reply the cut-off dropped stays hung until it is ended.
-    const [hung] =
-      working.find(([other, before]) => {
-        const turn = !other.ended && other.handle.turn();
-        return turn?.working && !turn.waiting && turn.events === before.events;
-      }) ?? [];
-    if (!hung)
-      return hostLog(
-        `${dropped}; ${working.length} other session(s) mid-turn all made progress or wait on a tool or the model`,
-      );
-    hostLog(`${dropped}; session ${hung.id} made no progress in ${PROGRESS_MS / 1000} s; restarting the shard`);
-    endGroup();
-    process.kill(process.pid, 'SIGKILL');
-  }, PROGRESS_MS).unref();
+  const judge = (ms, waiting) =>
+    setTimeout(() => {
+      const [hung] =
+        working.find(([other, before]) => {
+          const turn = !other.ended && other.handle.turn();
+          return turn?.working && (waiting || !turn.waiting) && turn.events === before.events;
+        }) ?? [];
+      if (hung) {
+        hostLog(`${dropped}; session ${hung.id} made no progress in ${ms / 1000} s; restarting the shard`);
+        endGroup();
+        process.kill(process.pid, 'SIGKILL');
+      } else if (!waiting)
+        hostLog(
+          `${dropped}; ${working.length} other session(s) mid-turn all made progress or wait on a tool or the model`,
+        );
+    }, ms).unref();
+  judge(PROGRESS_MS, false);
+  judge(WAITING_MS, true);
 }
 
 function spawnSession({ session: id, args = [], cwd, env = hostEnv, columns = 80, rows = 24 }) {

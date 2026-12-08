@@ -21,8 +21,9 @@ import { Worker } from 'node:worker_threads';
 export const STALL_MS = 100;
 const TICK_MS = 50;
 const POLL_MS = 25;
-// How long a cut request may take, whatever holds it up (it stays under lightd's CUT_TIMEOUT in src/broker/shard.rs).
-const CUT_DEADLINE_MS = 4000;
+// How long a cut request may take, whatever holds it up. With a landing check that may still run after it
+// (CUT_LAND_MS), it stays well under lightd's CUT_TIMEOUT in src/broker/shard.rs.
+const CUT_DEADLINE_MS = 3500;
 // How long a termination may take to end the stall before the watchdog sends another.
 const CUT_LAND_MS = 500;
 // How long another session's stall is waited out before the answer is that it is busy.

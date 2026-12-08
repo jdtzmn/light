@@ -68,6 +68,7 @@ export class HostController {
       this.progressed++;
       if (event.type === 'tool_execution_start') this.toolsRunning++;
       if (event.type === 'tool_execution_end') this.toolsRunning = Math.max(0, this.toolsRunning - 1);
+      // Until the reply ends. A retry Pi schedules after agent_end waits its delay with no event and none of these set.
       if (event.type === 'turn_start') this.awaitingModel = true;
       if ((event.type === 'message_end' && event.message?.role === 'assistant') || event.type === 'agent_end')
         this.awaitingModel = false;
