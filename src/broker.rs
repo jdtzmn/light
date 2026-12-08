@@ -395,7 +395,10 @@ pub fn run() -> io::Result<()> {
     let host = Host::resolve()?;
     let socket = private::Socket::bind(&path)?;
     restart_log(&path.with_file_name("lightd.log"));
-    if let Err(error) = raise_open_files() {
+    // Tests that run lightd out of descriptors on purpose set this so the raise doesn't undo their limit.
+    if std::env::var_os("LIGHT_KEEP_OPEN_FILE_LIMIT").is_none()
+        && let Err(error) = raise_open_files()
+    {
         eprintln!("lightd: could not raise the open file limit: {error}");
     }
     let runtime = private::Workspace::create(socket.parent())?;
