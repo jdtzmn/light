@@ -421,6 +421,11 @@ fn create(request: &Value, spinner: &mut Spinner<TtyWriter>, config: &Config) ->
         // A create's reply waits for its host to start, which the spinner shows too.
         await_reply(&socket, spinner)?;
         let reply = wire::read_frame(&mut socket)?.ok_or_else(disconnected)?;
+        // Once the stopping lightd exits, the next try starts another.
+        if reply["message"] == wire::STOPPING && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        }
         return Ok((socket, expect(reply, "grant")?));
     }
 }

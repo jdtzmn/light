@@ -771,7 +771,7 @@ impl Broker {
                 self.used = true;
                 self.create(client, frame)
             }
-            "create" => Err("broker is shutting down".into()),
+            "create" => Err(wire::STOPPING.into()),
             "input" | "resize" | "redraw" => self.terminal(client, op, &frame),
             "list" => {
                 let sessions: Vec<_> = self

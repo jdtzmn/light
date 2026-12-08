@@ -2544,18 +2544,26 @@ fn controls_reach_a_session_whichever_lightd_runs_it() {
 #[test]
 fn a_stopping_lightd_keeps_its_session_files_until_its_hosts_exit() {
     let new = Daemon::start("dedicated");
-    let mut old = new.beside("0.9", "worker");
+    let mut old = new.beside("0.9", "shared");
     let file = new.dir.join("open.jsonl");
     let file = file.to_str().unwrap();
-    // The stub shard ignores the kill that follows the quit deadline, so only a second stop ends this host.
-    let (_on_old, _, _) = old.create(&["--session", file], json!({"STUB_IGNORE_QUIT":"1"}), 80, 24);
+    // The shared host hangs at the quit, so it misses the kill after the quit deadline too, and only a second stop
+    // ends it.
+    let (_on_old, _, _) = old.create(&["--session", file], json!({"STUB_HANG_ON_QUIT":"1"}), 80, 24);
     let pid = old.child.as_ref().unwrap().id() as libc::pid_t;
     unsafe { libc::kill(pid, libc::SIGTERM) };
     until("the older lightd stopping", || {
         let mut conn = old.connect();
         conn.send(json!({"op":"create", "cwd":old.dir, "env":{}, "argv":[], "cols":80, "rows":24}));
-        conn.next() == json!({"op":"error", "message":"broker is shutting down"})
+        conn.next() == json!({"op":"error", "message":wire::STOPPING})
     });
+    // Nor does `light` open a session there: it tries until lightd should have exited, then says why it could not.
+    let output = finish(Pty::open().spawn(&old, &["--session", file], None));
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        format!("light: broker error: {:?}\n", wire::STOPPING)
+    );
     refused_at_start(&new, json!(["--session", file]), 1);
     let (mut resuming, _, _) = new.create(&[], json!({}), 80, 24);
     resuming.input(&format!("claim {file}\r"));
