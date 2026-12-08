@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build release binaries for this machine and package dist/light-<version>-<target>.tar.gz (+ .sha256).
-# Layout is an install prefix: bin/{light,lightd} find share/light/host beside them. Node 24 is not bundled.
+# Layout is an install prefix: bin/{light,lightd} find share/light/<version>/host beside them. Node 24 is not bundled.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -8,7 +8,7 @@ version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)
 target=$(rustc -vV | sed -n 's/^host: //p')
 name=light-$version-$target
 stage=dist/$name
-share=$stage/share/light
+share=$stage/share/light/$version
 
 cargo build --release --locked --bin light --bin lightd
 
@@ -25,11 +25,13 @@ cat >"$stage/INSTALL.md" <<EOF
 
 Requires Node.js 24 (>= 24.8). lightd runs \`node\` from PATH, or set LIGHT_NODE to an absolute path.
 
-Install by copying \`bin/\` and \`share/\` into a prefix, keeping them side by side:
+Install into a prefix with the bundled installer, from the extracted archive:
 
-    tar -xzf $name.tar.gz --strip-components=1 -C ~/.local $name/bin $name/share
+    tar -xzf $name.tar.gz && $name/bin/lightd install ~/.local
 
-lightd finds its host at <prefix>/share/light/host; LIGHT_PI_HOST, LIGHT_WORKER_HOST and
+It adds this release's host beside the ones a running lightd still uses, so upgrading never stops a running
+session, and removes releases no lightd runs. Each lightd runs its own release's host,
+<prefix>/share/light/$version/host; LIGHT_PI_HOST, LIGHT_WORKER_HOST and
 LIGHT_SHARED_HOST still override it. Run \`light [pi args]\` to start a session (the first one starts lightd),
 then \`light ls\` and \`light attach [SESSION]\`. LIGHT_SOCKET selects the broker socket.
 EOF

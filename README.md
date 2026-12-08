@@ -34,7 +34,9 @@ gh api repos/jdtzmn/light/contents/scripts/install.sh -H 'Accept: application/vn
 ```
 
 Or download `light-<version>-<target>.tar.gz` from [Releases](https://github.com/jdtzmn/light/releases) and
-unpack it anywhere: `lightd` finds its host in `share/light/host` next to `bin/`.
+install it with `light-<version>-<target>/bin/lightd install PREFIX`. Each release's host goes in
+`share/light/<version>/host`, so upgrading leaves a running `lightd` on its own release's files; an install removes
+the releases no `lightd` runs.
 
 **From source** (needs Rust):
 

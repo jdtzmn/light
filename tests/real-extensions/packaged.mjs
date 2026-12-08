@@ -1,8 +1,8 @@
-// A release archive end to end: scripts/dist.sh's tarball (or a given one) extracted to a temp prefix and run
+// A release archive end to end: scripts/dist.sh's tarball (or a given one) installed in a temp prefix and run
 // from there, from an unrelated cwd, with a throwaway HOME/TMPDIR and a private LIGHT_SOCKET. For each host model
 // one bare `light` starts lightd and a session, runs a fixture turn, `light ls` lists it and `light kill` ends it;
 // then lightd exits and leaves no processes or files but its lock and log. Every host process must run the
-// prefix's share/light/host, never the checkout's host/ that lightd falls back to.
+// prefix's share/light/<release>/host, never the checkout's host/ that lightd falls back to.
 // Needs `npm ci` in tests/harness (the fixture provider and the pty).
 //   node tests/real-extensions/packaged.mjs [TARBALL]
 import assert from 'node:assert/strict';
@@ -155,7 +155,10 @@ async function session(prefix, root, hostModel) {
 
     // The dedicated host's script, or the Pi CLI that the shared host gives each session as its argv.
     const [, host] = JSON.parse(readFileSync(argv, 'utf8'));
-    assert.ok(host.startsWith(join(prefix, 'share/light/host/')), `the host comes from the prefix: ${host}`);
+    assert.ok(
+      host.startsWith(join(prefix, 'share/light', release, 'host/')),
+      `the host comes from the prefix: ${host}`,
+    );
     const running = processes(root);
     const commands = running.map(({ command }) => command).join('\n');
     assert.ok(
@@ -219,16 +222,23 @@ const archive = process.argv[2]
       ),
     );
 // Under /tmp, not TMPDIR: macOS's is too long for a socket path. Real, as lightd sees its own executable.
+let release;
 const root = realpathSync(mkdtempSync('/tmp/light-pk-'));
 try {
-  const prefix = await timed('extract', () => {
-    mkdirSync(join(root, 'prefix'));
-    execFileSync('tar', ['-xzf', archive, '-C', join(root, 'prefix')]);
-    const [name, ...rest] = readdirSync(join(root, 'prefix'));
+  const prefix = await timed('install', () => {
+    mkdirSync(join(root, 'archive'));
+    execFileSync('tar', ['-xzf', archive, '-C', join(root, 'archive')]);
+    const [name, ...rest] = readdirSync(join(root, 'archive'));
     assert.equal(rest.length, 0, 'the archive has one top-level directory');
+    const prefix = join(root, 'prefix');
+    execFileSync(join(root, 'archive', name, 'bin/lightd'), ['install', prefix], { stdio: 'inherit' });
+    // The installed release, and nothing of the installer's left beside it.
+    const releases = readdirSync(join(prefix, 'share/light')).filter(entry => !entry.startsWith('.'));
+    assert.equal(releases.length, 1, `one release installed: ${releases}`);
+    release = releases[0];
     // As an install by another user, or a read-only volume: nothing may write into it at run time.
-    execFileSync('chmod', ['-R', 'a-w', join(root, 'prefix', name)]);
-    return join(root, 'prefix', name);
+    execFileSync('chmod', ['-R', 'a-w', prefix]);
+    return prefix;
   });
   for (const hostModel of ['dedicated', 'shared']) await session(prefix, join(root, hostModel), hostModel);
   log('passed');

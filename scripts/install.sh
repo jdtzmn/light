@@ -16,6 +16,8 @@ case "$(uname -s)-$(uname -m)" in
     ;;
 esac
 
+mkdir -p "$prefix"
+prefix=$(cd "$prefix" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
@@ -33,8 +35,13 @@ fi
 if command -v sha256sum >/dev/null 2>&1; then sha256sum -c ./*.sha256; else shasum -a 256 -c ./*.sha256; fi
 
 name=$(basename ./*.tar.gz .tar.gz)
-mkdir -p "$prefix"
-# Replace the old host tree so removed files don't linger.
-rm -rf "$prefix/share/light"
-tar -xzf "$name.tar.gz" --strip-components=1 -C "$prefix" "$name/bin" "$name/share"
+tar -xzf "$name.tar.gz"
+if [ -d "$name/share/light/host" ]; then
+  # A release from before versioned host directories, whose lightd has no installer: replace the old host tree.
+  rm -rf "$prefix/share/light"
+  tar -xzf "$name.tar.gz" --strip-components=1 -C "$prefix" "$name/bin" "$name/share"
+else
+  # Installs beside the releases a running lightd still uses, then removes the ones none does.
+  "./$name/bin/lightd" install "$prefix"
+fi
 echo "Installed $name to $prefix (needs Node.js 24 on PATH or LIGHT_NODE)."
