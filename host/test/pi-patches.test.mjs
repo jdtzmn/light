@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { installPatches, mismatch, PATCHES, patchSource, verifyPatches } from '../pi-patches.mjs';
+import { installPatches, mismatch, PATCHES, patchFileUrl, patchSource, verifyPatches } from '../pi-patches.mjs';
 
 const patch = (fields = {}) => ({
   name: 'answer',
@@ -120,4 +120,18 @@ test('every declared patch matches the installed Pi', () => {
   const results = verifyPatches();
   assert.equal(results.length, Object.keys(PATCHES).length);
   for (const { patch, file, error } of results) assert.equal(error, undefined, `${patch.name} in ${file}`);
+});
+
+test("the extensionsLoading patch hands Pi's own path resolution to the host, and degrades when Pi's loader drifts", () => {
+  const patch = PATCHES.extensionsLoading;
+  const loader = fs.readFileSync(new URL(patchFileUrl(patch)), 'utf8');
+  const patched = patchSource(loader, [patch], 'loader.js');
+  assert.deepEqual(patched.drifted, []);
+  assert.match(
+    patched.source,
+    /const resolvedCwd = cacheToken\?\.cwd \?\? resolvePath\(cwd\);\n {4}try \{ globalThis\[Symbol\.for\("light\.extensionsLoading"\)\]\?\.\(paths, p => resolvePath\(p, resolvedCwd, \{ normalizeUnicodeSpaces: true \}\)\); \} catch \{ \}\n/,
+  );
+  const drifted = loader.replace('const warnings = [];', 'const warnings = [];\n    const spare = 1;');
+  assert.notEqual(drifted, loader);
+  assert.deepEqual(patchSource(drifted, [patch], 'loader.js'), { source: drifted, drifted: [patch] });
 });

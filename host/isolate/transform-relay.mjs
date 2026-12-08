@@ -4,7 +4,8 @@
 // which it starts as requests need them, times every transform, and posts the replies, waking the host if it is
 // waiting. A child transforms one file at a time. The next request is the oldest require() (it holds the whole host),
 // else the oldest import(), else the largest prefetch (#49): started largest first, the files that end last are the
-// small ones. A prefetch the host comes to need is boosted to import. At most one transform of a
+// small ones. Prefetches take at most all but one child, so a load that arrives always has one to start on (a
+// require() holds the whole host). A prefetch the host comes to need is boosted to import. At most one transform of a
 // file over HUGE_BYTES runs at a time: a 7 MB bundle grows its process by ~1.4 GB (#41), which several at once
 // would multiply. When a transform fails (its child dies or takes longer than `timeout`), that request gets the
 // failure, that child goes, and the other requests carry on with the rest and with fresh children. The host stops
@@ -21,13 +22,16 @@ const slots = new Set(); // { child, busy: { id, done, request } | undefined, ti
 
 const huge = request => (request.size ?? 0) > HUGE_BYTES;
 const rank = ({ done, request }) => (done ? 0 : request.priority === 'prefetch' ? 2 : 1);
+const PREFETCH_SLOTS = Math.max(1, workers - 1);
 
 // The pending request to start next on a free child, or undefined.
 function pick() {
   const hugeBusy = [...slots].some(slot => slot.busy && huge(slot.busy.request));
+  const prefetching = [...slots].filter(slot => slot.busy?.request.priority === 'prefetch').length;
   let best;
   for (const candidate of pending) {
     if (hugeBusy && huge(candidate.request)) continue;
+    if (prefetching >= PREFETCH_SLOTS && rank(candidate) === 2) continue;
     if (
       !best ||
       rank(candidate) < rank(best) ||
@@ -92,9 +96,10 @@ function dispatch() {
       try {
         slot = start();
       } catch (error) {
-        // fork() throwing (EMFILE): the host must not wait out a timeout.
+        // fork() throwing (EMFILE): the host must not wait out a timeout. Nothing is wrong with the transform
+        // process or the file, so it is not a failure to count.
         pending.splice(pending.indexOf(next), 1);
-        port.postMessage({ id: next.id, failed: error.message });
+        port.postMessage({ id: next.id, failed: error.message, uncounted: true });
         if (next.done) {
           Atomics.store(next.done, 0, 1);
           Atomics.notify(next.done, 0);
@@ -106,7 +111,10 @@ function dispatch() {
     slot.busy = next;
     try {
       const sent = slot.child;
-      sent.send({ id: next.id, ...next.request }, error => error && slot.child === sent && fail(slot, error.message));
+      sent.send(
+        { id: next.id, ...next.request },
+        error => error && slots.has(slot) && slot.child === sent && fail(slot, error.message),
+      );
     } catch (error) {
       fail(slot, error.message); // a closed channel
       continue;
@@ -118,7 +126,9 @@ function dispatch() {
 
 port.on('message', message => {
   if (message.boost !== undefined) {
-    const boosted = pending.find(({ id }) => id === message.boost);
+    // Pending or already started: either way it no longer counts as a prefetch.
+    const boosted =
+      pending.find(({ id }) => id === message.boost) ?? [...slots].find(slot => slot.busy?.id === message.boost)?.busy;
     if (boosted) boosted.request = { ...boosted.request, priority: undefined };
     return;
   }

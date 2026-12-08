@@ -7,7 +7,9 @@
 // host's NODE_OPTIONS, which the transform process inherits. PROBE_SETTLE_MS waits that long after the transform
 // process exits, before memory is read.
 // With PROBE_IMPORT, PROBE_PREFETCH=1 first asks for every file's transform as a prefetch (#49), then loads only the
-// last file, which the relay should then move up.
+// last file, which the relay should then move up. With PROBE_KILLED_PREFETCH=1 the first file is only prefetched, its
+// transform process killed, and then loaded: the load should fail at once, without a transform process of its own;
+// the other files are then imported as usual.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -43,9 +45,25 @@ MessagePort.prototype.postMessage = function (message, ...rest) {
 
 const errors = {};
 const busy = [];
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+let spawnedForFailedPrefetch;
 const files = process.argv.slice(2);
 const rejections = [];
 let required;
+if (process.env.PROBE_KILLED_PREFETCH) {
+  const [first] = files.splice(0, 1);
+  prefetch(first, fs.readFileSync(first, 'utf8'));
+  while (!children().length) await sleep(20);
+  for (const pid of children()) process.kill(pid, 'SIGKILL');
+  while (children().length) await sleep(20);
+  await sleep(300); // the relay's reply to the prefetch
+  try {
+    await compiling(first);
+  } catch (error) {
+    errors[first] = error.message;
+  }
+  spawnedForFailedPrefetch = children().length;
+}
 if (process.env.PROBE_IMPORT) {
   required = process.env.PROBE_REQUIRE_LAST ? files.pop() : undefined;
   if (process.env.PROBE_PREFETCH) for (const file of files) prefetch(file, fs.readFileSync(file, 'utf8'));
@@ -89,6 +107,7 @@ if (process.platform === 'darwin') {
 process.stdout.write(
   JSON.stringify({
     busy,
+    spawnedForFailedPrefetch,
     idle: children(),
     posted,
     errors,

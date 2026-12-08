@@ -100,17 +100,25 @@ export const PATCHES = {
       LOADER_PREIMAGE.slice(LOADER_HEAD.length),
     policy: 'fail',
   },
-  // loadExtensionsInternal tells the host every path it is about to load, so their transforms can start together (#49).
+  // loadExtensionsInternal tells the host every path it is about to load, and how Pi resolves one against its cwd, so
+  // their transforms can start together (#49).
   // Progress of a kind: never worth a start, so on drift Pi gets its file as shipped (and loads as before).
   extensionsLoading: {
     name: 'extensionsLoading',
     owner: EXTENSION_IMPORTER,
     file: 'core/extensions/loader.js',
     head: 'async function loadExtensionsInternal(paths, cwd, eventBus, runtime, useCache = false) {\n',
-    preimage: 'async function loadExtensionsInternal(paths, cwd, eventBus, runtime, useCache = false) {\n',
+    preimage:
+      'async function loadExtensionsInternal(paths, cwd, eventBus, runtime, useCache = false) {\n' +
+      '    const extensions = [];\n    const errors = [];\n    const warnings = [];\n' +
+      '    const cacheToken = useCache ? useExtensionCacheCwd(cwd) : undefined;\n' +
+      '    const resolvedCwd = cacheToken?.cwd ?? resolvePath(cwd);\n',
     replacement:
       'async function loadExtensionsInternal(paths, cwd, eventBus, runtime, useCache = false) {\n' +
-      '    try { globalThis[Symbol.for("light.extensionsLoading")]?.(paths); } catch { }\n',
+      '    const extensions = [];\n    const errors = [];\n    const warnings = [];\n' +
+      '    const cacheToken = useCache ? useExtensionCacheCwd(cwd) : undefined;\n' +
+      '    const resolvedCwd = cacheToken?.cwd ?? resolvePath(cwd);\n' +
+      '    try { globalThis[Symbol.for("light.extensionsLoading")]?.(paths, p => resolvePath(p, resolvedCwd, { normalizeUnicodeSpaces: true })); } catch { }\n',
     policy: 'degrade',
     warning:
       "Pi's loadExtensionsInternal does not match the text Light patches, so a cold start transforms extensions one at a time; Pi changed and host/isolate/extension-importer.mjs needs updating",
