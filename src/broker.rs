@@ -41,6 +41,9 @@ const OUTPUT_LIMIT: usize = 1024 * 1024;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a session gets to quit gracefully before lightd kills it.
 pub const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
+/// How often a forced quit asks a shared shard to cut its session off, and how many times (Broker::cut_again).
+const CUT_RETRY: Duration = Duration::from_secs(1);
+const CUT_TRIES: u32 = 60;
 const IO_CHUNK: usize = 16 * 1024;
 /// How long a broker that has had a session lingers with no sessions and no clients before it exits.
 const IDLE_EXIT: Duration = Duration::from_secs(3);
@@ -179,6 +182,9 @@ struct Quit {
     forced: bool,
     /// A forced quit's request to cut off the session's stall in its shared shard (Shard::cut).
     cut: Option<Receiver<io::Result<Value>>>,
+    /// When to ask for the next cut-off, and how many it has asked for: none once one is made or cannot be.
+    cut_at: Option<Instant>,
+    cuts: u32,
 }
 
 /// Where a session's Pi runs: its own host process on a PTY, or a worker in a shard. A session waits
@@ -278,6 +284,8 @@ impl Session {
             requested: false,
             forced: false,
             cut: None,
+            cut_at: None,
+            cuts: 0,
         });
     }
 
@@ -1212,6 +1220,8 @@ impl Broker {
             requested: false,
             forced: false,
             cut: None,
+            cut_at: None,
+            cuts: 0,
         });
         Ok(())
     }
@@ -1335,12 +1345,9 @@ impl Broker {
                 if force || Instant::now() >= quit.deadline {
                     if !quit.forced {
                         quit.forced = true;
-                        session.force();
                         // A shared shard reads no kill while a stall holds it: cut the stall off if it is this session's.
-                        if !force && let Some(shard) = session.shard().and_then(|shard| self.shards.get(&shard)) {
-                            let cut = shard.cut(&session.id);
-                            session.quit.as_mut().unwrap().cut = cut;
-                        }
+                        quit.cut_at = (!force).then(Instant::now);
+                        session.force();
                     }
                 } else if !quit.requested && session.work.is_none() {
                     quit.requested = true;
@@ -1358,6 +1365,7 @@ impl Broker {
                 session.quit.as_mut().unwrap().cut = None;
                 self.cut(slot, reply);
             }
+            self.cut_again(slot);
             let session = self.sessions.get_mut(&slot).unwrap();
             match session.exit_code() {
                 Ok(Some(code)) => {
@@ -1382,44 +1390,73 @@ impl Broker {
         }
     }
 
-    /// The cut-off a forced quit asked for has answered. One that could not be made ends the shard, and with it the
-    /// session (recover); one that found another session's stall holding the shard tells the quitting client which.
+    /// Asks the shard again to cut off a forced quit's session while it is due, until it ends, one is made, or it
+    /// cannot be. A stall the first request found no sign of, or found another cut-off running, may come after it.
+    fn cut_again(&mut self, slot: SessionId) {
+        let session = self.sessions.get_mut(&slot).unwrap();
+        let Some(shard) = session.shard().and_then(|shard| self.shards.get(&shard)) else {
+            return;
+        };
+        let Some(quit) = session.quit.as_mut() else { return };
+        if quit.cut.is_some() || quit.cut_at.is_none_or(|at| Instant::now() < at) {
+            return;
+        }
+        if quit.cuts == CUT_TRIES {
+            quit.cut_at = None;
+            let message = format!("session {} did not end; it is left running", session.number);
+            eprintln!("lightd: {message}");
+            if let Some(client) = quit.client.take() {
+                self.error(client, message);
+            }
+            return;
+        }
+        quit.cuts += 1;
+        quit.cut_at = None;
+        quit.cut = shard.cut(&session.id);
+    }
+
+    /// The cut-off a forced quit asked for has answered. One that found another session's stall holding the shard
+    /// tells the quitting client which, and one the shard cannot make that it is left running.
     fn cut(&mut self, slot: SessionId, reply: io::Result<Value>) {
-        let session = &self.sessions[&slot];
-        let number = session.number;
-        match reply {
-            Ok(reply) if reply["busy"].is_string() => {
-                let blocker = self.sessions.values().find(|other| other.id == reply["busy"]);
-                let who = blocker.map_or_else(|| "another session".into(), |other| format!("session {}", other.number));
-                let extension = reply["extension"]
-                    .as_str()
-                    .map(|name| format!(" ({name})"))
-                    .unwrap_or_default();
-                let fix = blocker
-                    .map(|other| format!("; light kill {}", other.number))
-                    .unwrap_or_default();
-                let message =
-                    format!("session {number} is waiting to end: its shard is blocked by {who}{extension}{fix}");
-                eprintln!("lightd: {message}");
-                // Still closing: the kill reaches its host once the stall ends.
-                if let Some(client) = self
-                    .sessions
-                    .get_mut(&slot)
-                    .unwrap()
-                    .quit
-                    .as_mut()
-                    .and_then(|quit| quit.client.take())
-                {
-                    self.error(client, message);
-                }
-            }
-            Ok(_) => {}
-            Err(error) => {
-                eprintln!("lightd: could not cut off session {number}: {error}; ending its shard");
-                if let Some(shard) = session.shard().and_then(|shard| self.shards.get_mut(&shard)) {
-                    shard.kill();
-                }
-            }
+        let number = self.sessions[&slot].number;
+        let reply = reply.unwrap_or_default();
+        let (again, message) = if reply["cut"] == true {
+            (false, None)
+        } else if let Some(why) = reply["stuck"].as_str() {
+            (
+                false,
+                Some(format!(
+                    "session {number} could not be ended: {why}; it is left running"
+                )),
+            )
+        } else if reply["busy"].is_string() {
+            let blocker = self.sessions.values().find(|other| other.id == reply["busy"]);
+            let who = blocker.map_or_else(|| "another session".into(), |other| format!("session {}", other.number));
+            let extension = reply["extension"]
+                .as_str()
+                .map(|name| format!(" ({name})"))
+                .unwrap_or_default();
+            let fix = blocker
+                .map(|other| format!("; light kill {}", other.number))
+                .unwrap_or_default();
+            // Still closing: the kill reaches its host once the stall ends.
+            (
+                true,
+                Some(format!(
+                    "session {number} is waiting to end: its shard is blocked by {who}{extension}{fix}"
+                )),
+            )
+        } else {
+            // Nothing to cut yet, or no watchdog to ask: the kill lands once the host reads it.
+            (true, None)
+        };
+        let quit = self.sessions.get_mut(&slot).unwrap().quit.as_mut().unwrap();
+        quit.cut_at = again.then(|| Instant::now() + CUT_RETRY);
+        if let Some(message) = message
+            && let Some(client) = quit.client.take()
+        {
+            eprintln!("lightd: {message}");
+            self.error(client, message);
         }
     }
 

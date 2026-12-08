@@ -102,7 +102,8 @@ If everything is slow, one session's extension may be blocking the shared host. 
 give that session a `blocked` field (`count`, `worstMs`, and the `last` stall's `ms`, `extension` and `at`), and
 `lightd-<release>.log` has a line for each stall naming the session and extension. Light never prints this into a session.
 `light kill` ends a session stuck in a loop: in the shared host it cuts the session's code off and leaves the other
-sessions running, or, when the loop is another session's, says which session to kill instead.
+sessions running, or, when the loop is another session's, says which session to kill instead. A loop it cannot cut
+off without risk to the other sessions (one inside Light's own code, say) it leaves running, and says why.
 
 A shared host keeps whatever a closed session's extensions leave reachable, so `lightd-<release>.log` names each closed
 session still held in memory, and a host that has held enough (or closed 80 sessions) retires: new sessions start

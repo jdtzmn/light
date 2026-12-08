@@ -35,8 +35,8 @@ const START_LIMIT: Duration = Duration::from_secs(120);
 const SPAWN_TIMEOUT: Duration = Duration::from_secs(60);
 /// The shard's end of its lifeline, which reaches end of file once lightd is gone, however it died.
 const LIFELINE_FD: libc::c_int = 3;
-/// How long a cut-off may take to answer: the watchdog retries a refusal for a second (host/stall-watch.mjs). One it
-/// cannot make ends the shard, which then never answers.
+/// How long a cut-off may take to answer: the watchdog gives one it cannot make 4 s before it answers that the session
+/// is stuck (host/stall-watch.mjs).
 const CUT_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a hung-up shard may take to end its sessions: the hosts' own 5 s deadline, and a second to exit.
 pub const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(6);
@@ -243,7 +243,8 @@ impl Shard {
 
     /// Asks the shared host's watchdog to cut off session `id`, if a stall of its holds the host (host/stall-watch.mjs).
     /// The reply arrives on the returned channel, off the broker's loop: `{cut}`, `{idle}` when nothing stalls, `{busy,
-    /// extension}` when another session's stall does, `{pending}` while another cut-off runs. None for other models.
+    /// extension}` when another session's stall does, `{pending}` while another cut-off runs, `{stuck: reason}` when it
+    /// cannot be cut off. None for other models.
     pub fn cut(&self, id: &str) -> Option<Receiver<io::Result<Value>>> {
         if self.model != Model::Shared {
             return None;

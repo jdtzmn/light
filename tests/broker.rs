@@ -546,7 +546,7 @@ fn host_exit_propagates_and_cleans_up(model: &str) {
     assert_eq!(conn.next_control(), json!({"op":"exit", "code":7}));
     assert!(find(&daemon.list(), &id).is_none());
     host_reaped_unless_spare(&daemon, model, pid);
-    let control: Vec<_> = fs::read_dir(
+    let mut control: Vec<_> = fs::read_dir(
         daemon.dir.join(
             fs::read_dir(&daemon.dir)
                 .unwrap()
@@ -558,10 +558,11 @@ fn host_exit_propagates_and_cleans_up(model: &str) {
     .unwrap()
     .map(|e| e.unwrap().file_name())
     .collect();
-    // Only the spare shard's control socket is left.
+    control.sort();
+    // Only the spare shard's control socket, and its watchdog's, is left.
     assert_eq!(
         control,
-        if model == "shared" { vec!["w1"] } else { vec![] },
+        if model == "shared" { vec!["w1", "w1.cut"] } else { vec![] },
         "control socket removed"
     );
 }
@@ -2019,7 +2020,11 @@ fn shard_sessions(daemon: &Daemon, id: &str) -> Option<usize> {
     fs::read_dir(runtime)
         .ok()?
         .flatten()
-        .filter(|entry| entry.file_name().to_string_lossy().starts_with('w'))
+        // A shared shard's control socket, not its watchdog's (`.cut`).
+        .filter(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            name.starts_with('w') && !name.ends_with(".cut")
+        })
         .map(|entry| {
             let mut stream = UnixStream::connect(entry.path()).ok()?;
             writeln!(stream, "{}", json!({"op":"list"})).ok()?;
@@ -2177,29 +2182,37 @@ fn killed_shard_relaunches_its_sessions_from_their_transcripts() {
 /// that is another session's is named to the client; one the host will not cut (the stub is no extension code) ends
 /// the shard, and the session with it.
 #[test]
-fn shared_kill_cuts_off_the_stall_holding_the_shard() {
+fn shared_kill_leaves_a_stall_it_cannot_cut_off_running() {
     let daemon = Daemon::start("shared");
     let (mut target, target_id, shard) = daemon.create(&[], json!({}), 80, 24);
     let (mut blocker, blocker_id, other) = daemon.create(&[], json!({}), 80, 24);
     assert_eq!(other, shard);
-    blocker.input("spin 30000\r");
+    // The stub's own code, which no extension loaded: the shard cannot tell what a cut-off would drop.
+    blocker.input("spin 20000\r");
+    let (stuck, waiting) = std::thread::scope(|scope| {
+        let stuck = scope.spawn(|| daemon.request(json!({"op":"kill", "id":blocker_id})));
+        // Forced while the shard still tries to cut off session 2: its first cut-offs find that one running, and
+        // only a later one finds the stall.
+        std::thread::sleep(Duration::from_secs(1));
+        let waiting = daemon.request(json!({"op":"kill", "id":target_id}));
+        (stuck.join().unwrap(), waiting)
+    });
+    let message = stuck["message"].as_str().unwrap_or_default();
+    assert!(
+        message.starts_with("session 2 could not be ended: it is stuck under ")
+            && message.ends_with("; it is left running"),
+        "{stuck}"
+    );
     assert_eq!(
-        daemon.request(json!({"op":"kill", "id":target_id})),
+        waiting,
         json!({"op":"error",
             "message":"session 1 is waiting to end: its shard is blocked by session 2; light kill 2"})
     );
-    let start = Instant::now();
-    let reply = daemon.request(json!({"op":"kill", "id":blocker_id}));
-    assert_eq!(
-        (reply["op"].as_str(), reply["forced"].as_bool()),
-        (Some("ok"), Some(true)),
-        "{reply}"
-    );
-    assert!(start.elapsed() < WAIT, "ended after {:?}", start.elapsed());
-    assert!(!alive(shard));
-    // Both were closing, so neither is relaunched.
+    assert!(alive(shard));
+    // The stall ends, and with it both sessions: the kills reach the host.
     assert_eq!(target.next_control()["op"], "exit");
     assert_eq!(blocker.next_control()["op"], "exit");
+    assert!(alive(shard));
     assert!(daemon.list().is_empty());
 }
 
