@@ -1551,6 +1551,36 @@ fn shared_model_starts_a_spare_shard_and_keeps_the_last_one() {
 }
 
 #[test]
+fn retiring_shard_takes_no_new_sessions_and_stops_when_empty() {
+    let retiring = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/stub-shared-retiring.mjs");
+    let daemon = Daemon::start_with("shared", &[("LIGHT_SHARED_HOST", retiring.to_str().unwrap())]);
+    let (mut first, _, shard) = daemon.create(&[], json!({}), 80, 24);
+    let (mut second, _, same) = daemon.create(&[], json!({}), 80, 24);
+    assert_eq!(same, shard);
+
+    // A close retires the shard: the next session starts in a new one, and the retiring one keeps its session.
+    first.input("exit 0\r");
+    assert_eq!(first.next_control(), json!({"op":"exit", "code":0}));
+    // The host retires before it reports the exit, but lightd reads the retirement on another thread.
+    std::thread::sleep(Duration::from_millis(200));
+    let (mut third, _, fresh) = daemon.create(&[], json!({}), 80, 24);
+    assert_ne!(fresh, shard);
+    second.input("neighbour\r");
+    second.output_until(b"echo:neighbour");
+
+    // Its last session gone, the retiring shard stops.
+    second.input("exit 0\r");
+    assert_eq!(second.next_control(), json!({"op":"exit", "code":0}));
+    until("retired shard stopped", || !alive(shard));
+    assert_eq!(daemon.hosts(), [fresh]);
+
+    // The last shard retiring is replaced by a fresh spare.
+    third.input("exit 0\r");
+    assert_eq!(third.next_control(), json!({"op":"exit", "code":0}));
+    until("spare replaced", || !alive(fresh) && daemon.hosts().len() == 1);
+}
+
+#[test]
 fn dead_spare_falls_back_to_on_demand_shards() {
     let mut daemon = Daemon::start("shared");
     until("spare shard", || daemon.hosts().len() == 1);

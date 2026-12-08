@@ -804,9 +804,9 @@ impl Broker {
             Model::Worker | Model::Shared => {
                 let shard = self
                     .shards
-                    .keys()
-                    .copied()
-                    .find(|&shard| self.load(shard) < self.host.per_shard);
+                    .iter()
+                    .find(|&(&id, shard)| !shard.retiring() && self.load(id) < self.host.per_shard)
+                    .map(|(&id, _)| id);
                 self.place(&id, &launch, &launch.argv, shard)
             }
         };
@@ -1216,6 +1216,7 @@ impl Broker {
             }
             self.recover(shard, code);
         }
+        self.retire();
         self.start_shards();
         let slots: Vec<_> = self.sessions.keys().copied().collect();
         for slot in slots {
@@ -1386,6 +1387,22 @@ impl Broker {
                     self.shards.remove(&shard);
                 }
             }
+        }
+    }
+
+    /// Stops the retiring shards that have no sessions left; the shared model's last one is replaced by a fresh spare.
+    fn retire(&mut self) {
+        let retired: Vec<_> = self
+            .shards
+            .iter()
+            .filter(|&(&id, shard)| shard.retiring() && self.load(id) == 0)
+            .map(|(&id, _)| id)
+            .collect();
+        for shard in &retired {
+            self.shards.remove(shard);
+        }
+        if !retired.is_empty() && self.shards.is_empty() && self.host.model == Model::Shared && !self.stopping {
+            self.start_spare();
         }
     }
 

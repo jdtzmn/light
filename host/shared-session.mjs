@@ -95,6 +95,12 @@ export default async function setup(als) {
         mode?.ui.stop();
         mode?.session?.abort?.();
       },
+      // What a closed session should no longer hold on the heap (host/close-sentinel.mjs).
+      roots: () => ({
+        controller: state.controller,
+        InteractiveMode: state.controller.mode,
+        AgentSession: state.controller.mode?.session,
+      }),
       // Pi's runtime host holds callbacks into the ended view; drop them so it can be collected.
       end() {
         live.delete(state);

@@ -11,6 +11,7 @@
 // jiti: transformed code the transform leaves module syntax in (`import.meta.main`) is a SyntaxError in a script, so
 // jiti evaluates `export default <wrapper>` as a module instead; here that module is evaluated once per process and
 // its wrapper shared like a script's.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -106,6 +107,9 @@ const RELAY_START_MS = 10_000;
 // an awaited transform; the child gets the host's environment, not the environment of the session whose load needed
 // the transform.
 const { setTimeout, clearTimeout, setImmediate } = globalThis;
+// The host's own async context, taken as the host starts: the relay, its port and its idle timer start in it, so
+// none of them keeps the store of the session whose load first needed a transform, and with it the closed session.
+const inHost = AsyncLocalStorage.snapshot();
 const writeSync = fs.writeSync;
 const hostEnv = { ...process.env };
 const MAX_FAILURES = 3;
@@ -157,7 +161,7 @@ function idle(r) {
   if (relay !== r || r.waiting.size) return;
   r.port.unref();
   clearTimeout(r.idle);
-  r.idle = setTimeout(stopRelay, IDLE_MS).unref();
+  r.idle = inHost(() => setTimeout(stopRelay, IDLE_MS)).unref();
 }
 
 function settle(r, reply) {
@@ -170,7 +174,7 @@ function settle(r, reply) {
 
 function post(request, done) {
   if (!relay) {
-    const started = startRelay();
+    const started = inHost(startRelay);
     if (started.failed) return started;
     relay = started;
   }

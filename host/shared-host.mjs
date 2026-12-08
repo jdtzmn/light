@@ -21,6 +21,7 @@ import { installExtensionIsolation } from './isolate/index.mjs';
 import { endGroup, onLightdGone } from './lifeline.mjs';
 import { installSessionChdir, installSessionShims } from './session-shims.mjs';
 import { verdict, watchStalls } from './stall-watch.mjs';
+import { watchClosed } from './close-sentinel.mjs';
 
 const als = new AsyncLocalStorage();
 const current = () => als.getStore();
@@ -246,6 +247,39 @@ watchStalls({
         ),
 });
 
+// What a closed session leaves reachable stays for the host's life, so a host that has collected enough of it
+// retires: it tells lightd with a `retire` line on stdout (src/broker/shard.rs), takes no new sessions, and is
+// stopped after its last one ends, which also lets the OS reap children it never waited for. Both limits keep a
+// host's leftovers near what a fresh host costs (about 85 MiB): a session still reachable after it closed holds
+// about 20 MiB with ten common extensions loaded, and every close leaves about 1 MiB even when none is.
+// LIGHT_RETIRE_* are for tests; lightd does not pass them.
+const RETIRE_RETAINED = Number(process.env.LIGHT_RETIRE_RETAINED) || 4;
+const RETIRE_CLOSES = Number(process.env.LIGHT_RETIRE_CLOSES) || 80;
+delete process.env.LIGHT_RETIRE_RETAINED;
+delete process.env.LIGHT_RETIRE_CLOSES;
+let closes = 0;
+let retiring = false;
+const sentinel = watchClosed({
+  onRetained(id, roots) {
+    hostLog(`session ${id} is still reachable after it closed (${roots.join(', ')})`);
+    retireIfDue();
+  },
+});
+function retireIfDue() {
+  if (retiring) return;
+  const retained = sentinel.retained().length;
+  const why =
+    retained >= RETIRE_RETAINED
+      ? `${retained} closed sessions are still reachable`
+      : closes >= RETIRE_CLOSES && `${closes} sessions have closed in it`;
+  if (!why) return;
+  retiring = true;
+  hostLog(`retiring: ${why}; it takes no new sessions and stops after its last one`);
+  try {
+    writeSync(1, 'retire\n');
+  } catch {} // stdout closed: no lightd to tell
+}
+
 function spawnSession({ session: id, args = [], cwd, env = hostEnv, columns = 80, rows = 24 }) {
   if (typeof id !== 'string' || !id || sessions.has(id)) throw new Error('session id missing or in use');
   if (typeof cwd !== 'string') throw new Error('cwd is required');
@@ -374,6 +408,7 @@ function finish(state, code) {
   for (const [event, , wrapper] of state.listeners) removeListener.call(process, event, wrapper);
   state.listeners = [];
   state.stdin.push(null);
+  const roots = state.handle?.roots?.();
   try {
     als.run(state, () => state.handle?.end?.());
   } catch {}
@@ -381,6 +416,19 @@ function finish(state, code) {
   void Promise.resolve()
     .then(() => isolation.closeSession(state.id))
     .catch(() => {});
+  // Work the session left pending (Pi starts a 15 s AbortSignal.timeout as it starts) still holds this store
+  // until it runs. Dropping the session from the store, and its terminal with the listeners extensions put on it,
+  // leaves that work only the store itself to hold; fresh streams take its late writes and drop them.
+  Object.assign(state, terminal(state, state.stdout.columns, state.stdout.rows), {
+    handle: undefined,
+    controller: undefined,
+    pending: [],
+  });
+  state.stdin.push(null);
+  closes++;
+  sentinel.closed(state.id, roots ?? {});
+  // Before the exit report, so lightd knows not to place the next session here by the time it hears of this one.
+  retireIfDue();
   state.client?.end();
   for (const socket of state.waiters) socket.end(`${JSON.stringify({ ok: true, exitCode: code })}\n`);
   state.resolveDone(code);
@@ -397,7 +445,14 @@ function kill(state) {
 async function handle(request, socket) {
   if (request.op === 'spawn') return spawnSession(request);
   if (request.op === 'list')
-    return { ok: true, sessions: [...sessions.keys()].map(session => ({ session, pid: process.pid })) };
+    return {
+      ok: true,
+      sessions: [...sessions.keys()].map(session => ({ session, pid: process.pid })),
+      closes,
+      retained: sentinel.retained(),
+      watching: sentinel.watching(),
+      retiring,
+    };
   const state = sessions.get(request.session);
   if (!state) return { ok: false, renderer: 'exited', activity: 'idle', reason: 'unknown session' };
   switch (request.op) {

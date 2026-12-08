@@ -72,7 +72,12 @@ export function createSandbox({ seed = 'parity-1', profile = 'fullscreen', paren
     };
   }
   const socket = join(root, 'light.sock');
-  const env = { ...environment(join(root, 'broker')), LIGHT_SOCKET: socket };
+  const env = {
+    ...environment(join(root, 'broker')),
+    LIGHT_SOCKET: socket,
+    // The run's own transform cache (host/test/global-setup.mjs), which lightd hands its shared hosts.
+    ...(process.env.LIGHT_VM_CACHE && { LIGHT_VM_CACHE: process.env.LIGHT_VM_CACHE }),
+  };
   function session(label, { bytes = 0, dialog, dialogMs } = {}) {
     if (!/^[a-zA-Z0-9-]+$/.test(label)) throw new Error('Invalid fixture label');
     const slot = join(root, label);
