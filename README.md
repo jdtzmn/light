@@ -100,6 +100,10 @@ modes (`-p`, `--mode json|rpc`, `--export`, `--list-models`) and any run whose s
 (where Pi prints instead of starting its TUI) run Pi directly, without a session. `light --help` shows Light's
 help; `light -- --help` shows Pi's.
 
+If everything is slow, one session's extension may be blocking the shared host. `light ls --json` and `light status`
+give that session a `blocked` field (`count`, `worstMs`, and the `last` stall's `ms`, `extension` and `at`), and
+`lightd.log` has a line for each stall naming the session and extension. Light never prints this into a session.
+
 While attached, press **Ctrl-\ then d** to detach. Press Ctrl-\ twice to send one Ctrl-\. One broker holds up to
 32 sessions.
 
