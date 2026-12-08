@@ -100,6 +100,10 @@ If everything is slow, one session's extension may be blocking the shared host. 
 give that session a `blocked` field (`count`, `worstMs`, and the `last` stall's `ms`, `extension` and `at`), and
 `lightd.log` has a line for each stall naming the session and extension. Light never prints this into a session.
 
+A shared host keeps whatever a closed session's extensions leave reachable, so `lightd.log` names each closed
+session still held in memory, and a host that has held enough (or closed 80 sessions) retires: new sessions start
+in another host, and the old one stops when its last session ends.
+
 Closing the terminal, or `light` dying, quits its session as `/quit` does. `light attach` and `light detach` were
 removed after 0.1.0-beta.1: a Light session ends with its terminal ([#88](https://github.com/jdtzmn/light/issues/88)).
 One broker holds up to 256 sessions.

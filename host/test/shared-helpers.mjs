@@ -15,14 +15,18 @@ export const sharedNodeArgs = [
 
 // The shared host on its control socket, with worker-helpers' client terminals for its sessions. The host runs in
 // its own directory (`cwd`), so a session's relative path that escapes to the host's cwd shows up there.
-export async function startSharedHost({ env = {} } = {}) {
+export async function startSharedHost({ env = {}, nodeArgs = [] } = {}) {
   const dir = realpathSync(mkdtempSync('/tmp/light-shared-host-'));
   const socket = join(dir, 'host.sock');
-  const child = spawn(process.execPath, [...sharedNodeArgs, sharedHost], {
+  const child = spawn(process.execPath, [...sharedNodeArgs, ...nodeArgs, sharedHost], {
     cwd: dir,
     // fd 3 is the lifeline lightd holds (src/broker/shard.rs).
     env: { ...process.env, ...env, LIGHT_HOST_CONTROL: socket, LIGHT_HOST_LIFELINE: '3' },
-    stdio: ['ignore', 'ignore', 'pipe', 'pipe'],
+    stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
+  });
+  let stdout = '';
+  child.stdout.on('data', data => {
+    stdout += data;
   });
   let stderr = '';
   child.stderr.on('data', data => {
@@ -47,6 +51,8 @@ export async function startSharedHost({ env = {} } = {}) {
     socket,
     exited,
     alive: () => child.exitCode === null && child.signalCode === null,
+    // What lightd reads: `loading` lines while the host starts, `retire` when it retires.
+    stdout: () => stdout,
     stderr: () => stderr,
     // stderr without the stall log (host/stall-watch.mjs), which a loaded machine adds to any run.
     strayStderr: () => stderr.replace(/^shared-host: event loop blocked .*\n/gm, ''),
@@ -75,4 +81,34 @@ export async function startSharedHost({ env = {} } = {}) {
       rmSync(dir, { recursive: true, force: true });
     },
   };
+}
+
+// The host's heap after full collections, over the inspector of a host started with nodeArgs ['--inspect=127.0.0.1:0'].
+export async function heapUsed(host) {
+  const url = await eventually('inspector url', async () => host.stderr().match(/ws:\/\/\S+/)?.[0], { ms: 10000 });
+  const ws = new WebSocket(url);
+  await new Promise((resolve, reject) => {
+    ws.onopen = resolve;
+    ws.onerror = reject;
+  });
+  let id = 0;
+  const send = (method, params = {}) =>
+    new Promise(resolve => {
+      const mine = ++id;
+      ws.addEventListener('message', function reply({ data }) {
+        const message = JSON.parse(data);
+        if (message.id !== mine) return;
+        ws.removeEventListener('message', reply);
+        resolve(message.result);
+      });
+      ws.send(JSON.stringify({ id: mine, method, params }));
+    });
+  try {
+    await send('HeapProfiler.collectGarbage');
+    await send('HeapProfiler.collectGarbage');
+    const { result } = await send('Runtime.evaluate', { expression: 'process.memoryUsage().heapUsed' });
+    return result.value;
+  } finally {
+    ws.close();
+  }
 }

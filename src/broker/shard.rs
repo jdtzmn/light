@@ -14,7 +14,11 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::mpsc::{self, Receiver, TryRecvError},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, TryRecvError},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -45,6 +49,9 @@ pub(super) struct Shard {
     lifeline: Option<PipeWriter>,
     /// A message per line the host writes to stdout while it starts.
     progress: Receiver<()>,
+    /// The host wrote `retire` on stdout: it holds what its closed sessions left behind, so it takes no new
+    /// sessions and stops once its last one ends (host/shared-host.mjs).
+    retiring: Arc<AtomicBool>,
 }
 
 impl Shard {
@@ -98,11 +105,16 @@ impl Shard {
         let mut child = command.spawn()?;
         let stdout = child.stdout.take().expect("piped stdout");
         let (sender, progress) = mpsc::sync_channel(1);
+        let retiring = Arc::new(AtomicBool::new(false));
+        let retire = retiring.clone();
         // Read to the end, after start too, so the host never blocks on a full pipe.
         thread::Builder::new()
             .name("light-shard-stdout".into())
             .spawn(move || {
-                for _ in BufReader::new(stdout).split(b'\n') {
+                for line in BufReader::new(stdout).split(b'\n') {
+                    if line.is_ok_and(|line| line == b"retire") {
+                        retire.store(true, Ordering::Relaxed);
+                    }
                     let _ = sender.try_send(());
                 }
             })?;
@@ -117,6 +129,7 @@ impl Shard {
             deadline: started + START_TIMEOUT,
             lifeline: Some(lifeline),
             progress,
+            retiring,
         })
     }
 
@@ -138,6 +151,10 @@ impl Shard {
             )));
         }
         Ok(false)
+    }
+
+    pub fn retiring(&self) -> bool {
+        self.retiring.load(Ordering::Relaxed)
     }
 
     pub fn pid(&self) -> u32 {
