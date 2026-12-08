@@ -1,16 +1,9 @@
-// Test extension that wraps a method of Pi's AgentSession once per process, guarded by a Symbol.for flag on the
-// wrapper (pi-subagents' compaction capture does this), and closes over its session's extension API. Under the
-// shared host the guard misses, so each session's wrapper keeps the previous ones, and their sessions, reachable.
+// Test extension that keeps its session's extension API on a property it adds to Pi's AgentSession class. Light
+// keeps only the properties Pi defines per session (isolate/session-layers.mjs), so every closed session stays
+// reachable through the shared class.
 import { AgentSession } from '@earendil-works/pi-coding-agent';
 
-const wrapped = Symbol.for('light-fixture.retain-session.wrapped');
-
 export default function retainSession(pi) {
-  const original = AgentSession.prototype.getContextUsage;
-  if (original[wrapped]) return;
-  const wrapper = function (...args) {
-    return pi ? original.apply(this, args) : undefined;
-  };
-  wrapper[wrapped] = true;
-  AgentSession.prototype.getContextUsage = wrapper;
+  AgentSession.lightFixtureRetained ??= [];
+  AgentSession.lightFixtureRetained.push(pi);
 }

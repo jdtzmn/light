@@ -61,7 +61,6 @@ test('shared: a closed session an extension keeps reachable is logged, and retir
   await close('b');
   await close('c');
   const reply = await settled();
-  // The last session's wrapper is the one installed, and it keeps the ones before it.
   assert.deepEqual(reply.retained.sort(), ['a', 'b', 'c']);
   assert.equal(reply.retiring, true);
   assert.match(host.stderr(), /shared-host: session a is still reachable after it closed \(.*AgentSession.*\)/);
