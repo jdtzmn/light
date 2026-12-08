@@ -470,11 +470,13 @@ async function stop(signal) {
   const states = [...sessions.values()];
   for (const state of states) void forward(state, 'quit');
   let late = false;
+  // Not unref'd: with its sessions hung the host may have nothing else alive, and would exit before this fires
+  // and ends the group.
   const deadline = new Promise(resolve =>
     setTimeout(() => {
       late = true;
       resolve();
-    }, SHUTDOWN_TIMEOUT).unref(),
+    }, SHUTDOWN_TIMEOUT),
   );
   await Promise.race([Promise.all(states.map(state => state.done)), deadline]);
   for (const state of sessions.values()) kill(state);
