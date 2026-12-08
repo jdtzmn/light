@@ -45,6 +45,7 @@ const IO_CHUNK: usize = 16 * 1024;
 /// How long a broker that has had a session lingers with no sessions and no clients before it exits.
 const IDLE_EXIT: Duration = Duration::from_secs(3);
 const BLUR_GRACE: Duration = Duration::from_secs(2);
+const NO_FOCUS_IDLE: Duration = Duration::from_secs(15 * 60);
 const AUTO_NAP_RETRY: Duration = Duration::from_secs(5);
 static STOP_REQUESTS: AtomicUsize = AtomicUsize::new(0);
 
@@ -156,7 +157,6 @@ impl Client {
     }
 }
 
-#[derive(Default)]
 struct AutoNap {
     focused: Option<bool>,
     due: Option<Instant>,
@@ -164,11 +164,52 @@ struct AutoNap {
 }
 
 impl AutoNap {
-    fn focus(&mut self, focused: bool) {
+    fn new(now: Instant) -> Self {
+        Self {
+            focused: None,
+            due: Some(now + NO_FOCUS_IDLE),
+            napped: false,
+        }
+    }
+
+    fn focus(&mut self, focused: bool, now: Instant) {
         if self.focused != Some(focused) {
             self.focused = Some(focused);
-            self.due = (!focused).then(|| Instant::now() + BLUR_GRACE);
+            self.activity(now);
         }
+    }
+
+    fn activity(&mut self, now: Instant) {
+        self.due = match self.focused {
+            Some(true) => None,
+            Some(false) => Some(now + BLUR_GRACE),
+            None => Some(now + NO_FOCUS_IDLE),
+        };
+    }
+}
+
+#[cfg(test)]
+mod auto_nap_tests {
+    use super::{AutoNap, BLUR_GRACE, NO_FOCUS_IDLE};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn falls_back_to_user_inactivity_only_until_focus_is_known() {
+        let start = Instant::now();
+        let mut auto = AutoNap::new(start);
+        assert_eq!(auto.due, Some(start + NO_FOCUS_IDLE));
+        let later = start + Duration::from_secs(10);
+        auto.activity(later);
+        assert_eq!(auto.due, Some(later + NO_FOCUS_IDLE));
+        auto.focus(true, later);
+        auto.activity(later);
+        assert_eq!(auto.due, None, "a focused user can read without typing");
+        auto.focus(false, later);
+        assert_eq!(auto.due, Some(later + BLUR_GRACE));
+        auto.focus(false, later + Duration::from_secs(1));
+        assert_eq!(auto.due, Some(later + BLUR_GRACE), "duplicate blur is not activity");
+        auto.focus(true, later + Duration::from_secs(1));
+        assert_eq!(auto.due, None);
     }
 }
 enum Action {
@@ -276,7 +317,7 @@ impl Session {
         if self.report.renderer == "napped" && auto.napped && auto.focused == Some(true) {
             auto.napped = false;
             let _ = self.start(None, Action::Control, "wake");
-        } else if self.report.renderer == "awake" && self.input.is_empty() {
+        } else if self.report.renderer != "napped" && self.input.is_empty() {
             let now = Instant::now();
             if auto.due.is_some_and(|due| now >= due) {
                 auto.due = Some(now + AUTO_NAP_RETRY);
@@ -905,7 +946,7 @@ impl Broker {
                 redraw: false,
                 files: Vec::new(),
                 progress: None,
-                auto_nap: auto_nap.then(AutoNap::default),
+                auto_nap: auto_nap.then(|| AutoNap::new(Instant::now())),
             },
         );
         let epoch = self.grant(client, slot);
@@ -1201,7 +1242,7 @@ impl Broker {
         if op == "redraw" {
             session.redraw = true;
             if let Some(auto) = &mut session.auto_nap {
-                auto.focus(true);
+                auto.focus(true, Instant::now());
             }
         } else if op == "terminal-focus" {
             let focused = frame["focused"].as_bool().ok_or("expected terminal focus state")?;
@@ -1215,7 +1256,7 @@ impl Broker {
                 // Pi's fullscreen TUI uses blur to cancel mouse and selection gestures.
                 session.input.extend(b"\x1b[O");
             }
-            auto.focus(focused);
+            auto.focus(focused, Instant::now());
         } else if op == "resize" {
             session.resize(size(frame)?).map_err(|_| "could not resize PTY")?;
         } else {
@@ -1228,6 +1269,11 @@ impl Broker {
                 session.end();
                 self.release(slot);
                 return Err("input queue exceeded; session ended".into());
+            }
+            if !decoded.is_empty()
+                && let Some(auto) = &mut session.auto_nap
+            {
+                auto.activity(Instant::now());
             }
             session.input.extend(decoded);
             if session.report.renderer == "napped" && session.work.is_none() {
@@ -1262,7 +1308,13 @@ impl Broker {
         };
         session
             .start(Some(client), action, op)
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        if matches!(op, "wake" | "focus")
+            && let Some(auto) = &mut session.auto_nap
+        {
+            auto.activity(Instant::now());
+        }
+        Ok(())
     }
 
     fn kill(&mut self, client: ClientId, frame: &Value) -> Result<(), String> {
@@ -1537,7 +1589,6 @@ impl Broker {
         {
             if let Action::Nap { automatic } = work.action {
                 auto.napped = automatic;
-                auto.due = None;
             } else if report.renderer == "awake" {
                 auto.napped = false;
             }
