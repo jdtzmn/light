@@ -314,7 +314,8 @@ impl Control {
             .name("light-host-control".into())
             .spawn(move || {
                 for (request, reply) in receiver {
-                    let report = exchange(&path, &request)
+                    // Out of descriptors, a request that quits or kills the session is what frees some.
+                    let report = super::reserve::borrow(|| exchange(&path, &request))
                         .and_then(|value| serde_json::from_value(value).map_err(io::Error::other));
                     match (reply, report) {
                         (Some(reply), report) => {

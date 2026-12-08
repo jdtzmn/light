@@ -102,7 +102,7 @@ give that session a `blocked` field (`count`, `worstMs`, and the `last` stall's 
 
 Closing the terminal, or `light` dying, quits its session as `/quit` does. `light attach` and `light detach` were
 removed after 0.1.0-beta.1: a Light session ends with its terminal ([#88](https://github.com/jdtzmn/light/issues/88)).
-One broker holds up to 256 sessions.
+The broker has no cap on sessions or clients. When it runs out of file descriptors it refuses a new session or client with `too many open files; close some sessions`, and the sessions it has keep working.
 
 If `light` says `lightd is from another Light version`, a `lightd` from before an upgrade is still running. Stop it
 with `pkill -x lightd`: its sessions quit as with `/quit`, and `light -r` resumes them.
