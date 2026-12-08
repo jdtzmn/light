@@ -8,6 +8,8 @@ import { resolve } from 'node:path';
 // The broker answers within its 20 ms loop; without an answer the session runs as stock Pi would.
 const CLAIM_TIMEOUT = 15000;
 const UNCHECKED = "light can't check whether this session is open elsewhere";
+// Another release's lightd may hold a file without saying which session has it.
+const where = owner => (owner.number == null ? 'another light session' : `light session ${owner.number}`);
 
 export class SessionClaims {
   serial = 0;
@@ -110,7 +112,7 @@ export function installClaims({ InteractiveMode, SessionManager, AgentSessionRun
     const owner = await claims.claim(sessionPath, false, true);
     if (owner) {
       // Pi treats a thrown switch as fatal; a cancelled one leaves this session as it was.
-      claims.controller.mode?.showWarning(`that session is already open in light session ${owner.number}`);
+      claims.controller.mode?.showWarning(`that session is already open in ${where(owner)}`);
       return { cancelled: true };
     }
     let result;
@@ -122,7 +124,7 @@ export function installClaims({ InteractiveMode, SessionManager, AgentSessionRun
       // in-memory sessions ever /resume often.
       const current = this.session.sessionManager.getSessionFile();
       const other = current && (!result || result.cancelled) && (await claims.claim(current, false));
-      if (other) claims.controller.notice(`this session is also open in light session ${other.number}`);
+      if (other) claims.controller.notice(`this session is also open in ${where(other)}`);
     }
     return result;
   };

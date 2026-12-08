@@ -1,19 +1,19 @@
 //! The lightds of several Light releases side by side. Each listens on its own socket in one private directory,
 //! numbers its sessions from a counter they share there, and serves any release's `light` after an admin hello.
 
-use crate::install::flock;
+use crate::install::{flock, same, try_flock};
 use crate::wire;
 use serde_json::{Value, json};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek};
-use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileExt, FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// What a lightd serves after an admin hello (`{"op":"hello","version":N,"admin":true}`), whatever version N is.
 /// Frozen across releases: later ones may add ops and fields, never change these. Its hello reply carries `release`.
-pub const ADMIN_OPS: [&str; 3] = ["list", "status", "kill"];
+pub const ADMIN_OPS: [&str; 4] = ["list", "status", "kill", "owner"];
 /// How long a `light` waits on a lightd's connection before giving up on it.
 pub const TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a starting lightd waits on each other lightd's sessions. One starting beside it answers only once its
@@ -177,6 +177,90 @@ pub fn renumber(own: &Path) -> io::Result<()> {
     counter.write(start)
 }
 
+/// A session file one of this user's lightds has open. While it is held, the claim file named for it (see `claim`)
+/// stays locked, and the lightds beside this one refuse their sessions the session file.
+pub struct Held {
+    pub file: PathBuf,
+    lock: Option<(File, PathBuf)>,
+}
+
+impl Drop for Held {
+    /// Removed while still locked, so whoever locks the path next has the one file there (`hold` checks).
+    fn drop(&mut self) {
+        if let Some((_, path)) = &self.lock {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+/// The claim file for `file`, a canonical path, in `<socket directory>/claims`: the FNV-1a 128-bit hash of its
+/// bytes, in hex. Frozen across releases, as the claims of every release's lightd must meet there.
+pub fn claim(own: &Path, file: &Path) -> PathBuf {
+    let mut hash: u128 = 0x6c62272e07bb014262b821756295c58d;
+    for &byte in file.as_os_str().as_encoded_bytes() {
+        hash ^= u128::from(byte);
+        hash = hash.wrapping_mul(0x0000000001000000000000000000013B);
+    }
+    own.with_file_name("claims").join(format!("{hash:032x}"))
+}
+
+/// Holds the session file `file` (a canonical path) for the lightd at `own`, or None while another lightd holds
+/// it. A claim file that cannot be locked leaves the file held by this lightd alone, as before lightds shared them.
+pub fn hold(own: &Path, file: PathBuf) -> Option<Held> {
+    let path = claim(own, &file);
+    match lock(&path) {
+        Ok(Some(lock)) => Some(Held {
+            file,
+            lock: Some((lock, path)),
+        }),
+        Ok(None) => None,
+        Err(error) => {
+            eprintln!(
+                "lightd: could not claim {} from other releases: {error}",
+                file.display()
+            );
+            Some(Held { file, lock: None })
+        }
+    }
+}
+
+fn lock(path: &Path) -> io::Result<Option<File>> {
+    match fs::DirBuilder::new().mode(0o700).create(path.parent().unwrap()) {
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
+        _ => {}
+    }
+    loop {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)?;
+        if !try_flock(&file, libc::LOCK_EX)? {
+            return Ok(None);
+        }
+        // Its holder may have removed it between the open and the lock.
+        match fs::symlink_metadata(path) {
+            Ok(metadata) if same(&metadata, &file.metadata()?) => return Ok(Some(file)),
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// The session that has `file` open in another lightd beside the one at `own`, as `(number, id)`.
+pub fn owner(own: &Path, file: &Path) -> Option<(u64, String)> {
+    siblings(own).iter().find_map(|path| {
+        let (mut stream, _) = hello(path, true, TIMEOUT).ok()?;
+        let reply = ask(&mut stream, &json!({"op":"owner","file":file})).ok()?;
+        let owner = &reply["owner"];
+        Some((owner["number"].as_u64()?, owner["id"].as_str()?.to_string()))
+    })
+}
+
 /// A session as references name it.
 pub struct Named<'a> {
     pub id: &'a str,
@@ -232,6 +316,23 @@ pub fn resolve(reference: &str, sessions: &[Named], taken: impl Fn(u64) -> bool)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_held_session_file_is_refused_until_dropped() {
+        let dir = std::env::temp_dir().join(format!("light-claims-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let own = dir.join("light-a.sock");
+        let file = PathBuf::from("/tmp/a.jsonl");
+        // Every release names the claim file the same way.
+        assert_eq!(claim(&own, &file), dir.join("claims/c28b7ef5d971fc817e98506272835d57"));
+        let held = hold(&own, file.clone()).expect("free");
+        assert!(held.lock.is_some());
+        assert!(hold(&dir.join("light-b.sock"), file.clone()).is_none());
+        drop(held);
+        assert!(!claim(&own, &file).exists());
+        assert!(hold(&own, file).is_some());
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     fn named<'a>(id: &'a str, number: u64, name: Option<&'a str>, cwd: &'a str) -> Named<'a> {
         Named {

@@ -3,7 +3,17 @@
 // Needs target/debug/light and lightd (cargo build); LIGHT_TEST_MODELS picks the host models.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { connect } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -19,8 +29,10 @@ const models = (process.env.LIGHT_TEST_MODELS ?? 'dedicated,worker,shared').spli
 // Pi takes seconds to start on a loaded machine.
 const slow = { ms: 60000 };
 
+// extraEnv may depend on the world's root; a null in it removes that variable.
 function world(t, hostModel, extraEnv = {}) {
   const root = mkdtempSync('/tmp/light-s-');
+  if (typeof extraEnv === 'function') extraEnv = extraEnv(root);
   const home = join(root, 'home');
   const agent = join(home, '.pi/agent');
   const project = join(root, 'project');
@@ -51,9 +63,10 @@ function world(t, hostModel, extraEnv = {}) {
     ...hostScripts,
     ...extraEnv,
   };
+  for (const [key, value] of Object.entries(extraEnv)) if (value === null) delete env[key];
   const ttys = [];
-  const open = (command, args) => {
-    const tty = terminal(command, args, { cwd: project, env });
+  const open = (command, args, moreEnv = {}) => {
+    const tty = terminal(command, args, { cwd: project, env: { ...env, ...moreEnv } });
     ttys.push(tty);
     return tty;
   };
@@ -72,6 +85,8 @@ function world(t, hostModel, extraEnv = {}) {
   });
   return {
     root,
+    env,
+    open,
     run,
     list,
     light: args => open(light, args),
@@ -278,5 +293,63 @@ for (const hostModel of models) {
     await quit(first);
     assert.deepEqual(w.files(), [file]);
     assert.deepEqual(prompts(file), ['fixture fast Eight', 'fixture fast Nine', 'fixture fast Ten']);
+  });
+
+  // Upgrading (#94): a session of the installed release keeps running on its own lightd and host files while the next
+  // release installs beside it, and the two lightds keep one writer per session file between them.
+  test(`${hostModel}: a session runs on through an upgrade, and the new release will not open its file`, async t => {
+    const w = world(t, hostModel, root => {
+      const run = join(root, 'run');
+      mkdirSync(run, { mode: 0o700 });
+      // Each release's lightd on its own socket there, and on the host installed with it.
+      const unset = Object.fromEntries(Object.keys(hostScripts).map(key => [key, null]));
+      return { ...unset, LIGHT_SOCKET: null, XDG_RUNTIME_DIR: run };
+    });
+    const prefix = join(w.root, 'prefix');
+    const install = async release => {
+      // A release archive's layout, from this build; only Pi's packages are shared, by a link.
+      const stage = join(w.root, `stage-${release}`);
+      const host = join(stage, 'share/light', release, 'host');
+      mkdirSync(join(stage, 'bin'), { recursive: true });
+      for (const name of ['light', 'lightd']) copyFileSync(join(dirname(light), name), join(stage, 'bin', name));
+      for (const name of readdirSync(join(repo, 'host')).filter(name => name !== 'node_modules'))
+        cpSync(join(repo, 'host', name), join(host, name), { recursive: true });
+      symlinkSync(join(repo, 'host/node_modules'), join(host, 'node_modules'));
+      const env = { ...w.env, LIGHT_RELEASE: release };
+      await exec(join(stage, 'bin/lightd'), ['install', prefix], { env, timeout: 20000 });
+    };
+    const at = release => args => w.open(join(prefix, 'bin/light'), args, { LIGHT_RELEASE: release });
+    const [older, newer] = [at('old'), at('new')];
+
+    await install('old');
+    const first = older([]);
+    await say(first, 'One');
+    const [file] = w.files();
+    await install('new');
+    assert.ok(existsSync(join(prefix, 'share/light/old/host')), 'the running release keeps its host files');
+    await say(first, 'Two');
+    const second = newer([]);
+    await say(second, 'Three');
+
+    const listed = JSON.parse((await exec(join(prefix, 'bin/light'), ['ls', '--json'], { env: w.env })).stdout);
+    assert.deepEqual(
+      listed.sessions.map(({ number, release }) => [number, release]),
+      [
+        [1, 'old'],
+        [2, 'new'],
+      ],
+    );
+    for (const { hostPid, release } of listed.sessions) {
+      const { stdout } = await exec('ps', ['-o', 'args=', '-p', String(hostPid)]);
+      assert.ok(stdout.includes(join(prefix, 'share/light', release, 'host')), `${release} host runs ${stdout}`);
+    }
+
+    const refused = newer(['--session', file]);
+    await shows(refused, 'this session is already open in light session 1');
+    assert.deepEqual(await refused.waitForExit(), { exitCode: 1, signal: 0 });
+    await say(first, 'Four');
+    await quit(first);
+    await quit(second);
+    assert.deepEqual(prompts(file), ['fixture fast One', 'fixture fast Two', 'fixture fast Four']);
   });
 }

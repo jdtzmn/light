@@ -62,6 +62,9 @@ fn run() -> io::Result<u8> {
             return Err(io::Error::new(error.kind(), format!("could not run Pi: {error}")));
         }
         Route::New(args) => {
+            if args.iter().any(|arg| opens_a_saved_session(&arg.to_string_lossy())) {
+                warn_of_unchecked_lightds();
+            }
             let request = launch(args)?;
             let config = Config::load(&env::current_dir()?)?;
             for warning in &config.warnings {
@@ -185,6 +188,24 @@ fn version() -> io::Result<u8> {
     }
     println!("pi {}", String::from_utf8_lossy(&output.stdout).trim());
     Ok(0)
+}
+
+/// Pi's flags that open a session file that may already be open.
+fn opens_a_saved_session(arg: &str) -> bool {
+    matches!(arg, "-c" | "--continue" | "-r" | "--resume" | "--session") || arg.starts_with("--session=")
+}
+
+/// lightds from before releases shared session-file claims (#94) neither take part in them nor are checked by them.
+fn warn_of_unchecked_lightds() {
+    let Ok(own) = socket_path() else { return };
+    for socket in daemons::siblings(&own) {
+        if let Ok((None, _)) = daemons::list(&socket, daemons::TIMEOUT) {
+            eprintln!(
+                "light: the lightd at {} is from an older Light release; a session file open there can be opened here too",
+                socket.display()
+            );
+        }
+    }
 }
 
 /// A running lightd, ours or another release's, and its sessions, each marked with that release.

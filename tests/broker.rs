@@ -748,6 +748,48 @@ fn opening_a_session_open_elsewhere_is_refused(model: &str) {
     assert_ne!(second, id);
 }
 
+/// Starts a session on `daemon` that opens `file` as it starts, which `number` has open: it is told so and ends.
+fn refused_at_start(daemon: &Daemon, argv: Value, number: u64) {
+    let mut conn = daemon.connect();
+    conn.send(
+        json!({"op":"create", "cwd":daemon.dir.canonicalize().unwrap(), "env":{}, "argv":argv, "cols":80, "rows":24}),
+    );
+    assert_eq!(conn.next()["op"], "grant");
+    assert_eq!(
+        conn.next_control(),
+        json!({"op":"error", "message":format!("this session is already open in light session {number}")})
+    );
+}
+
+/// One writer per session file across releases (#94): each lightd refuses its sessions a file a session of the other
+/// has open, naming that session, whether they open it as they start (`-c`, `--session`) or later (`/resume`).
+fn lightds_side_by_side_refuse_each_others_session_files(model: &str) {
+    let new = Daemon::start(model);
+    let old = new.beside("0.9", model);
+    let (first, second) = (new.dir.join("first.jsonl"), new.dir.join("second.jsonl"));
+    let (first, second) = (first.to_str().unwrap(), second.to_str().unwrap());
+    let (mut on_old, _, _) = old.create(&["--session", first], json!({}), 80, 24);
+    let (mut on_new, _, _) = new.create(&["--session", second], json!({}), 80, 24);
+    for (daemon, file, number) in [(&new, first, 1), (&old, second, 2)] {
+        refused_at_start(daemon, json!(["-c", "--session", file]), number);
+        refused_at_start(daemon, json!(["--session", file]), number);
+        let (mut resuming, _, _) = daemon.create(&[], json!({}), 80, 24);
+        resuming.input(&format!("claim {file}\r"));
+        resuming.output_until(format!("verdict {number}").as_bytes());
+    }
+    on_old.input("kept\r");
+    on_old.output_until(b"echo:kept");
+    on_new.input("kept\r");
+    on_new.output_until(b"echo:kept");
+
+    // Once its session ends, the other lightd's sessions may open the file.
+    on_old.input("exit 0\r");
+    assert_eq!(on_old.next_control(), json!({"op":"exit", "code":0}));
+    let (mut resuming, _, _) = new.create(&[], json!({}), 80, 24);
+    resuming.input(&format!("claim {first}\r"));
+    resuming.output_until(b"verdict none");
+}
+
 /// A client back from a suspend resends its size, then has the host set its terminal up anew.
 fn a_resumed_client_has_the_host_redraw(model: &str) {
     let daemon = Daemon::start(model);
@@ -959,6 +1001,7 @@ all_hosts!(
     switching_to_a_session_open_elsewhere_is_refused,
     a_session_holds_the_file_it_switches_to_until_it_settles,
     a_session_file_is_matched_through_symlinks,
+    lightds_side_by_side_refuse_each_others_session_files,
 );
 
 #[test]
@@ -2497,12 +2540,43 @@ fn controls_reach_a_session_whichever_lightd_runs_it() {
     assert_eq!(left, [json!(third)]);
 }
 
+/// A stopping lightd still has the session files of the sessions it is ending, until their hosts exit.
+#[test]
+fn a_stopping_lightd_keeps_its_session_files_until_its_hosts_exit() {
+    let new = Daemon::start("dedicated");
+    let mut old = new.beside("0.9", "worker");
+    let file = new.dir.join("open.jsonl");
+    let file = file.to_str().unwrap();
+    // The stub shard ignores the kill that follows the quit deadline, so only a second stop ends this host.
+    let (_on_old, _, _) = old.create(&["--session", file], json!({"STUB_IGNORE_QUIT":"1"}), 80, 24);
+    let pid = old.child.as_ref().unwrap().id() as libc::pid_t;
+    unsafe { libc::kill(pid, libc::SIGTERM) };
+    until("the older lightd stopping", || {
+        let mut conn = old.connect();
+        conn.send(json!({"op":"create", "cwd":old.dir, "env":{}, "argv":[], "cols":80, "rows":24}));
+        conn.next() == json!({"op":"error", "message":"broker is shutting down"})
+    });
+    refused_at_start(&new, json!(["--session", file]), 1);
+    let (mut resuming, _, _) = new.create(&[], json!({}), 80, 24);
+    resuming.input(&format!("claim {file}\r"));
+    resuming.output_until(b"verdict 1");
+
+    unsafe { libc::kill(pid, libc::SIGTERM) };
+    old.child.take().unwrap().wait().unwrap();
+    resuming.input(&format!("claim {file}\r"));
+    resuming.output_until(b"verdict none");
+}
+
 #[test]
 fn a_crashed_older_lightd_leaves_the_new_one_serving() {
     let new = Daemon::start("dedicated");
     let mut old = new.beside("0.9", "dedicated");
-    let (_one, _, _) = old.create(&[], json!({}), 80, 24);
-    let (_two, second, _) = new.create(&[], json!({}), 80, 24);
+    let file = new.dir.join("open.jsonl");
+    let file = file.to_str().unwrap();
+    let (_one, _, _) = old.create(&["--session", file], json!({}), 80, 24);
+    let (mut two, second, _) = new.create(&[], json!({}), 80, 24);
+    two.input(&format!("claim {file}\r"));
+    two.output_until(b"verdict 1");
     let mut child = old.child.take().unwrap();
     child.kill().unwrap();
     child.wait().unwrap();
@@ -2515,6 +2589,9 @@ fn a_crashed_older_lightd_leaves_the_new_one_serving() {
     assert_eq!(listed["sessions"][0]["id"], second.as_str());
     let (_three, third, _) = new.create(&[], json!({}), 80, 24);
     assert_eq!(find(&new.list(), &third).unwrap()["number"], 3);
+    // The crash let go of its session files.
+    two.input(&format!("claim {file}\r"));
+    two.output_until(b"verdict none");
 }
 
 #[test]
@@ -2602,7 +2679,8 @@ fn sessions_of_a_legacy_lightd_are_listed_and_numbered_past() {
     let new = Daemon::absent("dedicated");
     legacy_lightd(&new.dir, 4);
     let mut pty = Pty::open();
-    let client = pty.spawn(&new, &[], None);
+    // Its sessions take no part in session-file claims, so a session that may open one of their files hears so.
+    let client = pty.spawn(&new, &["-c"], None);
     pty.wait_for("ready size 77x22");
     let listed: Vec<_> = new
         .list()
@@ -2614,7 +2692,13 @@ fn sessions_of_a_legacy_lightd_are_listed_and_numbered_past() {
     assert!(table.lines().nth(1).unwrap().ends_with("legacy"), "{table}");
     assert_eq!(new.light(&["status", "4"])["id"], "legacy-1");
     pty.type_keys(b"exit 0\r");
-    assert!(finish(client).status.success());
+    let output = finish(client);
+    assert!(output.status.success());
+    let warning = format!(
+        "light: the lightd at {} is from an older Light release; a session file open there can be opened here too\n",
+        new.dir.join("light.sock").display()
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stderr), warning);
 }
 
 #[test]

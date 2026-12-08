@@ -33,7 +33,11 @@ It adds this release's host beside the ones a running lightd still uses, so upgr
 session, and removes releases no lightd runs. Each lightd runs its own release's host,
 <prefix>/share/light/$version/host; LIGHT_PI_HOST, LIGHT_WORKER_HOST and
 LIGHT_SHARED_HOST still override it. Run \`light [pi args]\` to start a session (the first one starts lightd),
-then \`light ls\` and \`light attach [SESSION]\`. LIGHT_SOCKET selects the broker socket.
+then \`light ls\`, which lists every release's sessions. LIGHT_SOCKET selects the broker socket.
+
+Each lightd refuses its sessions a session file that a session of another release's lightd has open, so one file
+never has two writers. Light 0.1.0-beta.2 and earlier take no part in this: while a lightd from one of them runs,
+\`light -c\`, \`--session\` and \`-r\` warn that a session file open there can be opened again.
 EOF
 
 # COPYFILE_DISABLE keeps macOS tar from adding ._ resource-fork files.
