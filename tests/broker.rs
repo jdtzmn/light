@@ -1355,6 +1355,137 @@ fn creates_more_sessions_than_the_old_limit_of_32() {
 }
 
 #[test]
+fn dedicated_lightd_refuses_new_sessions_out_of_descriptors() {
+    refuses_new_sessions_out_of_descriptors("dedicated");
+}
+
+#[test]
+fn worker_lightd_refuses_new_sessions_out_of_descriptors() {
+    refuses_new_sessions_out_of_descriptors("worker");
+}
+
+/// CPU time lightd has used, from `ps`, so a busy machine does not skew it.
+fn cpu_time(pid: u32) -> Duration {
+    let output = Command::new("/bin/ps")
+        .args(["-o", "time=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    // [[HH:]MM:]SS[.cc]
+    let seconds = text
+        .trim()
+        .split(':')
+        .try_fold(0.0, |total, part| Some(total * 60.0 + part.parse::<f64>().ok()?));
+    Duration::from_secs_f64(seconds.unwrap_or_else(|| panic!("ps time {text:?}")))
+}
+
+/// Out of descriptors lightd refuses a new session or client with a clear error, leaves the sessions it has
+/// alone, and idles: no limit on sessions, only on what the process can open.
+fn refuses_new_sessions_out_of_descriptors(model: &str) {
+    let dir = Daemon::dir(0o700);
+    let mut command = Daemon::command(&dir, model);
+    // A hard limit, which lightd's own raise cannot lift.
+    unsafe {
+        command.pre_exec(|| {
+            let limit = libc::rlimit {
+                rlim_cur: 48,
+                rlim_max: 48,
+            };
+            if libc::setrlimit(libc::RLIMIT_NOFILE, &limit) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let daemon = Daemon::launch(dir, model, command);
+    let lightd = daemon.child.as_ref().unwrap().id();
+    let try_create = |daemon: &Daemon| -> Result<(Conn, u64), String> {
+        let mut stream = UnixStream::connect(daemon.socket()).unwrap();
+        stream.set_read_timeout(Some(WAIT)).unwrap();
+        // A lightd out of descriptors may refuse the client before it says hello, and close on it.
+        let _ = wire::write_frame(&mut stream, &json!({"op":"hello", "version":wire::VERSION}));
+        let mut conn = Conn { stream, epoch: 0 };
+        let hello = conn.next();
+        if hello["op"] != "hello" {
+            assert_eq!(hello["op"], "error", "{hello}");
+            return Err(hello["message"].as_str().unwrap().to_owned());
+        }
+        conn.send(
+            json!({"op":"create", "cwd":daemon.dir.canonicalize().unwrap(), "env":{}, "argv":[], "cols":80, "rows":24}),
+        );
+        let grant = conn.next();
+        if grant["op"] != "grant" {
+            assert_eq!(grant["op"], "error", "{grant}");
+            return Err(grant["message"].as_str().unwrap().to_owned());
+        }
+        conn.epoch = grant["epoch"].as_u64().unwrap();
+        // A session whose host cannot start answers with its failure and an exit instead of "ready".
+        let mut output = Vec::new();
+        loop {
+            let frame = conn.next();
+            if frame["op"] != "output" {
+                return Err(format!("{frame}: {}", String::from_utf8_lossy(&output)));
+            }
+            output.extend(STANDARD.decode(frame["data"].as_str().unwrap()).unwrap());
+            if output.windows(6).any(|bytes| bytes == b"ready ") {
+                return Ok((conn, grant["hostPid"].as_u64().unwrap()));
+            }
+        }
+    };
+
+    let mut sessions = Vec::new();
+    let refusal = loop {
+        assert!(sessions.len() < 40, "no refusal with {} sessions", sessions.len());
+        match try_create(&daemon) {
+            Ok(session) => sessions.push(session),
+            Err(error) => break error,
+        }
+    };
+    assert!(!sessions.is_empty());
+    assert!(refusal.contains("too many open files"), "{refusal}");
+
+    // The sessions made so far keep working.
+    for (conn, _) in &mut sessions {
+        conn.input("still\r");
+        conn.output_until(b"echo:still");
+    }
+
+    // A client that connects now is refused at once, whatever it sends, instead of waiting for room.
+    let started = Instant::now();
+    let mut clients: Vec<_> = (0..64).flat_map(|_| UnixStream::connect(daemon.socket())).collect();
+    let last = clients.last_mut().unwrap();
+    last.set_read_timeout(Some(WAIT)).unwrap();
+    let frame = wire::read_frame(last)
+        .unwrap()
+        .expect("refused client sees a closed connection");
+    assert_eq!(frame["op"], "error", "{frame}");
+    assert!(
+        frame["message"].as_str().unwrap().contains("too many open files"),
+        "{frame}"
+    );
+    assert!(started.elapsed() < WAIT);
+
+    // And lightd stays idle while it is out of descriptors.
+    let before = cpu_time(lightd);
+    std::thread::sleep(Duration::from_secs(2));
+    let used = cpu_time(lightd) - before;
+    assert!(
+        used < Duration::from_millis(500),
+        "lightd used {used:?} of CPU in 2s while out of descriptors"
+    );
+    assert!(daemon.child.is_some() && alive(u64::from(lightd)));
+
+    // Descriptors freed by ended sessions and by the clients make room again.
+    drop(clients);
+    sessions.truncate(sessions.len() / 2);
+    let mut again = None;
+    until("a new session once there is room", || {
+        again = try_create(&daemon).ok();
+        again.is_some()
+    });
+}
+
+#[test]
 fn shard_pool_fills_grows_and_stops_empty_shards() {
     let daemon = Daemon::start_with("worker", &[("LIGHT_SESSIONS_PER_HOST", "2")]);
     let (mut first, _, shard) = daemon.create(&[], json!({}), 80, 24);
@@ -1880,44 +2011,32 @@ fn real_shared_host_ends_commands_when_lightd_fails() {
     real_host_ends_commands_when_lightd_fails("shared", "LIGHT_SHARED_HOST", "host/shared-host.mjs");
 }
 
-/// lightd failing on an error, here accept() out of descriptors, still has its hosts end Pi's commands.
+/// lightd failing on an error, here one asked for by a test-only file, still has its hosts end Pi's commands:
+/// its event loop returns the error and the broker shuts its hosts down as it drops. Killing lightd outright,
+/// which skips that, is covered by the `..._when_lightd_is_killed` tests.
 fn real_host_ends_commands_when_lightd_fails(model: &str, variable: &str, script: &str) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let dir = Daemon::dir(0o700);
+    let fail = dir.join("fail");
     let mut command = Daemon::command(&dir, model);
     command.env(variable, root.join(script));
-    // lightd would raise its soft limit and never run out, so ask it to keep this one.
-    command.env("LIGHT_KEEP_OPEN_FILE_LIMIT", "1");
-    unsafe {
-        command.pre_exec(|| {
-            let mut limit: libc::rlimit = std::mem::zeroed();
-            if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            limit.rlim_cur = 32;
-            if libc::setrlimit(libc::RLIMIT_NOFILE, &limit) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
+    command.env("LIGHT_TEST_FAIL_WHEN_EXISTS", &fail);
     let mut daemon = Daemon::launch(dir, model, command);
     let (dir, mut conn, _, _) = real_pi(&daemon);
     let command = run_sleep(&dir, &mut conn);
     let mut pids = daemon.hosts();
     pids.push(command);
-    let socket = daemon.socket();
+    File::create(&fail).unwrap();
     let lightd = daemon.child.as_mut().unwrap();
-    let mut clients = Vec::new();
-    until("lightd to fail", || {
-        clients.push(UnixStream::connect(&socket));
-        lightd.try_wait().unwrap().is_some()
-    });
+    until("lightd to fail", || lightd.try_wait().unwrap().is_some());
     outlive_none(&pids);
     // Read once the shards, which share lightd's stderr, are gone.
     let mut stderr = String::new();
     lightd.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
-    assert!(stderr.contains("Too many open files"), "{stderr}");
+    assert!(
+        stderr.contains("failure requested by LIGHT_TEST_FAIL_WHEN_EXISTS"),
+        "{stderr}"
+    );
 }
 
 /// Runs `!sleep` in the session, returning its pid once it runs.
