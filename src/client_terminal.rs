@@ -271,7 +271,7 @@ impl AlternateScreen {
     fn feed(&mut self, bytes: &[u8]) {
         for &byte in bytes {
             if self.string {
-                self.string = !matches!(byte, 0x07 | 0x18 | 0x1a) && !(self.escape && byte == b'\\');
+                self.string = !(matches!(byte, 0x07 | 0x18 | 0x1a) || self.escape && byte == b'\\');
                 self.escape = self.string && byte == 0x1b;
             } else if byte == 0x1b {
                 self.escape = true;
@@ -279,6 +279,7 @@ impl AlternateScreen {
             } else if std::mem::take(&mut self.escape) {
                 self.sequence = (byte == b'[').then(Vec::new);
                 self.string = matches!(byte, b']' | b'P' | b'^' | b'_' | b'X');
+            } else if let Some(sequence) = self.sequence.as_mut() {
                 match byte {
                     // Too long to be a mode change.
                     0x20..=0x3f if sequence.len() >= 64 => self.sequence = None,
@@ -294,6 +295,7 @@ impl AlternateScreen {
                                 self.focus_disabled = byte == b'l';
                             }
                         }
+                        self.sequence = None;
                     }
                     // CAN and SUB cancel the sequence; other controls run inside it.
                     0x18 | 0x1a => self.sequence = None,
