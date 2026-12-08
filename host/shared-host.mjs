@@ -252,7 +252,8 @@ watchStalls({
     // Only an extension's stalls count towards a move: start-up loads and Pi's own stalls are the same wherever
     // the session runs.
     if (mixed || !extension || state.moving || state.controller?.renderer === 'starting') return;
-    const message = harm((state.harm ??= []), { at: performance.now(), ms, others, extension });
+    state.harm ??= [];
+    const message = harm(state.harm, { at: performance.now(), ms, others, extension });
     if (message) demote(state, message);
   },
   onError: ({ kind, message }) =>
@@ -303,12 +304,14 @@ function retireIfDue() {
 }
 
 // A session moves once its turn is over, so nothing it was doing is lost: lightd quits it here and reopens it
-// from its session file in a dedicated host (src/broker.rs, relocate). Until then the boundary is checked this often.
+// from its session file in a dedicated host (src/broker.rs, relocate). Until then the boundary is checked this often;
+// a session program without one (the broker tests' stub) is always at one.
 const BOUNDARY_POLL_MS = 1000;
 function demote(state, message) {
+  if (state.moving) return;
   state.moving = message;
   const timer = setInterval(() => {
-    if (state.ended || state.handle?.boundary?.()) {
+    if (state.ended || (state.handle && (state.handle.boundary?.() ?? true))) {
       clearInterval(timer);
       move(state, message);
     }
@@ -550,6 +553,8 @@ function spawnSession({ session: id, args = [], cwd, env = hostEnv, columns = 80
       state.step = step;
       for (const socket of state.waiters) socket.write(`${JSON.stringify({ progress: step })}\n`);
     },
+    // Asks to move to its own process, as harm does; for session programs with their own reasons (the broker tests').
+    move: message => demote(state, String(message)),
   };
   state.resolveDone = resolveDone;
   sessions.set(id, state);

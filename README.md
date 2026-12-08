@@ -107,6 +107,10 @@ give that session a `blocked` field (`count`, `worstMs`, and the `last` stall's 
 `light kill` ends a session stuck in a loop: in the shared host it cuts the session's code off and leaves the other
 sessions running, or, when the loop is another session's, says which session to kill instead. A loop it cannot cut
 off without risk to the other sessions (one inside Light's own code, say) it leaves running, and says why.
+A session whose extension keeps blocking the shared host (other sessions frozen for 20 session-seconds within a
+minute), or blocks it for 15 s at once, moves to its own process: after its turn, or, for one stuck 15 s, by
+cutting the turn off. It resumes from its session file in the same terminal with a notice saying why, and
+`light ls --json` gives it a `moved` field with the same text.
 
 A shared host keeps whatever a closed session's extensions leave reachable, so `lightd-<release>.log` names each closed
 session still held in memory, and a host that has held enough (or closed 80 sessions) retires: new sessions start

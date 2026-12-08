@@ -414,3 +414,27 @@ for (const hostModel of models) {
     assert.deepEqual(prompts(file), ['fixture fast One', 'fixture fast Two', 'fixture fast Four']);
   });
 }
+
+// A shared session stuck in its extension for LIGHT_TEST_STUCK_MS is cut off and resumes in its own Pi host, in the
+// same terminal (host/harm.mjs, relocate in src/broker.rs).
+if (models.includes('shared'))
+  test('shared: a session stuck in its extension moves to its own process and carries on', async t => {
+    const spin = join(repo, 'host/test/fixtures/spin.mjs');
+    const w = world(t, 'shared', { LIGHT_TEST_STUCK_MS: '2000' });
+    const tty = w.light(['--extension', spin]);
+    await say(tty, 'Eleven');
+    const [{ id, hostPid }] = await w.list();
+    await typeAndSubmit(tty, '/spin sync');
+    await shows(tty, 'light moved this session to its own process: ');
+    // The notice names the extension's full path, so it wraps.
+    await shows(tty, 'stuck for 2 s, so its turn was stopped');
+    await shows(tty, 'Eleven-complete');
+    const [moved] = await w.list();
+    assert.equal(moved.id, id);
+    assert.notEqual(moved.hostPid, hostPid);
+    assert.match(moved.moved, /spin\.mjs was stuck for 2 s/);
+    await say(tty, 'Twelve');
+    await quit(tty);
+    const [file] = w.files();
+    assert.deepEqual(prompts(file), ['fixture fast Eleven', 'fixture fast Twelve']);
+  });

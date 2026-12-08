@@ -81,7 +81,8 @@ export default function setup() {
           const end = Date.now() + Number(arg);
           while (Date.now() < end);
           say('spun');
-        } else if (command === 'flood') say(`${'x'.repeat(Number(arg))}<flood-end>`);
+        } else if (command === 'move') session.move(`light moved this session to its own process: ${arg}`);
+        else if (command === 'flood') say(`${'x'.repeat(Number(arg))}<flood-end>`);
         else if (command === 'tick') {
           for (let n = 1; n <= Number(arg); n++) setTimeout(() => say(`tick ${n}`), n * 100);
           setTimeout(() => say('tick done'), (Number(arg) + 1) * 100);

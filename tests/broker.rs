@@ -2329,6 +2329,44 @@ fn killed_shard_relaunches_its_sessions_from_their_transcripts() {
     assert!(alive(other));
 }
 
+/// A session its shared host asks to move (host/harm.mjs) quits there and reopens from its session file in a dedicated
+/// host on its own PTY, keeping its slot and client; the rest of the shard runs on.
+#[test]
+fn shared_session_moves_to_its_own_process_when_its_host_asks() {
+    let daemon = Daemon::start("shared");
+    let (mut moved, moved_id, shard) = daemon.create(&["--flag"], json!({}), 90, 30);
+    let (mut kept, kept_id, other) = daemon.create(&[], json!({}), 80, 24);
+    assert_eq!(other, shard);
+    moved.input("remember\r");
+    moved.output_until(b"echo:remember");
+
+    moved.input("move testing\r");
+    let pid = grant_of(&mut moved, &moved_id);
+    assert!(pid != shard && alive(pid));
+    // Its dedicated host resumes it from its session file, at its size, on a clean screen.
+    let output = moved.output_until(br#"argv=["--flag","--session","#);
+    let output = String::from_utf8_lossy(&output);
+    assert!(output.contains("\x1b[H\x1b[2J") && output.contains("ready size 90x30"), "{output}");
+    moved.input("env\r");
+    let output = moved.output_until(br#""cwd":"#);
+    let message = "light moved this session to its own process: testing";
+    assert!(String::from_utf8_lossy(&output).contains(&format!(r#""LIGHT_HOST_NOTICE":"{message}""#)));
+    moved.input("again\r");
+    moved.output_until(b"echo:again");
+
+    let sessions = daemon.list();
+    let entry = find(&sessions, &moved_id).unwrap();
+    assert_eq!((entry["hostPid"].as_u64(), entry["moved"].as_str()), (Some(pid), Some(message)));
+    assert_eq!(find(&sessions, &kept_id).unwrap()["hostPid"].as_u64(), Some(shard));
+    kept.input("still\r");
+    kept.output_until(b"echo:still");
+
+    // It ends as any dedicated session does.
+    moved.input("exit 4\r");
+    assert_eq!(moved.next_control(), json!({"op":"exit", "code":4}));
+    assert!(alive(shard));
+}
+
 /// A shared shard reads no kill while a stall holds it, so a forced quit cuts the stall off (host/stall-watch.mjs). One
 /// that is another session's is named to the client; one the host will not cut (the stub is no extension code) is
 /// left running, and the client told why, with the shard and its other sessions kept.
