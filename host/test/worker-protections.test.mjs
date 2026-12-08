@@ -77,16 +77,20 @@ test('worker: Ctrl+G keeps the external editor on the terminal and defers auto-n
   // Writes only when it really has a terminal, so plain pipes would leave the prompt empty.
   writeFileSync(
     editor,
-    '#!/bin/sh\n[ -t 0 ] && [ -t 1 ] || exit 1\nprintf "editor-ready\\n"\nread -r ignored\nprintf "edited-on-tty" > "$1"\n',
+    '#!/bin/sh\n[ -t 0 ] && [ -t 1 ] || exit 1\nprintf "\\r\\neditor-ready\\r\\n"\nwhile [ ! -e "$0.release" ]; do sleep 0.05; done\nprintf "edited-on-tty" > "$1"\n',
   );
   chmodSync(editor, 0o755);
   const tty = await start('editor', { EDITOR: editor, VISUAL: '' });
   tty.write('\x07');
-  await tty.waitForScreen('external editor is ready', screen => has(screen, 'editor-ready'));
-  const deferred = await tty.request('auto-nap');
-  assert.deepEqual([deferred.ok, deferred.renderer], [false, 'awake']);
-  tty.write('continue\r');
+  let deferred;
+  try {
+    await tty.waitForScreen('external editor is ready', screen => has(screen, 'editor-ready'));
+    deferred = await tty.request('auto-nap');
+  } finally {
+    writeFileSync(`${editor}.release`, '');
+  }
   await tty.waitForScreen('edited text in the prompt', screen => has(screen, 'edited-on-tty'));
+  assert.deepEqual([deferred.ok, deferred.renderer], [false, 'awake']);
   assert.equal((await tty.request('auto-nap')).renderer, 'napped');
 });
 

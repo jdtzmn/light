@@ -249,7 +249,12 @@ export class HostController {
         case 'auto-nap': {
           if (this.renderer !== 'awake') return this.nap();
           const { ui, editor } = this.mode;
-          if (!ui.ownsTerminal || ui.getFocusedComponent() !== editor || ui.hasOverlay() || this.status().activity === 'blocked') {
+          if (
+            !ui.ownsTerminal ||
+            ui.getFocusedComponent() !== editor ||
+            ui.hasOverlay() ||
+            this.status().activity === 'blocked'
+          ) {
             return this.refuse('waiting for terminal UI');
           }
           return this.nap();
