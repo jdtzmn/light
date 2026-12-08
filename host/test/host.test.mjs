@@ -14,7 +14,7 @@ async function started(t, slot, options) {
   return live;
 }
 
-// Napping must leave the PTY silent; anything written would land in a detached or reattached client's screen.
+// Napping must leave the PTY silent; anything written would land on the client's screen behind Pi's back.
 async function silentWhile(live, action) {
   await new Promise(resolve => setTimeout(resolve, 100));
   const before = live.tty.output();

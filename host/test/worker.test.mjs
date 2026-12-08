@@ -21,7 +21,7 @@ async function started(after, host, id, slot) {
   return tty;
 }
 
-// A napped worker must send nothing; anything sent would land in a detached or reattached client's screen.
+// A napped worker must send nothing; anything sent would land on the client's screen behind Pi's back.
 async function silentWhile(tty, action) {
   await new Promise(resolve => setTimeout(resolve, 100));
   const before = tty.output();

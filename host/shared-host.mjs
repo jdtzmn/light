@@ -44,9 +44,9 @@ const control = process.env.LIGHT_HOST_CONTROL;
 // lightd reads sessions' claims on their wait streams (host/session-claim.mjs).
 const claims = process.env.LIGHT_HOST_CLAIMS === '1';
 delete process.env.LIGHT_HOST_CLAIMS;
-// shortcut: output while no client is attached is kept up to this cap, then dropped; the broker
-// redraws on attach anyway. Upgrade to backpressure if output loss ever matters.
-const DETACHED_OUTPUT_LIMIT = 1024 * 1024;
+// shortcut: output before lightd connects the session's terminal stream is kept up to this cap, then dropped.
+// Upgrade to backpressure if output loss ever matters.
+const PENDING_OUTPUT_LIMIT = 1024 * 1024;
 // On SIGTERM, SIGINT or SIGHUP each session gets Pi's own quit (session_shutdown runs) before this deadline.
 const SHUTDOWN_TIMEOUT = 5000;
 const sessions = new Map();
@@ -336,7 +336,7 @@ function output(state, data) {
   if (state.ended) return;
   if (state.client) return state.client.write(data);
   const size = typeof data === 'string' ? Buffer.byteLength(data) : data.byteLength;
-  if (state.pendingBytes + size > DETACHED_OUTPUT_LIMIT) return;
+  if (state.pendingBytes + size > PENDING_OUTPUT_LIMIT) return;
   state.pending.push(data);
   state.pendingBytes += size;
 }

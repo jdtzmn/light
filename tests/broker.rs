@@ -452,10 +452,8 @@ fn list_status_and_nap_wake_relay_host_control(model: &str) {
     let daemon = Daemon::start(model);
     let (mut conn, id, pid) = daemon.create(&[], json!({}), 80, 24);
     let entry = find(&daemon.list(), &id).cloned().unwrap();
-    assert_eq!(
-        (entry["attached"].as_bool(), entry["renderer"].as_str()),
-        (Some(true), Some("awake"))
-    );
+    assert_eq!(entry["renderer"], "awake");
+    assert!(entry.get("attached").is_none());
     assert_eq!(entry["hostPid"].as_u64(), Some(pid));
 
     let status = daemon.light(&["status", &id]);
@@ -1351,7 +1349,7 @@ fn creates_more_sessions_than_the_old_limit_of_32() {
         });
     }
     let daemon = Daemon::launch(dir, "dedicated", command);
-    // Each conn stays attached, so every session is live at once.
+    // Each conn stays open, so every session is live at once.
     let sessions: Vec<_> = (0..40).map(|_| daemon.create(&[], json!({}), 80, 24)).collect();
     assert_eq!(sessions.len(), 40);
 }
@@ -1697,7 +1695,7 @@ fn killed_shard_relaunches_its_sessions_from_their_transcripts() {
 
     unsafe { libc::kill(shard as libc::pid_t, libc::SIGKILL) };
 
-    // The attached writer is regranted and sees the relaunched session resume its transcript.
+    // The writer is regranted and sees the relaunched session resume its transcript.
     let relaunched = grant_of(&mut resumed, &resumed_id);
     assert!(relaunched != shard && relaunched != other && alive(relaunched));
     let output = resumed.output_until(br#"history ["remember"]"#);
