@@ -43,3 +43,86 @@ test('the same file at two paths is transformed once, unless it reads import.met
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// Runs `body` in a fresh host process (transform.mjs reads its environment at load) and returns its stdout.
+const inHost = (env, body) =>
+  execFileSync(
+    process.execPath,
+    [
+      ...REQUIRED_NODE_FLAGS,
+      '--no-warnings',
+      '--input-type=module',
+      '-e',
+      `const t = await import(${JSON.stringify(new URL('../isolate/transform.mjs', import.meta.url).href)}); ${body}`,
+    ],
+    { env: { ...process.env, NODE_OPTIONS: '', ...env }, encoding: 'utf8' },
+  );
+
+const assertPrivateDefault = home => {
+  const expected =
+    process.platform === 'darwin'
+      ? path.join(home, 'Library/Caches/light/vm-cache')
+      : path.join(home, 'xdg/light/vm-cache');
+  assert.equal(fs.statSync(expected).mode & 0o777, 0o700);
+};
+
+test('without an absolute LIGHT_VM_CACHE the cache is a private per-user directory, not /tmp', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'light-home-'));
+  try {
+    const env = { HOME: home, XDG_CACHE_HOME: path.join(home, 'xdg') };
+    for (const explicit of [undefined, '', 'relative/cache']) {
+      fs.rmSync(path.join(home, 'xdg'), { recursive: true, force: true });
+      fs.rmSync(path.join(home, 'Library'), { recursive: true, force: true });
+      inHost({ ...env, LIGHT_VM_CACHE: explicit }, '');
+      assertPrivateDefault(home);
+    }
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('entries unused for 30 days are pruned, used ones are refreshed, the sweep runs once a day', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'light-prune-'));
+  try {
+    const day = 24 * 3600;
+    const age = (name, days) => {
+      const file = path.join(dir, name);
+      fs.writeFileSync(file, 'x');
+      const when = Date.now() / 1000 - days * day;
+      fs.utimesSync(file, when, when);
+      return file;
+    };
+    const stale = age('stale.js', 40);
+    const fresh = age('fresh.js', 1);
+    inHost({ LIGHT_VM_CACHE: dir }, '');
+    assert.ok(!fs.existsSync(stale));
+    assert.ok(fs.existsSync(fresh));
+    // Within a day of the last sweep nothing more goes.
+    const again = age('again.js', 40);
+    inHost({ LIGHT_VM_CACHE: dir }, "console.log('')");
+    assert.ok(fs.existsSync(again));
+    // A hit on an old entry refreshes it, so the next sweep keeps it.
+    const old = age('old.js', 20);
+    inHost({ LIGHT_VM_CACHE: dir }, `console.log(t.cacheHit(${JSON.stringify(old)}))`);
+    assert.ok(Date.now() - fs.statSync(old).mtimeMs < day * 1000);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a new TRANSFORM_FORMAT misses every older entry, the same format hits', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'light-format-'));
+  try {
+    const keys = JSON.parse(
+      inHost(
+        { LIGHT_VM_CACHE: dir },
+        `const key = (file, format) => t.cachePath(file, 'export {}', true, format);
+        console.log(JSON.stringify([key('/x/a.ts'), key('/y/a.ts', t.TRANSFORM_FORMAT), key('/x/a.ts', t.TRANSFORM_FORMAT + 1)]));`,
+      ),
+    );
+    assert.equal(keys[0], keys[1]);
+    assert.notEqual(keys[0], keys[2]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
