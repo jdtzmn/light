@@ -190,9 +190,10 @@ async function session(prefix, root, hostModel) {
     assert.ok(await refuses(env.LIGHT_SOCKET), 'the socket refuses');
     assert.deepEqual(
       readdirSync(run).sort(),
-      [`light-${release}.lock`, `lightd-${release}.log`, 'numbers'],
-      'only the lock, log and session-number counter stay beside the socket',
+      ['claims', `light-${release}.lock`, `lightd-${release}.log`, 'numbers'],
+      'only the lock, log, session-number counter and claims directory stay beside the socket',
     );
+    assert.deepEqual(readdirSync(join(run, 'claims')), [], 'no session file is claimed');
     // Pi's own caches (jiti's for extensions, Node's compile cache), which stock Pi leaves too.
     const caches = ['jiti', 'node-compile-cache'];
     const leftover = readdirSync(tmp).filter(name => !caches.includes(name));
