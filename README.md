@@ -26,7 +26,7 @@ Pi's TUI, unchanged, and parity tests compare it cell by cell against plain `pi`
 
 ## Install
 
-Light needs Node 24 at runtime (tested with 24.16.0), on `PATH` or set in `LIGHT_NODE`.
+Light needs Node 24.8 or newer at runtime, on `PATH` or set in `LIGHT_NODE`. Node 24 (24.16.0) is the tested baseline; CI also runs the host tests on Node 26.
 
 **From a release** (macOS arm64/x86_64, Linux x86_64/arm64), installed into `~/.local` (override with `PREFIX`):
 
