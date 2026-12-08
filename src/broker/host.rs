@@ -62,6 +62,8 @@ pub(super) struct Host {
     pub script: PathBuf,
     pub model: Model,
     pub per_shard: usize,
+    /// This release's installed directory, held for as long as lightd runs (see `hold_release`).
+    _release: Option<fs::File>,
 }
 
 impl Host {
@@ -91,6 +93,8 @@ impl Host {
                     )
                 })?,
         };
+        // Before the scripts below are found: an install waits for this, or this for the install.
+        let release = hold_release()?;
         // The project host owns the pinned dependency; cwd and the client PATH do not select it.
         let (variable, default) = match model {
             Model::Dedicated => ("LIGHT_PI_HOST", "host/light-host.mjs"),
@@ -114,6 +118,7 @@ impl Host {
             script,
             model,
             per_shard,
+            _release: release,
         })
     }
 
@@ -164,7 +169,7 @@ impl Host {
     }
 }
 
-/// The host installed beside the binary (<prefix>/bin/lightd → <prefix>/share/light/host), else this checkout's.
+/// The host installed beside the binary (<prefix>/bin/lightd → <prefix>/share/light/<release>/host), else this checkout's.
 /// Stock Pi as the dedicated host runs it, for the commands that bypass the broker.
 pub fn pi_command() -> io::Result<Command> {
     let mut command = Command::new(node()?);
@@ -254,10 +259,34 @@ fn executable(launcher: &Path, timeout: Duration) -> io::Result<PathBuf> {
     checked_path(Path::new(line), true)
 }
 
+/// This release's directory installed beside the binary, `<prefix>/share/light/<release>`, if there is one. A lightd
+/// only ever runs its own release's host: never the files of a release installed after it started.
+fn installed(exe: Option<PathBuf>) -> Option<PathBuf> {
+    let dir = exe?.parent()?.parent()?.join("share/light").join(crate::release());
+    dir.is_dir().then_some(dir)
+}
+
 fn default_script(exe: Option<PathBuf>, default: &str) -> PathBuf {
-    exe.and_then(|exe| Some(exe.parent()?.parent()?.join("share/light").join(default)))
+    installed(exe)
+        .map(|dir| dir.join(default))
         .filter(|path| path.is_file())
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join(default))
+}
+
+/// Holds this release's installed directory shared for as long as lightd runs, so `lightd install` never prunes
+/// the host files its new shards and crash relaunches start from.
+fn hold_release() -> io::Result<Option<fs::File>> {
+    let Some(dir) = installed(env::current_exe().and_then(fs::canonicalize).ok()) else {
+        return Ok(None);
+    };
+    loop {
+        let held = fs::File::open(&dir)?;
+        crate::install::flock(&held, libc::LOCK_SH)?;
+        // A reinstall that swapped the directory while this waited leaves this holding the one it replaced.
+        if crate::install::same(&held.metadata()?, &fs::metadata(&dir)?) {
+            return Ok(Some(held));
+        }
+    }
 }
 
 fn checked_path(path: &Path, executable: bool) -> io::Result<PathBuf> {
@@ -568,14 +597,18 @@ mod tests {
     #[test]
     fn default_script_prefers_the_host_installed_beside_the_binary() {
         let prefix = env::temp_dir().join(format!("light-host-test-{}", std::process::id()));
+        let release = prefix.join("share/light").join(crate::release());
+        fs::create_dir_all(release.join("host")).unwrap();
         fs::create_dir_all(prefix.join("share/light/host")).unwrap();
         let exe = prefix.join("bin/lightd");
         let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("host/light-host.mjs");
-        assert_eq!(default_script(Some(exe.clone()), "host/light-host.mjs"), checkout);
+        // The flat layout of releases before versioned directories is never this release's host.
         fs::write(prefix.join("share/light/host/light-host.mjs"), "").unwrap();
+        assert_eq!(default_script(Some(exe.clone()), "host/light-host.mjs"), checkout);
+        fs::write(release.join("host/light-host.mjs"), "").unwrap();
         assert_eq!(
             default_script(Some(exe), "host/light-host.mjs"),
-            prefix.join("share/light/host/light-host.mjs")
+            release.join("host/light-host.mjs")
         );
         assert_eq!(default_script(None, "host/light-host.mjs"), checkout);
         fs::remove_dir_all(prefix).unwrap();
