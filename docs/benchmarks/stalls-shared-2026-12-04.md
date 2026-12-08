@@ -40,15 +40,16 @@ that held the loop.
 | where | when | what |
 |---|---|---|
 | `lightd.log` | every stall ≥ 100 ms; after the first line, repeats of one cause (session and extension) are folded into a count a minute | `shared-host: event loop blocked 612 ms (598 ms cpu) by extension pi-foo in session hQJyV8c-4 at ~/x/index.ts:16; 2 other session(s) waited`, then `shared-host: event loop blocked by extension pi-foo in session hQJyV8c-4: 4 more in the last 60 s, worst 640 ms` |
-| the offending session's screen | an extension stalled ≥ 250 ms, two or more samples agree on it (so never a single blocking native call), and another awake session froze; never for a stall over 5 s whose thread ran for under a quarter of it (a suspended process or laptop, a debugger pause); at most once per extension per session every 5 minutes | `Warning: extension pi-foo blocked the shared Light host for 612 ms, freezing 2 other session(s).` (the controller's notice path, held while the session is napped) |
 | `light status` / `light ls --json` | after the session's first stall | `"blocked": {"count": 3, "worstMs": 612, "last": {"ms": 612, "extension": "pi-foo", "at": "~/x/index.ts:16"}}` |
 
 The extension is named by its npm package, else by its entry path with the home directory as `~`. Stalls in Pi
 itself (no extension frame) are logged as `by Pi in session …` and not shown in the session: the user can't act on
-them. Tested by `host/test/stall.test.mjs` (a fixture extension's `/block` command in a CommonJS dependency another
+them. Nothing is written into any session: an extension that stalls often would fill its terminal with warnings the
+user can't act on from there, so `light ls --json` and `lightd.log` are where to look when everything is slow.
+Tested by `host/test/stall.test.mjs` (a fixture extension's `/block` command in a CommonJS dependency another
 extension loaded first, in another session and in the same one: log line naming the fixture, session and line;
-warning in the offender only; one sample for a `spawnSync`;
-`blocked` in status; no warning with no other sessions; how samples vote; the no-inspector fallback) and `tests/broker.rs` (`shared_host_reports_a_session_that_blocks_its_shard`).
+`blocked` in status; no warning on the offender's or the waiting session's screen; one sample for a `spawnSync`;
+how samples vote; the no-inspector fallback) and `tests/broker.rs` (`shared_host_reports_a_session_that_blocks_its_shard`).
 
 The watchdog costs one worker thread per shard: an idle shard's `phys_footprint` was 163.0 MiB with it and
 152.3 MiB without (mean of three each, load average 25–29), about 11 MiB per shard, and its idle CPU use was
@@ -138,10 +139,9 @@ would show it. When it does:
 
 ## Limits
 
-- A stall shorter than about 200 ms gets one sample: it is logged with that sample's session and extension, but
-  never warned about.
+- A stall shorter than about 200 ms gets one sample: it is logged with that sample's session and extension.
 - A long blocking native call (`spawnSync`, `execSync`, one big sync read or write) answers one sample, so it is
-  logged and counted in `light status` but never warned about in the session. This is deliberate: the alternative
+  logged and counted in `light status`, but not confirmed. This is deliberate: the alternative
   is counting samples that queued behind the call as votes, which agree trivially, and which land in whatever code
   runs after the call when its caller has no interrupt check left (in a trial run, up to 14 such samples in Pi's
   frames outvoted 3–10 real ones from the blocking extension). Several sync calls in a row (the file-I/O rounds
@@ -150,7 +150,7 @@ would show it. When it does:
   resumed first, when its samples agree; the log line's CPU time shows when that happened. When the whole process
   is suspended (SIGSTOP, a sleeping laptop) the watchdog stops too, so samples taken before the pause agree on a
   stall whose length nobody caused; a debugger pause answers samples from the paused frame. Either way the thread
-  hardly ran, so a stall over 5 s with under a quarter of it in CPU time is never warned about.
+  hardly ran; the log line's CPU time shows it.
 - A native call that blocks and then returns straight into Pi or Node internals with no extension frame left on the
   stack is attributed to its session only.
 - Garbage collection pauses have no JavaScript stack or session to blame and are logged as `unknown code`; one that

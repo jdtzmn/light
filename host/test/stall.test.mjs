@@ -116,7 +116,7 @@ test('stall-watch: without the inspector, stalls are still measured, unattribute
 const blockFixture = fileURLToPath(new URL('./fixtures/block.mjs', import.meta.url));
 const alsoBusyFixture = fileURLToPath(new URL('./fixtures/also-busy.mjs', import.meta.url));
 const WARNING = 'blocked the shared Light host';
-// The warning names the fixture by its full path, so it wraps at a point that depends on the checkout's path.
+// Screen rows wrap at a point that depends on the checkout's path, so join them before matching.
 const shows = (screen, text) =>
   screen.rows
     .map(row => row.trim())
@@ -155,7 +155,7 @@ async function setup(t) {
   return { host, start, logged };
 }
 
-test('shared: an extension that blocks the loop is logged, and warned about in its session when others froze', {
+test('shared: an extension that blocks the loop is logged and counted in status, and nothing is shown in any session', {
   timeout: 90000,
 }, async t => {
   const { start, logged } = await setup(t);
@@ -168,14 +168,14 @@ test('shared: an extension that blocks the loop is logged, and warned about in i
     line,
     /^shared-host: event loop blocked \d+ ms \(\d+ ms cpu\) by extension \S*\/block\.mjs in session a at \S*\/busy\.cjs:\d+; 1 other session\(s\) waited$/,
   );
-  await a.waitForScreen('warning in a', screen => shows(screen, WARNING) && shows(screen, 'block.mjs'));
   const status = await a.request('status');
   assert.ok(status.blocked?.count >= 1 && status.blocked.worstMs >= 400, JSON.stringify(status.blocked));
   await settle(2000);
-  assert.ok(!shows(b.screen(), WARNING), 'the warning reached a session that only waited');
+  assert.ok(!shows(a.screen(), WARNING), 'the offending session was warned');
+  assert.ok(!shows(b.screen(), WARNING), 'a session that only waited was warned');
 });
 
-test('shared: with no other session live, a blocking extension is logged but not warned about, though a dependency it shares in its session was loaded first', {
+test('shared: with no other session live, a blocking extension is still logged, though a dependency it shares in its session was loaded first', {
   timeout: 90000,
 }, async t => {
   const { start, logged } = await setup(t);
@@ -184,6 +184,4 @@ test('shared: with no other session live, a blocking extension is logged but not
   await typeAndSubmit(a, '/block 600');
   const line = await eventually('stall logged', () => logged('a'), { ms: 20000 });
   assert.match(line, /by extension \S*\/block\.mjs in session a at \S*\/busy\.cjs:\d+; 0 other session\(s\) waited$/);
-  await settle(2000);
-  assert.ok(!shows(a.screen(), WARNING), 'warned with no session frozen');
 });

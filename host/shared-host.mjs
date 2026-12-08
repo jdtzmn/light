@@ -174,17 +174,10 @@ const start = await als.run(loading, async () => (await import(entry)).default(a
 als.enterWith(undefined);
 
 // One session's synchronous work freezes them all: log every stall with the session and extension behind it,
-// keep a per-session tally for status replies, and warn in the session itself when it froze others.
+// and keep a per-session tally for status replies. Nothing is written into the session: an extension that stalls
+// often would fill its terminal, and the user can't act on it from there.
 // A stall is confirmed when two or more of its samples (taken STALL_MS apart) agree; one whose samples disagree
-// (short callbacks from several sessions summed into one stall) is logged as mixed. A long native call
-// (spawnSync, a big sync read) answers a single sample, so it is logged and counted but never warned about: only a
-// confirmed stall of an extension, at least NOTICE_MS long, that froze an awake session is. Nor is a stall over
-// 5 s whose thread ran for under a quarter of it: a suspended process (SIGSTOP, a sleeping laptop) stops the
-// watchdog too, so samples from before the pause confirm a length nobody caused, and a debugger pause answers
-// samples from the paused frame.
-const NOTICE_MS = 250;
-// Per extension and session, so a repeat offender does not fill the chat.
-const NOTICE_INTERVAL_MS = 5 * 60 * 1000;
+// (short callbacks from several sessions summed into one stall) is logged as mixed.
 // lightd.log gets the first line per cause, then how many more every LOG_INTERVAL_MS.
 const LOG_INTERVAL_MS = 60 * 1000;
 const hostLog = line => realStdio.stderr.get.call(process).write(`shared-host: ${line}\n`);
@@ -213,7 +206,7 @@ const live = state => !state.ended && state.controller?.renderer === 'awake';
 watchStalls({
   sample: frames => ({ session: current()?.id, ...isolation.blame(frames) }),
   onStall: ({ ms, cpuMs, samples }) => {
-    const { session, extension, at, confirmed, mixed } = verdict(samples, s => `${s.session}\0${s.extension}`);
+    const { session, extension, at, mixed } = verdict(samples, s => `${s.session}\0${s.extension}`);
     const state = session && sessions.get(session);
     const others = [...sessions.values()].filter(other => other !== state && live(other)).length;
     const who = mixed
@@ -236,15 +229,6 @@ watchStalls({
     blocked.count++;
     blocked.worstMs = Math.max(blocked.worstMs, ms);
     blocked.last = { ms, ...(extension && { extension }), ...(at && { at }) };
-    const descheduled = ms > 5000 && cpuMs < ms / 4;
-    if (!confirmed || !extension || others === 0 || ms < NOTICE_MS || descheduled || state.ended) return;
-    state.warned ??= new Map();
-    const warned = state.warned;
-    if (Date.now() - (warned.get(extension) ?? -Infinity) < NOTICE_INTERVAL_MS) return;
-    warned.set(extension, Date.now());
-    const message = `extension ${extension} blocked the shared Light host for ${ms} ms, freezing ${others} other session${others === 1 ? '' : 's'}.`;
-    // The broker's notice: shown as Pi shows its warnings, held while the session is napped.
-    als.run(state, () => Promise.resolve(state.handle?.dispatch('notice', { text: message })).catch(() => {}));
   },
   onError: ({ kind, message }) =>
     kind === 'hook'
