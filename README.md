@@ -105,7 +105,7 @@ give that session a `blocked` field (`count`, `worstMs`, and the `last` stall's 
 `lightd.log` has a line for each stall naming the session and extension. Light never prints this into a session.
 
 While attached, press **Ctrl-\ then d** to detach. Press Ctrl-\ twice to send one Ctrl-\. One broker holds up to
-32 sessions.
+256 sessions.
 
 ## Configuration
 

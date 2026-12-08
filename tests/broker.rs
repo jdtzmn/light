@@ -1412,6 +1412,30 @@ fn grant_of(conn: &mut Conn, id: &str) -> u64 {
 }
 
 #[test]
+fn creates_more_sessions_than_the_old_limit_of_32() {
+    let dir = Daemon::dir(0o700);
+    let mut command = Daemon::command(&dir, "dedicated");
+    // 40 sessions with their clients need more than 64 descriptors: lightd raises its own soft limit.
+    unsafe {
+        command.pre_exec(|| {
+            let mut limit: libc::rlimit = std::mem::zeroed();
+            if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            limit.rlim_cur = 64;
+            if libc::setrlimit(libc::RLIMIT_NOFILE, &limit) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let daemon = Daemon::launch(dir, "dedicated", command);
+    // Each conn stays attached, so every session is live at once.
+    let sessions: Vec<_> = (0..40).map(|_| daemon.create(&[], json!({}), 80, 24)).collect();
+    assert_eq!(sessions.len(), 40);
+}
+
+#[test]
 fn shard_pool_fills_grows_and_stops_empty_shards() {
     let daemon = Daemon::start_with("worker", &[("LIGHT_SESSIONS_PER_HOST", "2")]);
     let (mut first, _, shard) = daemon.create(&[], json!({}), 80, 24);
@@ -1842,7 +1866,8 @@ fn real_host_ends_commands_when_lightd_fails(model: &str, variable: &str, script
     let dir = Daemon::dir(0o700);
     let mut command = Daemon::command(&dir, model);
     command.env(variable, root.join(script));
-    // Only the soft limit: Node raises its own to the hard one.
+    // lightd would raise its soft limit and never run out, so ask it to keep this one.
+    command.env("LIGHT_KEEP_OPEN_FILE_LIMIT", "1");
     unsafe {
         command.pre_exec(|| {
             let mut limit: libc::rlimit = std::mem::zeroed();
