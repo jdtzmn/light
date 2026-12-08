@@ -79,15 +79,7 @@ impl Host {
             }
         };
         let per_shard = match env::var("LIGHT_SESSIONS_PER_HOST") {
-            // A worker carries its own isolate (tens of MB); a shared-isolate session costs far less, but
-            // a stall on a shard's one thread freezes all of its sessions, so the cap bounds the blast radius.
-            Err(env::VarError::NotPresent) => {
-                if model == Model::Shared {
-                    10
-                } else {
-                    5
-                }
-            }
+            Err(env::VarError::NotPresent) => crate::config::default_sessions_per_host(model.name()),
             value => value
                 .ok()
                 .and_then(|value| value.parse().ok())

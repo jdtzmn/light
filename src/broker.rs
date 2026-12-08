@@ -669,7 +669,10 @@ impl Broker {
         if !peer.hello {
             if op == "hello" && frame["version"].as_u64() == Some(wire::VERSION) {
                 peer.hello = true;
-                peer.send(json!({"op":"hello","version":wire::VERSION,"model":model}), None);
+                peer.send(
+                    json!({"op":"hello","version":wire::VERSION,"model":model,"sessionsPerHost":self.host.per_shard}),
+                    None,
+                );
             } else {
                 peer.send(json!({"op":"error","message":wire::HELLO_REFUSED}), None);
                 let _ = peer.flush();

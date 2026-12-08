@@ -168,10 +168,12 @@ impl Daemon {
         stream.set_read_timeout(Some(WAIT)).unwrap();
         wire::write_frame(&mut stream, &json!({"op":"hello", "version":wire::VERSION})).unwrap();
         let mut conn = Conn { stream, epoch: 0 };
+        let hello = conn.next();
         assert_eq!(
-            conn.next(),
-            json!({"op":"hello", "version":wire::VERSION, "model":self.model})
+            (&hello["op"], &hello["version"], &hello["model"]),
+            (&json!("hello"), &json!(wire::VERSION), &json!(self.model))
         );
+        assert!(hello["sessionsPerHost"].as_u64() > Some(0), "{hello}");
         conn
     }
 
@@ -1075,13 +1077,21 @@ impl Pty {
     }
 
     fn spawn(&self, daemon: &Daemon, args: &[&str], id_fd: Option<RawFd>) -> Child {
-        self.spawn_light(Path::new(env!("CARGO_BIN_EXE_light")), daemon, args, id_fd)
+        self.spawn_light(Path::new(env!("CARGO_BIN_EXE_light")), daemon, args, id_fd, &[])
     }
 
-    fn spawn_light(&self, light: &Path, daemon: &Daemon, args: &[&str], id_fd: Option<RawFd>) -> Child {
+    fn spawn_light(
+        &self,
+        light: &Path,
+        daemon: &Daemon,
+        args: &[&str],
+        id_fd: Option<RawFd>,
+        env: &[(&str, &str)],
+    ) -> Child {
         let mut command = Command::new(light);
         Daemon::environment(&mut command, &daemon.dir, &daemon.model)
             .current_dir(&daemon.dir)
+            .envs(env.iter().copied())
             .args(args)
             .stdin(self.slave.try_clone().unwrap())
             .stdout(self.slave.try_clone().unwrap())
@@ -1198,7 +1208,7 @@ fn a_symlinked_light_starts_the_lightd_beside_its_target() {
     let link = daemon.dir.join("light");
     std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_light"), &link).unwrap();
     let mut pty = Pty::open();
-    let client = pty.spawn_light(&link, &daemon, &[], None);
+    let client = pty.spawn_light(&link, &daemon, &[], None, &[]);
     pty.wait_for("ready size 77x22");
     pty.type_keys(b"exit 0\r");
     let output = finish(client);
@@ -1270,9 +1280,41 @@ fn light_warns_when_lightd_runs_another_host_model() {
     assert!(output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("lightd is running shared hosts, not dedicated;"),
+        stderr.contains("lightd is running shared hosts, not dedicated "),
         "{stderr}"
     );
+}
+
+/// The user config reaches the lightd `light` starts, which then reports it in its hello.
+#[test]
+fn light_starts_lightd_with_the_user_config() {
+    let daemon = Daemon::absent("");
+    let home = daemon.dir.join("home");
+    fs::create_dir_all(home.join(".config/light")).unwrap();
+    fs::write(
+        home.join(".config/light/config.json"),
+        r#"{"host":{"model":"worker","sessionsPerShard":2}}"#,
+    )
+    .unwrap();
+    let pty = Pty::open();
+    let client = pty.spawn_light(
+        Path::new(env!("CARGO_BIN_EXE_light")),
+        &daemon,
+        &[],
+        None,
+        &[("HOME", home.to_str().unwrap())],
+    );
+    pty.wait_for("ready size 77x22");
+    let mut stream = UnixStream::connect(daemon.socket()).unwrap();
+    stream.set_read_timeout(Some(WAIT)).unwrap();
+    wire::write_frame(&mut stream, &json!({"op":"hello", "version":wire::VERSION})).unwrap();
+    let hello = wire::read_frame(&mut stream).unwrap().unwrap();
+    assert_eq!(
+        (&hello["model"], &hello["sessionsPerHost"]),
+        (&json!("worker"), &json!(2))
+    );
+    assert_eq!(daemon.light(&["kill", "1"])["op"], "ok");
+    finish(client);
 }
 
 fn cli_new_runs_a_session_in_the_terminal(model: &str) {

@@ -12,6 +12,7 @@ use client_progress::Spinner;
 use client_terminal::TtyWriter;
 use light::{
     broker::{QUIT_TIMEOUT, pi_command},
+    config::{Config, default_sessions_per_host},
     socket_path, wire,
 };
 use serde_json::{Map, Value, json};
@@ -60,7 +61,14 @@ fn run() -> io::Result<u8> {
             let error = pi_command()?.args(args).exec();
             return Err(io::Error::new(error.kind(), format!("could not run Pi: {error}")));
         }
-        Route::New(args) => return new(launch(args)?),
+        Route::New(args) => {
+            let request = launch(args)?;
+            let config = Config::load(&env::current_dir()?)?;
+            for warning in &config.warnings {
+                eprintln!("light: {warning}");
+            }
+            return new(request, &config);
+        }
         Route::Removed(verb) => {
             eprintln!("light: {verb} removed: a Light session ends with its terminal (#88)");
             return Ok(1);
@@ -121,7 +129,7 @@ fn print_json(value: &Value) -> io::Result<u8> {
 }
 
 /// Sends a create request and relays the granted session to this terminal.
-fn new(mut request: Value) -> io::Result<u8> {
+fn new(mut request: Value, config: &Config) -> io::Result<u8> {
     let id_fd = id_fd()?;
     let tty = client_terminal::Terminal::open()?;
     let size @ (cols, rows) = tty.size()?;
@@ -130,7 +138,7 @@ fn new(mut request: Value) -> io::Result<u8> {
     // Now, so that Ctrl-C while lightd starts leaves through the spinner's erase.
     client_terminal::install_signals()?;
     let mut spinner = Spinner::new(tty.writer()?, Instant::now(), cols, "Starting light…");
-    let (socket, grant) = match exchange(&request, "grant", Some(&mut spinner)) {
+    let (socket, grant) = match exchange(&request, "grant", Some((&mut spinner, config))) {
         Ok(granted) => granted,
         Err(error) => return client_terminal::interrupted().ok_or(error),
     };
@@ -196,17 +204,19 @@ fn id_fd() -> io::Result<Option<fs::File>> {
 }
 
 /// Sends one request and returns its first reply, retrying while another control holds the session.
-/// With a spinner, a missing lightd is started first, and the spinner shows it starting.
+/// With a spinner, a missing lightd is started first (with the config's daemon-wide settings), and the
+/// spinner shows it starting.
 fn exchange(
     request: &Value,
     expected: &str,
-    mut spinner: Option<&mut Spinner<TtyWriter>>,
+    launch: Option<(&mut Spinner<TtyWriter>, &Config)>,
 ) -> io::Result<(UnixStream, Value)> {
+    let (mut spinner, config) = launch.unzip();
     let start = spinner.is_some();
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let mut socket = match spinner.as_deref_mut() {
-            Some(spinner) => start_or_connect(spinner)?,
+            Some(spinner) => start_or_connect(spinner, config.unwrap())?,
             None => connect()?,
         };
         let greeting = wire::write_frame(&mut socket, &json!({"op":"hello", "version":wire::VERSION}))
@@ -228,18 +238,18 @@ fn exchange(
             return Err(io::Error::other(wire::OTHER_VERSION));
         }
         let hello = expect(hello, "hello")?;
-        // lightd takes its settings from whichever `light` started it.
-        let wanted = env::var("LIGHT_HOST_MODEL").unwrap_or_else(|_| "dedicated".into());
-        if start
-            && let Some(running) = hello["model"].as_str()
-            && running != wanted
-        {
-            if let Some(spinner) = spinner.as_deref_mut() {
-                spinner.clear();
+        if let Some(config) = config {
+            let differences = hello_differences(&hello, config);
+            if !differences.is_empty() {
+                if let Some(spinner) = spinner.as_deref_mut() {
+                    spinner.clear();
+                }
+                // lightd takes its settings from whichever `light` started it.
+                eprintln!(
+                    "light: lightd is running {}; its settings apply when it next starts",
+                    differences.join(" and ")
+                );
             }
-            eprintln!(
-                "light: lightd is running {running} hosts, not {wanted}; LIGHT_HOST_MODEL and other lightd settings apply when it next starts"
-            );
         }
         wire::write_frame(&mut socket, request)?;
         if request["op"] == "kill" {
@@ -256,6 +266,35 @@ fn exchange(
         }
         return Ok((socket, expect(reply, expected)?));
     }
+}
+
+/// How the running lightd differs from what this `light` would have started, as phrases for a warning.
+fn hello_differences(hello: &Value, config: &Config) -> Vec<String> {
+    let wanted = config.get("LIGHT_HOST_MODEL").unwrap_or_else(|| "dedicated".into());
+    let mut differences = Vec::new();
+    let running = hello["model"].as_str();
+    if let Some(running) = running.filter(|&running| running != wanted) {
+        differences.push(format!("{running} hosts, not {wanted} (host.model, LIGHT_HOST_MODEL)"));
+    }
+    // Dedicated hosts hold one session each, and a count only matters beside the model it was for.
+    if running != Some(wanted.as_str()) || wanted == "dedicated" {
+        return differences;
+    }
+    // An invalid count is for lightd to refuse, as it always has.
+    let wanted = config
+        .get("LIGHT_SESSIONS_PER_HOST")
+        .and_then(|count| count.parse::<u64>().ok())
+        .or_else(|| Some(default_sessions_per_host(&wanted) as u64));
+    if let Some(running) = hello["sessionsPerHost"]
+        .as_u64()
+        .filter(|&running| Some(running) != wanted)
+    {
+        differences.push(format!(
+            "{running} sessions per host, not {} (host.sessionsPerShard, LIGHT_SESSIONS_PER_HOST)",
+            wanted.unwrap()
+        ));
+    }
+    differences
 }
 
 /// Turns the spinner until the socket has something to read; the read that follows reports any error.
@@ -277,7 +316,7 @@ fn await_reply(socket: &UnixStream, spinner: &mut Spinner<TtyWriter>) -> io::Res
 }
 
 /// Connects to lightd, starting it when none is running; of several starting at once, one wins the socket.
-fn start_or_connect(spinner: &mut Spinner<TtyWriter>) -> io::Result<UnixStream> {
+fn start_or_connect(spinner: &mut Spinner<TtyWriter>, config: &Config) -> io::Result<UnixStream> {
     let deadline = Instant::now() + START_TIMEOUT;
     let log = socket_path()?.with_file_name("lightd.log");
     let mut daemon: Option<Child> = None;
@@ -306,7 +345,7 @@ fn start_or_connect(spinner: &mut Spinner<TtyWriter>) -> io::Result<UnixStream> 
             ));
         }
         if !starting {
-            daemon = Some(spawn_daemon(&log)?);
+            daemon = Some(spawn_daemon(&log, config)?);
         }
         spinner.tick(Instant::now());
         std::thread::sleep(Duration::from_millis(20));
@@ -316,7 +355,7 @@ fn start_or_connect(spinner: &mut Spinner<TtyWriter>) -> io::Result<UnixStream> 
 
 /// Starts lightd beside this binary, detached from this terminal so it outlives the client, with its
 /// stderr appended to a log beside the socket, which the lightd that wins the socket empties.
-fn spawn_daemon(log: &Path) -> io::Result<Child> {
+fn spawn_daemon(log: &Path, config: &Config) -> io::Result<Child> {
     let parent = log.parent().expect("validated socket parent");
     match fs::DirBuilder::new().mode(0o700).create(parent) {
         Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
@@ -339,6 +378,7 @@ fn spawn_daemon(log: &Path) -> io::Result<Child> {
         .current_dir("/")
         .env_remove("OSC7577_TOKEN")
         .env_remove("LIGHT_ID_FD")
+        .envs(config.daemon_vars())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(stderr);
