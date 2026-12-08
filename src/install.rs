@@ -72,8 +72,13 @@ pub fn run(prefix: &Path) -> io::Result<()> {
             if !legacy_daemon_running() {
                 remove(&path)?;
             }
-        } else if try_flock(&File::open(&path)?, libc::LOCK_EX)? {
-            remove(&path)?;
+        } else {
+            // Held through the removal, so a lightd of that release starting meanwhile fails loudly on the missing
+            // directory rather than losing its files later.
+            let held = File::open(&path)?;
+            if try_flock(&held, libc::LOCK_EX)? {
+                remove(&path)?;
+            }
         }
     }
     Ok(())

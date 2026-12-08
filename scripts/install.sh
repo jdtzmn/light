@@ -37,8 +37,9 @@ if command -v sha256sum >/dev/null 2>&1; then sha256sum -c ./*.sha256; else shas
 name=$(basename ./*.tar.gz .tar.gz)
 tar -xzf "$name.tar.gz"
 if [ -d "$name/share/light/host" ]; then
-  # A release from before versioned host directories, whose lightd has no installer: replace the old host tree.
-  rm -rf "$prefix/share/light"
+  # A release from before versioned host directories, whose lightd has no installer: replace only its flat host
+  # tree, leaving the versioned directories that newer lightds may be running from.
+  rm -rf "$prefix/share/light/host"
   tar -xzf "$name.tar.gz" --strip-components=1 -C "$prefix" "$name/bin" "$name/share"
 else
   # Installs beside the releases a running lightd still uses, then removes the ones none does.

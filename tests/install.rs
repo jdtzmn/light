@@ -395,3 +395,58 @@ fn an_upgrade_from_the_flat_layout_removes_it_once_no_lightd_runs() {
         "kept for a running lightd that runs the install"
     );
 }
+
+#[test]
+fn install_sh_of_a_flat_release_leaves_the_versioned_directories() {
+    let scratch = Scratch::new();
+    scratch.install("1.0");
+    // A flat archive as releases before versioned host directories shipped it, served by a fake `gh`.
+    let name = "light-0.9-flat";
+    let flat = scratch.0.join("flat");
+    let host = flat.join(name).join("share/light/host");
+    fs::create_dir_all(&host).unwrap();
+    fs::create_dir_all(flat.join(name).join("bin")).unwrap();
+    fs::write(host.join("light-host.mjs"), "").unwrap();
+    for binary in ["light", "lightd"] {
+        fs::write(flat.join(name).join("bin").join(binary), "flat\n").unwrap();
+    }
+    let tar = |args: &[&str]| {
+        assert!(
+            Command::new("tar")
+                .current_dir(&flat)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        )
+    };
+    tar(&["-czf", &format!("{name}.tar.gz"), name]);
+    let sum = Command::new("shasum")
+        .current_dir(&flat)
+        .args(["-a", "256", &format!("{name}.tar.gz")])
+        .output()
+        .unwrap();
+    fs::write(flat.join(format!("{name}.tar.gz.sha256")), sum.stdout).unwrap();
+    let bin = scratch.0.join("fake-bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(
+        bin.join("gh"),
+        format!("#!/bin/sh\ncp {0:?}/*.tar.gz {0:?}/*.sha256 .\n", flat),
+    )
+    .unwrap();
+    fs::set_permissions(bin.join("gh"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+
+    let output = Command::new("sh")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/install.sh"))
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .env("PREFIX", scratch.prefix())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(scratch.installed(), ["1.0", "host"]);
+    assert!(scratch.prefix().join("share/light/1.0/host/light-host.mjs").is_file());
+    assert_eq!(
+        fs::read_to_string(scratch.prefix().join("bin/lightd")).unwrap(),
+        "flat\n"
+    );
+}
