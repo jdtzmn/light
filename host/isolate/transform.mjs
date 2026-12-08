@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 // The jiti Pi itself depends on, so the transform matches what Pi's loader would produce.
 const piRequire = createRequire(fileURLToPath(import.meta.resolve('@earendil-works/pi-coding-agent')));
 const jitiRoot = path.resolve(path.dirname(piRequire.resolve('jiti')), '..');
-const JITI_VERSION = JSON.parse(fs.readFileSync(path.join(jitiRoot, 'package.json'), 'utf8')).version;
+export const JITI_VERSION = JSON.parse(fs.readFileSync(path.join(jitiRoot, 'package.json'), 'utf8')).version;
 export const TS = /\.(?:ts|mts|cts|tsx)$/;
 // lightd passes the directory (src/lib.rs vm_cache_dir); this default only serves a host started without it.
 // A per-user directory outside the install tree: the installer replaces share/light, and entries are keyed by content,
@@ -24,27 +24,31 @@ const defaultCacheDir = () =>
     'light/vm-cache',
   );
 // An empty or relative LIGHT_VM_CACHE counts as unset, as in lightd (src/lib.rs vm_cache_dir).
-const CACHE_DIR = path.isAbsolute(process.env.LIGHT_VM_CACHE ?? '') ? process.env.LIGHT_VM_CACHE : defaultCacheDir();
+export const CACHE_DIR = path.isAbsolute(process.env.LIGHT_VM_CACHE ?? '')
+  ? process.env.LIGHT_VM_CACHE
+  : defaultCacheDir();
 fs.mkdirSync(CACHE_DIR, { recursive: true, mode: 0o700 });
 // Nothing else evicts entries, and every extension or Pi update leaves its old ones behind: an entry unused for
 // PRUNE_MS goes. A hit refreshes its mtime (cacheHit), at most once per TOUCH_MS, so a used entry stays and a read costs
 // no write. The sweep runs at most once per PRUNE_EVERY_MS across hosts, tracked by a marker's mtime.
 export const PRUNE_MS = 30 * 24 * 3600_000;
-const TOUCH_MS = 24 * 3600_000;
+export const TOUCH_MS = 24 * 3600_000;
 const PRUNE_EVERY_MS = 24 * 3600_000;
+// Returns whether this call swept.
 export function pruneCache(dir = CACHE_DIR, now = Date.now()) {
   const marker = path.join(dir, '.pruned');
   try {
-    if (now - fs.statSync(marker).mtimeMs < PRUNE_EVERY_MS) return;
+    if (now - fs.statSync(marker).mtimeMs < PRUNE_EVERY_MS) return false;
   } catch {}
   fs.writeFileSync(marker, '');
   for (const name of fs.readdirSync(dir)) {
-    if (!name.endsWith('.js')) continue;
+    if (!name.endsWith('.js') && !/^manifest-.*\.json$/.test(name)) continue;
     const entry = path.join(dir, name);
     try {
       if (now - fs.statSync(entry).mtimeMs > PRUNE_MS) fs.rmSync(entry, { force: true });
     } catch {}
   }
+  return true;
 }
 // A transform killed between write and rename leaves `<entry>.<pid>.tmp`; drop those whose writer is gone (another
 // host may be writing its own right now).
@@ -57,8 +61,10 @@ for (const name of fs.readdirSync(CACHE_DIR)) {
     if (error.code === 'ESRCH') fs.rmSync(path.join(CACHE_DIR, name), { force: true });
   }
 }
+// Whether this host swept the cache at load (manifest.mjs then drops the entries of what was swept).
+export let swept = false;
 try {
-  pruneCache();
+  swept = pruneCache();
 } catch {} // a cache that cannot be swept still works
 
 // Whether the cache holds `entry`; a hit keeps it from being pruned.

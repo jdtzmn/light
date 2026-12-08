@@ -54,12 +54,12 @@ const run = (cacheDir, files, extraEnv = {}, imports = false) => {
   return { ...JSON.parse(result.stdout), stderr: result.stderr };
 };
 const warnings = stderr => stderr.match(/light: transform process failed.*\n/g) ?? [];
-// A transform process killed between write and rename leaves its temp file behind; the next host removes it.
+// The transform entries (not the manifest, the prune marker or a killed transform's temp file, which the next host removes).
 const entries = cacheDir =>
   Object.fromEntries(
     fs
       .readdirSync(cacheDir)
-      .filter(f => !f.endsWith('.tmp'))
+      .filter(f => f.endsWith('.js'))
       .map(f => [f, fs.readFileSync(path.join(cacheDir, f), 'utf8')]),
   );
 

@@ -29,7 +29,10 @@ test('the same file at two paths is transformed once, unless it reads import.met
     execFileSync(process.execPath, [...REQUIRED_NODE_FLAGS, '--no-warnings', '--input-type=module', '-e', program], {
       env: { ...process.env, NODE_OPTIONS: '', LIGHT_VM_CACHE: cache },
     });
-    const entries = fs.readdirSync(cache).map(name => fs.readFileSync(path.join(cache, name), 'utf8'));
+    const entries = fs
+      .readdirSync(cache)
+      .filter(name => name.endsWith('.js'))
+      .map(name => fs.readFileSync(path.join(cache, name), 'utf8'));
     assert.equal(entries.filter(code => code.includes('42')).length, 1);
     // import.meta.url is inlined as each file's own URL.
     const metas = entries.filter(code => code.includes('where'));
@@ -122,6 +125,52 @@ test('a new TRANSFORM_FORMAT misses every older entry, the same format hits', ()
     );
     assert.equal(keys[0], keys[1]);
     assert.notEqual(keys[0], keys[2]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Runs compile(file, 'async') in a fresh host process and reports how many times the host read the file's source.
+const compileInHost = (cache, file) =>
+  JSON.parse(
+    execFileSync(
+      process.execPath,
+      [
+        ...REQUIRED_NODE_FLAGS,
+        '--no-warnings',
+        '--input-type=module',
+        '-e',
+        `import fs from 'node:fs';
+        let reads = 0;
+        const read = fs.readFileSync;
+        fs.readFileSync = (p, ...rest) => { if (p === ${JSON.stringify(file)}) reads++; return read(p, ...rest); };
+        const { compile } = await import(${JSON.stringify(cacheModule)});
+        const text = compile(${JSON.stringify(file)}, 'async')().toString();
+        console.log(JSON.stringify({ reads, text }));`,
+      ],
+      { env: { ...process.env, NODE_OPTIONS: '', LIGHT_VM_CACHE: cache }, encoding: 'utf8' },
+    ),
+  );
+
+test('a file the manifest knows is neither read nor hashed, and one changed in place is (#49)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'light-manifest-'));
+  try {
+    const cache = path.join(dir, 'cache');
+    const file = path.join(dir, 'version.ts');
+    fs.writeFileSync(file, 'export const version: string = "1.2.3";\n');
+    assert.equal(compileInHost(cache, file).reads, 1); // a miss: transformed, and learned
+    assert.ok(fs.readdirSync(cache).some(name => /^manifest-.*\.json$/.test(name)));
+    const warm = compileInHost(cache, file);
+    assert.equal(warm.reads, 0);
+    assert.match(warm.text, /1\.2\.3/);
+
+    // Same size, same mtime (as npm's tarballs have for every file): only ctime says it changed.
+    const { atime, mtime } = fs.statSync(file);
+    fs.writeFileSync(file, 'export const version: string = "1.2.4";\n');
+    fs.utimesSync(file, atime, mtime);
+    const changed = compileInHost(cache, file);
+    assert.equal(changed.reads, 1);
+    assert.match(changed.text, /1\.2\.4/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

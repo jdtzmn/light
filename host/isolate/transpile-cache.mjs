@@ -17,6 +17,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import vm from 'node:vm';
 import { MessageChannel, Worker, receiveMessageOnPort } from 'node:worker_threads';
+import { lookup, record, signature } from './manifest.mjs';
 import { NAMES } from './session-globals.mjs';
 import { TS, cacheHit, cachePath, readHit, transformToCache } from './transform.mjs';
 
@@ -265,16 +266,31 @@ const stackHere = caller => {
   return site;
 };
 
-function transform(file, source, async) {
+// The transformed code of `file`: from the entry the manifest names for the file as it is now, without reading it, else
+// by the content of its source (learning the entry for next time).
+function transform(file, async) {
+  const sig = signature(file);
+  const known = sig && lookup(file, async, sig);
+  const knownCode = known ? readHit(known) : undefined;
+  if (knownCode !== undefined) return knownCode;
+  const source = readSource(file);
   const cached = cachePath(file, source, async);
   const hit = readHit(cached);
-  if (hit !== undefined) return hit;
+  if (hit !== undefined) {
+    if (sig) record(file, async, sig, cached);
+    return hit;
+  }
   if (failures < MAX_FAILURES) {
     // The child reads the file again; should it have changed since, the reply names the entry for what it read.
     const written = entry(file, transformOutOfProcess({ file, async }), stackHere(transform));
-    if (written) return fs.readFileSync(written, 'utf8');
+    if (written) {
+      if (sig) record(file, async, sig, written);
+      return fs.readFileSync(written, 'utf8');
+    }
   }
-  return transformToCache(file, source, async).code;
+  const out = transformToCache(file, source, async);
+  if (sig) record(file, async, sig, out.cached);
+  return out.code;
 }
 
 // For import(): undefined when compile(file, 'async') would not transform, else a promise that settles once it is
@@ -284,8 +300,14 @@ function transform(file, source, async) {
 const awaited = new Map(); // cache entry -> promise of the counted reply
 export function compiling(file) {
   if (failures >= MAX_FAILURES || compiled.has(`async\0${file}`)) return;
+  const sig = signature(file);
+  const known = sig && lookup(file, true, sig);
+  if (known && cacheHit(known)) return;
   const cached = cachePath(file, readSource(file), true);
-  if (cacheHit(cached)) return;
+  if (cacheHit(cached)) {
+    if (sig) record(file, true, sig, cached);
+    return;
+  }
   let reply = awaited.get(cached);
   if (!reply) {
     reply = transformAwaited({ file, async: true }).finally(() => awaited.delete(cached));
@@ -296,7 +318,9 @@ export function compiling(file) {
   return reply.then(async reply => {
     const written = entry(file, reply, site);
     if (compiled.has(`async\0${file}`)) return; // another importer's
-    const code = written ? fs.readFileSync(written, 'utf8') : transformToCache(file, readSource(file), true).code;
+    const out = written ? undefined : transformToCache(file, readSource(file), true);
+    if (sig) record(file, true, sig, written ?? out.cached);
+    const code = out ? out.code : fs.readFileSync(written, 'utf8');
     compile(file, 'async', code);
     await new Promise(resolve => setImmediate(resolve));
   });
@@ -316,8 +340,8 @@ export function compile(file, mode, transformed) {
   const key = `${mode}\0${file}`;
   let outer = compiled.get(key);
   if (outer) return outer;
-  let code = transformed ?? readSource(file);
-  if (mode !== 'cjs' && transformed === undefined) code = transform(file, code, mode === 'async');
+  let code = transformed;
+  if (code === undefined) code = mode === 'cjs' ? readSource(file) : transform(file, mode === 'async');
   if (code.startsWith('#!')) code = `//${code}`;
   // The module function is parenthesized, as in jiti, so V8 compiles it with the script rather than lazily on its
   // first call: one pass over the source instead of two, and the larger share of the work leaves evaluation (#56).
