@@ -1684,7 +1684,7 @@ fn shared_start_failing_after_its_grant_tells_the_client() {
     let grant = conn.next();
     assert_eq!(grant["op"], "grant", "{grant}");
     conn.epoch = grant["epoch"].as_u64().unwrap();
-    conn.output_until(b"light: could not launch Pi host: worker host refused attach");
+    conn.output_until(b"light: could not launch Pi host: shared host refused attach");
     assert_eq!(conn.next_control(), json!({"op":"exit", "code":1}));
     assert!(daemon.list().is_empty());
 }
