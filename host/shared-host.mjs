@@ -417,9 +417,14 @@ function finish(state, code) {
     .then(() => isolation.closeSession(state.id))
     .catch(() => {});
   // Work the session left pending (Pi starts a 15 s AbortSignal.timeout as it starts) still holds this store
-  // until it runs; dropping the session from the store leaves that work only the store itself to hold.
-  state.handle = state.controller = undefined;
-  state.pending = [];
+  // until it runs. Dropping the session from the store, and its terminal with the listeners extensions put on it,
+  // leaves that work only the store itself to hold; fresh streams take its late writes and drop them.
+  Object.assign(state, terminal(state, state.stdout.columns, state.stdout.rows), {
+    handle: undefined,
+    controller: undefined,
+    pending: [],
+  });
+  state.stdin.push(null);
   closes++;
   sentinel.closed(state.id, roots ?? {});
   // Before the exit report, so lightd knows not to place the next session here by the time it hears of this one.

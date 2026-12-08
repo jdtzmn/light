@@ -44,6 +44,15 @@ test('shared: closed sessions are collected, and a host retires after enough clo
   assert.doesNotMatch(host.stderr(), /still reachable/);
 });
 
+test('shared: a closed session is collected while work it started is still pending', { timeout: 180000 }, async t => {
+  // Pi starts a 15 s AbortSignal.timeout as a session starts, and the session closes well before it fires.
+  const { close, settled } = await churning(t, ['listen-terminal'], {});
+  await close('a');
+  await close('b');
+  const reply = await settled();
+  assert.deepEqual([reply.closes, reply.retained, reply.watching], [2, [], 0]);
+});
+
 test('shared: a closed session an extension keeps reachable is logged, and retires the host', {
   timeout: 180000,
 }, async t => {
