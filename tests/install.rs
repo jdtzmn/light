@@ -352,18 +352,35 @@ fn concurrent_installs_take_turns() {
     );
 }
 
-/// The flat share/light/host of releases before versioned directories, with a running lightd of that release,
-/// played by bash under the daemon name, as the installer's ancestor (`light` running the install) or not.
-fn legacy(scratch: &Scratch, daemon: Option<bool>) -> bool {
+/// A lightd of a release before versioned directories, played by bash under the daemon name.
+enum Legacy {
+    None,
+    /// Run from another prefix's bin.
+    Elsewhere,
+    /// Run from this prefix's bin.
+    Running,
+    /// Run from this prefix's bin, as the installer's ancestor (`light` running the install).
+    Installing,
+    /// Run by name from PATH.
+    ByName,
+}
+
+/// Whether the flat share/light/host of releases before versioned directories survives an install beside `legacy`.
+fn legacy(scratch: &Scratch, legacy: Legacy) -> bool {
     let flat = scratch.prefix().join("share/light/host");
     fs::create_dir_all(&flat).unwrap();
     fs::write(flat.join("light-host.mjs"), "").unwrap();
-    let fake = scratch.0.join(scratch.daemon_name());
+    let bin = match legacy {
+        Legacy::Elsewhere | Legacy::ByName => scratch.0.join("elsewhere/bin"),
+        _ => scratch.prefix().join("bin"),
+    };
+    fs::create_dir_all(&bin).unwrap();
+    let fake = bin.join(scratch.daemon_name());
     symlink("/bin/bash", &fake).unwrap();
     let archive = scratch.archive("1.0");
     let mut running = None;
-    let succeeded = match daemon {
-        Some(true) => {
+    let succeeded = match legacy {
+        Legacy::Installing => {
             let install = install_command(&archive, &scratch.prefix(), "1.0", &scratch.daemon_name());
             // A list, not one command, so bash runs the install as its child rather than exec'ing it.
             let script = format!("{:?} install {:?}; exit $?", install.get_program(), scratch.prefix());
@@ -372,16 +389,22 @@ fn legacy(scratch: &Scratch, daemon: Option<bool>) -> bool {
             command.envs(install.get_envs().filter_map(|(key, value)| Some((key, value?))));
             command.status().unwrap().success()
         }
-        Some(false) => {
+        Legacy::None => scratch.install_with("1.0", &scratch.daemon_name()).0,
+        _ => {
+            // By name, argv[0] is the bare name that PATH resolved.
+            let program = match legacy {
+                Legacy::ByName => PathBuf::from(scratch.daemon_name()),
+                _ => fake.clone(),
+            };
             // A builtin, so killing bash leaves nothing behind; it waits on stdin until then.
-            let child = Command::new(&fake)
+            let child = Command::new(program)
+                .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
                 .args(["-c", "read -r _"])
                 .stdin(Stdio::piped())
                 .spawn();
             running = Some(child.unwrap());
             scratch.install_with("1.0", &scratch.daemon_name()).0
         }
-        None => scratch.install_with("1.0", &scratch.daemon_name()).0,
     };
     if let Some(mut child) = running {
         let _ = child.kill();
@@ -393,12 +416,20 @@ fn legacy(scratch: &Scratch, daemon: Option<bool>) -> bool {
 }
 
 #[test]
-fn an_upgrade_from_the_flat_layout_removes_it_once_no_lightd_runs() {
-    assert!(!legacy(&Scratch::new(), None), "no lightd: removed");
-    assert!(legacy(&Scratch::new(), Some(false)), "kept for a running lightd");
+fn an_upgrade_from_the_flat_layout_removes_it_once_no_lightd_of_the_prefix_runs() {
+    assert!(!legacy(&Scratch::new(), Legacy::None), "no lightd: removed");
     assert!(
-        legacy(&Scratch::new(), Some(true)),
+        !legacy(&Scratch::new(), Legacy::Elsewhere),
+        "only another prefix's lightd: removed"
+    );
+    assert!(legacy(&Scratch::new(), Legacy::Running), "kept for a running lightd");
+    assert!(
+        legacy(&Scratch::new(), Legacy::Installing),
         "kept for a running lightd that runs the install"
+    );
+    assert!(
+        legacy(&Scratch::new(), Legacy::ByName),
+        "kept for a lightd run from PATH, maybe this prefix's"
     );
 }
 

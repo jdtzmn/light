@@ -69,7 +69,7 @@ pub fn run(prefix: &Path) -> io::Result<()> {
         let path = entry.path();
         if name == "host" {
             // The flat layout of releases before versioned directories: its lightd holds no lock to test.
-            if !legacy_daemon_running() {
+            if !legacy_daemon_running(&bin) {
                 remove(&path)?;
             }
         } else {
@@ -84,10 +84,20 @@ pub fn run(prefix: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Whether any lightd other than this one runs, which could be a release that used the flat `share/light/host`.
-/// shortcut: any running lightd keeps the flat directory until a later install, which is harmless but untidy.
-fn legacy_daemon_running() -> bool {
+/// Whether a lightd other than this one runs from `bin`, which could be a release that used the flat
+/// `share/light/host`. Those releases start lightd by its canonical path beside `light`; one run by name from
+/// PATH, or by a relative path, counts too, since it may be this prefix's.
+fn legacy_daemon_running(bin: &Path) -> bool {
     let name = env::var("LIGHT_DAEMON_NAME").unwrap_or_else(|_| "lightd".into());
+    let Ok(bin) = fs::canonicalize(bin) else {
+        return true;
+    };
+    let ours = |argv0: &Path| {
+        argv0.file_name().is_some_and(|base| *base == *name)
+            && argv0
+                .parent()
+                .is_none_or(|dir| !dir.is_absolute() || fs::canonicalize(dir).is_ok_and(|dir| dir == bin))
+    };
     // Not pgrep: on macOS it never matches its own ancestors, and an install can run under a lightd. Not
     // `comm`: Linux truncates it to 15 bytes. argv[0] may hold spaces, so any space-ended prefix of the command
     // line counts; a false match only keeps the flat directory until a later install.
@@ -106,7 +116,7 @@ fn legacy_daemon_running() -> bool {
                 .match_indices(' ')
                 .map(|(end, _)| &command[..end])
                 .chain([command])
-                .any(|argv0| Path::new(argv0).file_name().is_some_and(|base| *base == *name))
+                .any(|argv0| ours(Path::new(argv0)))
     })
 }
 
