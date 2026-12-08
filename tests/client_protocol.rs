@@ -642,3 +642,98 @@ fn suspend_restores_the_terminal_and_keeps_the_session() {
     code(client.finish(), 0);
     pty.assert_restored(saved);
 }
+
+fn write_config(path: PathBuf, text: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+/// A new session against a lightd that reports `model` hosts of `per_host` sessions, with `broker.dir` as
+/// both HOME and the project directory, and `env` set; returns what `light` said on stderr.
+fn new_against_lightd(broker: &Broker, model: &str, per_host: u64, env: &[(&str, &str)]) -> String {
+    let pty = Pty::open();
+    let client = pty.spawn(
+        broker.client(&[]).env("HOME", &broker.dir).envs(env.iter().copied()),
+        None,
+    );
+    let mut socket = broker.accept();
+    receive(&mut socket);
+    send(
+        &mut socket,
+        json!({"op":"hello", "version":wire::VERSION, "model":model, "sessionsPerHost":per_host}),
+    );
+    assert_eq!(receive(&mut socket)["op"], "create");
+    grant(&mut socket);
+    send(&mut socket, json!({"op":"exit", "code":0}));
+    let output = client.finish();
+    code(output.clone(), 0);
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[test]
+fn config_files_set_what_light_expects_of_lightd_and_the_project_cannot() {
+    let broker = Broker::fixture();
+    write_config(
+        broker.dir.join(".config/light/config.json"),
+        r#"{"host":{"model":"worker","sessionsPerShard":3}}"#,
+    );
+    write_config(
+        broker.dir.join(".light/config.json"),
+        r#"{"host":{"model":"shared"},"unknown":1}"#,
+    );
+    let stderr = new_against_lightd(&broker, "worker", 5, &[]);
+    assert!(
+        stderr
+            .contains("lightd is running 5 sessions per host, not 3 (host.sessionsPerShard, LIGHT_SESSIONS_PER_HOST)"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("hosts, not"), "{stderr}");
+    assert!(stderr.contains(".light/config.json: host.model is ignored"), "{stderr}");
+    assert!(
+        stderr.contains("unknown key unknown is ignored; valid keys: host"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn the_environment_beats_the_config_files() {
+    let broker = Broker::fixture();
+    write_config(
+        broker.dir.join(".config/light/config.json"),
+        r#"{"host":{"model":"worker","sessionsPerShard":3}}"#,
+    );
+    let stderr = new_against_lightd(
+        &broker,
+        "shared",
+        7,
+        &[("LIGHT_HOST_MODEL", "shared"), ("LIGHT_SESSIONS_PER_HOST", "7")],
+    );
+    assert!(!stderr.contains("lightd is running"), "{stderr}");
+}
+
+#[test]
+fn a_bad_config_stops_light_before_it_connects() {
+    let broker = Broker::fixture();
+    let file = broker.dir.join("xdg/light/config.json");
+    write_config(file.clone(), r#"{"host":{"model":"mixed"}}"#);
+    let pty = Pty::open();
+    let client = pty.spawn(
+        broker
+            .client(&[])
+            .env("HOME", &broker.dir)
+            .env("XDG_CONFIG_HOME", broker.dir.join("xdg")),
+        None,
+    );
+    let output = client.finish();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(&format!(
+            "light: {}: host.model must be dedicated, worker or shared",
+            file.display()
+        )),
+        "{stderr}"
+    );
+    broker.listener.set_nonblocking(true).unwrap();
+    assert_eq!(broker.listener.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+}

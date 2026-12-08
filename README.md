@@ -113,17 +113,49 @@ with `pkill -x lightd`: its sessions quit as with `/quit`, and `light -r` resume
 
 ## Configuration
 
-All configuration is through environment variables. The variables marked with `lightd` are read when the daemon
-starts, from the environment of the `light` that starts it. A running `lightd` keeps its settings until it exits;
-`light` warns when your `LIGHT_HOST_MODEL` differs from the running daemon's. `lightd` writes its errors to
-`lightd.log` beside the socket, and `light` prints the end of that log when `lightd` fails to start.
+Light reads settings from a user config file, a project config file, and environment variables. For each setting,
+an environment variable wins over the project file, which wins over the user file, which wins over the default.
+
+| File | Location |
+|---|---|
+| User | `$XDG_CONFIG_HOME/light/config.json` (when absolute), else `~/.config/light/config.json` |
+| Project | `.light/config.json` in the directory you run `light` from (parent directories are not searched) |
+
+Both are JSON, like Pi's `settings.json`. A missing file is fine. `light` reads them when it starts a session, not
+for `light ls`, `kill`, `nap`, or `wake`.
+
+```json
+{ "host": { "model": "shared", "sessionsPerShard": 8 } }
+```
+
+| Key | Type | Default | Environment variable |
+|---|---|---|---|
+| `host.model` | `dedicated`, `worker` or `shared` | `dedicated` | `LIGHT_HOST_MODEL` |
+| `host.sessionsPerShard` | positive integer | 5 (`worker`), 10 (`shared`) | `LIGHT_SESSIONS_PER_HOST` |
+| `host.workerHeapMb` | positive integer | 2048 | `LIGHT_WORKER_HEAP_MB` |
+
+One `lightd` serves every project and terminal, and it starts with the settings of whichever `light` started it.
+That makes every `host.*` key a user-wide setting, so a project file cannot set them: `light` warns and ignores
+them there. Put them in your user file or the environment. A running `lightd` keeps its settings until it exits, so
+when you start a session, `light` warns if the running daemon's host model or sessions per shard differ from what
+your configuration asks for. (`host.workerHeapMb` is not reported by the daemon, so it is not compared.) Light
+does not cap how many sessions one `lightd` holds, so there is no such key.
+
+A mistake in a key Light knows (invalid JSON, a value of the wrong type, `host.model` set to something else, a
+count of 0) stops `light` before anything starts, with the file and key in the message. A key Light does not know
+is ignored with a warning that lists the valid keys, so a config written for a newer Light still works.
+
+Everything else is environment-only. The variables marked with `lightd` are read when the daemon starts, from the
+environment of the `light` that starts it (with the user file's `host.*` values filled in for any variable you did
+not set). `lightd` writes its errors to `lightd.log` beside the socket, and `light` prints the end of that log
+when `lightd` fails to start.
 
 | Variable | Default | |
 |---|---|---|
 | `LIGHT_SOCKET` | `$XDG_RUNTIME_DIR/light/light.sock`, else `/tmp/light-<uid>/light.sock` | Broker socket. It must sit in a private (0700) directory |
 | `LIGHT_NODE` | `node` on `PATH` | `lightd`: absolute path to the Node binary for hosts, used as given. `light` runs Pi directly with it too. Unset, worker and shared shards run the executable the `node` on `PATH` reports as `process.execPath`, so a version-manager shim works |
-| `LIGHT_HOST_MODEL` | `dedicated` | `lightd`: `dedicated`, `worker`, or `shared` (see below) |
-| `LIGHT_SESSIONS_PER_HOST` | 5 (`worker`), 10 (`shared`) | `lightd`: sessions per shard process |
+| `LIGHT_HOST_MODEL` | `dedicated` | `lightd`: `dedicated`, `worker`, or `shared` (see below). Also `host.model` |
+| `LIGHT_SESSIONS_PER_HOST` | 5 (`worker`), 10 (`shared`) | `lightd`: sessions per shard process. Also `host.sessionsPerShard` |
 | `LIGHT_PI_HOST`, `LIGHT_WORKER_HOST`, `LIGHT_SHARED_HOST` | `host/*.mjs` in the build checkout | `lightd`: host script for each model. `light` runs Pi directly through `LIGHT_PI_HOST` |
 | `LIGHT_ID_FD` | none | New sessions: write the session id to this fd (≥ 3), for scripts |
 

@@ -1,0 +1,281 @@
+//! Light's settings files: a user file and a project file, under the environment.
+//!
+//! Per key, an environment variable wins over the project file, which wins over the user file. `light`
+//! reads and checks the files, so mistakes show on its terminal; `lightd` stays environment-only, and
+//! `light` hands it the daemon-wide values when it starts one.
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::{env, fs, io};
+
+const MODELS: [&str; 3] = ["dedicated", "worker", "shared"];
+
+/// Sessions per shard when nothing sets it: a worker carries its own isolate (tens of MB); a shared-isolate
+/// session costs far less, but a stall on a shard's one thread freezes all of its sessions, so the cap
+/// bounds the blast radius.
+pub fn default_sessions_per_host(model: &str) -> usize {
+    if model == "shared" { 10 } else { 5 }
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Model,
+    Count,
+}
+
+struct Setting {
+    section: &'static str,
+    key: &'static str,
+    /// The variable that overrides it, which `lightd` or a host reads.
+    var: &'static str,
+    kind: Kind,
+    /// Applies to the one `lightd` every project shares, so only the user file and the environment set it.
+    daemon: bool,
+}
+
+const SETTINGS: &[Setting] = &[
+    Setting {
+        section: "host",
+        key: "model",
+        var: "LIGHT_HOST_MODEL",
+        kind: Kind::Model,
+        daemon: true,
+    },
+    Setting {
+        section: "host",
+        key: "sessionsPerShard",
+        var: "LIGHT_SESSIONS_PER_HOST",
+        kind: Kind::Count,
+        daemon: true,
+    },
+    Setting {
+        section: "host",
+        key: "workerHeapMb",
+        var: "LIGHT_WORKER_HEAP_MB",
+        kind: Kind::Count,
+        daemon: true,
+    },
+];
+
+#[derive(Debug, Default)]
+pub struct Config {
+    /// Values from the files, by variable name, as the variable would hold them.
+    vars: BTreeMap<&'static str, String>,
+    /// Ignored keys and the like: the settings still apply, but the user should hear of them.
+    pub warnings: Vec<String>,
+}
+
+impl Config {
+    /// The user file and the project file in `cwd`.
+    pub fn load(cwd: &Path) -> io::Result<Self> {
+        Self::read(user_path().as_deref(), &cwd.join(".light/config.json"))
+    }
+
+    fn read(user: Option<&Path>, project: &Path) -> io::Result<Self> {
+        let mut config = Self::default();
+        if let Some(user) = user {
+            config.merge(user, false)?;
+        }
+        config.merge(project, true)?;
+        Ok(config)
+    }
+
+    /// The setting `var` names: the environment, else the files. `None` leaves its default.
+    pub fn get(&self, var: &str) -> Option<String> {
+        env::var(var).ok().or_else(|| self.vars.get(var).cloned())
+    }
+
+    /// What a `lightd` started now needs besides the environment it inherits.
+    pub fn daemon_vars(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        self.vars
+            .iter()
+            .filter(|(var, _)| env::var_os(var).is_none())
+            .map(|(var, value)| (*var, value.as_str()))
+    }
+
+    fn merge(&mut self, path: &Path, project: bool) -> io::Result<()> {
+        let text = match fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(failed(path, error)),
+        };
+        let invalid = |message: String| failed(path, io::Error::new(io::ErrorKind::InvalidData, message));
+        let Value::Object(file) = serde_json::from_str(&text).map_err(|error| invalid(error.to_string()))? else {
+            return Err(invalid("expected a JSON object".into()));
+        };
+        let mut sections: Vec<&str> = SETTINGS.iter().map(|setting| setting.section).collect();
+        sections.dedup();
+        for (section, keys) in &file {
+            if !sections.contains(&section.as_str()) {
+                self.unknown(path, section, &sections);
+                continue;
+            }
+            let Value::Object(keys) = keys else {
+                return Err(invalid(format!("{section} must be an object")));
+            };
+            for (key, value) in keys {
+                let Some(setting) = SETTINGS.iter().find(|s| s.section == section && s.key == key) else {
+                    let valid: Vec<String> = SETTINGS
+                        .iter()
+                        .filter(|s| s.section == section)
+                        .map(|s| format!("{section}.{}", s.key))
+                        .collect();
+                    self.unknown(path, &format!("{section}.{key}"), &valid);
+                    continue;
+                };
+                let value = setting
+                    .kind
+                    .check(value)
+                    .ok_or_else(|| invalid(format!("{section}.{key} must be {}", setting.kind.expected())))?;
+                if project && setting.daemon {
+                    self.warnings.push(format!(
+                        "{}: {section}.{key} is ignored: it applies to the lightd every project shares. Set it in the user config or {}",
+                        path.display(),
+                        setting.var
+                    ));
+                } else {
+                    self.vars.insert(setting.var, value);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn unknown(&mut self, path: &Path, key: &str, valid: &[impl AsRef<str>]) {
+        let valid: Vec<&str> = valid.iter().map(AsRef::as_ref).collect();
+        self.warnings.push(format!(
+            "{}: unknown key {key} is ignored; valid keys: {}",
+            path.display(),
+            valid.join(", ")
+        ));
+    }
+}
+
+impl Kind {
+    /// The variable's form of `value`, if it is one.
+    fn check(self, value: &Value) -> Option<String> {
+        match self {
+            Kind::Model => value.as_str().filter(|model| MODELS.contains(model)).map(str::to_owned),
+            Kind::Count => value.as_u64().filter(|&count| count > 0).map(|count| count.to_string()),
+        }
+    }
+
+    fn expected(self) -> &'static str {
+        match self {
+            Kind::Model => "dedicated, worker or shared",
+            Kind::Count => "a positive integer",
+        }
+    }
+}
+
+fn failed(path: &Path, error: io::Error) -> io::Error {
+    io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+}
+
+/// `$XDG_CONFIG_HOME/light/config.json`, else `~/.config/light/config.json` (also on macOS, as opencode does).
+fn user_path() -> Option<PathBuf> {
+    let base = match env::var_os("XDG_CONFIG_HOME").map(PathBuf::from) {
+        Some(dir) if dir.is_absolute() => dir,
+        _ => PathBuf::from(env::var_os("HOME").filter(|home| !home.is_empty())?).join(".config"),
+    };
+    Some(base.join("light/config.json"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn files(user: &str, project: &str) -> io::Result<Config> {
+        let dir = std::env::temp_dir().join(format!(
+            "light-config-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let (user_file, project_file) = (dir.join("user.json"), dir.join("project.json"));
+        fs::write(&user_file, user).unwrap();
+        fs::write(&project_file, project).unwrap();
+        let config = Config::read(Some(&user_file), &project_file);
+        fs::remove_dir_all(&dir).unwrap();
+        config
+    }
+
+    #[test]
+    fn user_file_sets_daemon_wide_values() {
+        let config = files(
+            r#"{"host":{"model":"shared","sessionsPerShard":7,"workerHeapMb":512}}"#,
+            "{}",
+        )
+        .unwrap();
+        assert_eq!(config.vars["LIGHT_HOST_MODEL"], "shared");
+        assert_eq!(config.vars["LIGHT_SESSIONS_PER_HOST"], "7");
+        assert_eq!(config.vars["LIGHT_WORKER_HEAP_MB"], "512");
+        assert!(config.warnings.is_empty());
+    }
+
+    #[test]
+    fn project_file_cannot_set_daemon_wide_values() {
+        let config = files(
+            r#"{"host":{"model":"worker"}}"#,
+            r#"{"host":{"model":"shared","sessionsPerShard":3}}"#,
+        )
+        .unwrap();
+        assert_eq!(config.vars["LIGHT_HOST_MODEL"], "worker");
+        assert!(!config.vars.contains_key("LIGHT_SESSIONS_PER_HOST"));
+        assert_eq!(config.warnings.len(), 2);
+        assert!(
+            config.warnings[0].contains("project.json: host.model is ignored"),
+            "{:?}",
+            config.warnings
+        );
+    }
+
+    #[test]
+    fn unknown_keys_warn_with_the_valid_ones() {
+        let config = files(r#"{"host":{"sessionsPerShrd":3},"naps":{}}"#, "{}").unwrap();
+        assert!(config.vars.is_empty());
+        assert_eq!(config.warnings.len(), 2);
+        assert!(
+            config.warnings.iter().any(|w| w.contains("user.json: unknown key host.sessionsPerShrd is ignored; valid keys: host.model, host.sessionsPerShard, host.workerHeapMb")),
+            "{:?}",
+            config.warnings
+        );
+        assert!(
+            config
+                .warnings
+                .iter()
+                .any(|w| w.contains("unknown key naps is ignored; valid keys: host"))
+        );
+    }
+
+    #[test]
+    fn mistakes_in_known_keys_are_errors_naming_the_file() {
+        for (text, message) in [
+            ("{", "user.json: EOF while parsing an object at line 1 column 1"),
+            ("[]", "user.json: expected a JSON object"),
+            (r#"{"host":3}"#, "user.json: host must be an object"),
+            (
+                r#"{"host":{"model":"mixed"}}"#,
+                "user.json: host.model must be dedicated, worker or shared",
+            ),
+            (
+                r#"{"host":{"sessionsPerShard":0}}"#,
+                "user.json: host.sessionsPerShard must be a positive integer",
+            ),
+            (
+                r#"{"host":{"workerHeapMb":"big"}}"#,
+                "user.json: host.workerHeapMb must be a positive integer",
+            ),
+        ] {
+            let error = files(text, "{}").unwrap_err().to_string();
+            assert!(error.ends_with(message), "{error} should end with {message}");
+        }
+    }
+
+    #[test]
+    fn missing_files_are_fine_and_a_directory_is_not() {
+        let missing = Path::new("/nonexistent/light/config.json");
+        assert!(Config::read(Some(missing), missing).unwrap().vars.is_empty());
+        assert!(Config::read(None, Path::new("/")).is_err());
+    }
+}
