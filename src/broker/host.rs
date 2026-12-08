@@ -48,6 +48,15 @@ pub(super) enum Model {
 }
 
 impl Model {
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "dedicated" => Some(Model::Dedicated),
+            "worker" => Some(Model::Worker),
+            "shared" => Some(Model::Shared),
+            _ => None,
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Model::Dedicated => "dedicated",
@@ -62,24 +71,24 @@ pub(super) struct Host {
     pub script: PathBuf,
     pub model: Model,
     pub per_shard: usize,
+    /// The worker heap of the shards started next, in MB; None leaves the host's default.
+    pub heap_mb: Option<u64>,
     /// This release's installed directory, held for as long as lightd runs (see `hold_release`).
     _release: Option<fs::File>,
 }
 
 impl Host {
     pub fn resolve() -> io::Result<Self> {
-        let mut node = node()?;
-        let model = match env::var("LIGHT_HOST_MODEL").as_deref() {
-            Ok("dedicated") | Err(env::VarError::NotPresent) => Model::Dedicated,
-            Ok("worker") => Model::Worker,
-            Ok("shared") => Model::Shared,
-            _ => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "LIGHT_HOST_MODEL must be worker, shared or dedicated",
-                ));
-            }
-        };
+        let model = match env::var("LIGHT_HOST_MODEL") {
+            Err(env::VarError::NotPresent) => Some(Model::Dedicated),
+            value => value.ok().and_then(|name| Model::parse(&name)),
+        }
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "LIGHT_HOST_MODEL must be worker, shared or dedicated",
+            )
+        })?;
         let per_shard = match env::var("LIGHT_SESSIONS_PER_HOST") {
             Err(env::VarError::NotPresent) => crate::config::default_sessions_per_host(model.name()),
             value => value
@@ -93,8 +102,28 @@ impl Host {
                     )
                 })?,
         };
-        // Before the scripts below are found: an install waits for this, or this for the install.
+        let heap_mb = env::var("LIGHT_WORKER_HEAP_MB").ok().and_then(|mb| mb.parse().ok());
+        // Before the scripts are found: an install waits for this, or this for the install.
         let release = hold_release()?;
+        let mut host = Self::new(model, per_shard, heap_mb)?;
+        host._release = release;
+        Ok(host)
+    }
+
+    /// Applies new settings to the hosts started from now on; the old ones stay as they were if any is unusable.
+    pub fn reconfigure(&mut self, model: Model, per_shard: usize, heap_mb: Option<u64>) -> io::Result<()> {
+        if model != self.model {
+            let mut host = Self::new(model, per_shard, heap_mb)?;
+            host._release = self._release.take();
+            *self = host;
+        } else {
+            (self.per_shard, self.heap_mb) = (per_shard, heap_mb);
+        }
+        Ok(())
+    }
+
+    fn new(model: Model, per_shard: usize, heap_mb: Option<u64>) -> io::Result<Self> {
+        let mut node = node()?;
         // The project host owns the pinned dependency; cwd and the client PATH do not select it.
         let (variable, default) = match model {
             Model::Dedicated => ("LIGHT_PI_HOST", "host/light-host.mjs"),
@@ -118,7 +147,8 @@ impl Host {
             script,
             model,
             per_shard,
-            _release: release,
+            heap_mb,
+            _release: None,
         })
     }
 

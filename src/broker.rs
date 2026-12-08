@@ -212,6 +212,8 @@ struct Session {
     /// Pi's `--name` from the launch arguments.
     name: Option<String>,
     started: Instant,
+    /// The model of the host this session runs on, which after `light reload` can differ from lightd's current one.
+    host_model: Model,
     launch: Prepared,
     control: Control,
     term: Term,
@@ -232,7 +234,7 @@ struct Session {
 impl Session {
     fn info(&self, op: &str) -> Value {
         let mut value = json!({"op":op,"id":self.id,"number":self.number,"name":self.name,
-            "cwd":self.launch.cwd,"age":self.started.elapsed().as_secs(),
+            "cwd":self.launch.cwd,"model":self.host_model.name(),"age":self.started.elapsed().as_secs(),
             "renderer":self.report.renderer,"activity":self.report.activity,"hostPid":self.pid()});
         if let Some(reason) = &self.report.reason {
             value["reason"] = json!(reason);
@@ -767,7 +769,6 @@ impl Broker {
                     .map(|s| {
                         let mut entry = s.info("status");
                         entry.as_object_mut().unwrap().remove("op");
-                        entry["model"] = json!(self.host.model.name());
                         entry
                     })
                     .collect();
@@ -779,6 +780,8 @@ impl Broker {
             "wake" => self.control(client, &frame, "wake"),
             "focus" => self.control(client, &frame, "focus"),
             "kill" => self.kill(client, &frame),
+            "reload" if !self.stopping => self.reload(client, &frame),
+            "reload" => Err("broker is shutting down".into()),
             _ => Err("unknown light operation".into()),
         };
         if let Err(reason) = result {
@@ -810,27 +813,7 @@ impl Broker {
             .host
             .prepare(launch)
             .map_err(|_| "invalid or unavailable launch configuration")?;
-        let launched = match self.host.model {
-            Model::Dedicated => {
-                let control = self.runtime.0.join(format!("{slot:x}"));
-                let command = self
-                    .host
-                    .command(&launch, &control)
-                    .map_err(|_| "invalid or unavailable launch configuration")?;
-                Pty::spawn(command, launch.size).and_then(|pty| {
-                    let events = host::events(control.clone())?;
-                    Ok((Control::new(control.clone(), None)?, Term::Pty { pty, control, events }))
-                })
-            }
-            Model::Worker | Model::Shared => {
-                let shard = self
-                    .shards
-                    .iter()
-                    .find(|&(&id, shard)| !shard.retiring() && self.load(id) < self.host.per_shard)
-                    .map(|(&id, _)| id);
-                self.place(&id, &launch, &launch.argv, shard)
-            }
-        };
+        let launched = self.host_session(slot, &id, &launch, &launch.argv, None);
         let (control, term) = launched.map_err(|error| launch_error(&error))?;
         self.sessions.insert(
             slot,
@@ -839,6 +822,7 @@ impl Broker {
                 number,
                 name: name(&launch.argv),
                 started: Instant::now(),
+                host_model: self.host.model,
                 launch,
                 control,
                 term,
@@ -863,6 +847,101 @@ impl Broker {
         if progress {
             self.sessions.get_mut(&slot).unwrap().progress = Some(epoch);
         }
+        Ok(())
+    }
+
+    /// Starts a session on a host of the current model: a dedicated one on its own PTY, or in `shard` or, when that
+    /// is None, in a shard of that model with room, else in a new one.
+    fn host_session(
+        &mut self,
+        slot: u64,
+        id: &str,
+        launch: &Prepared,
+        argv: &[String],
+        shard: Option<ShardId>,
+    ) -> io::Result<(Control, Term)> {
+        match self.host.model {
+            Model::Dedicated => {
+                let control = self.runtime.0.join(format!("{slot:x}"));
+                let launch = Prepared {
+                    argv: argv.to_vec(),
+                    ..launch.clone()
+                };
+                let command = self.host.command(&launch, &control)?;
+                let pty = Pty::spawn(command, launch.size)?;
+                let events = host::events(control.clone())?;
+                Ok((Control::new(control.clone(), None)?, Term::Pty { pty, control, events }))
+            }
+            Model::Worker | Model::Shared => {
+                let shard = shard.or_else(|| {
+                    self.shards
+                        .iter()
+                        .find(|&(&id, shard)| {
+                            !shard.retiring() && shard.model() == self.host.model && self.load(id) < self.host.per_shard
+                        })
+                        .map(|(&id, _)| id)
+                });
+                self.place(id, launch, argv, shard)
+            }
+        }
+    }
+
+    /// Applies the settings a `light reload` resolved to the hosts started from now on: running sessions and their
+    /// shards stay as they are, and shards of another model take no new sessions. All or nothing.
+    fn reload(&mut self, client: ClientId, frame: &Value) -> Result<(), String> {
+        let model = frame["model"]
+            .as_str()
+            .and_then(Model::parse)
+            .ok_or("model must be worker, shared or dedicated")?;
+        let per_shard = frame["sessionsPerHost"]
+            .as_u64()
+            .filter(|&count| count > 0)
+            .ok_or("sessionsPerHost must be a positive count")?;
+        let heap_mb = match &frame["workerHeapMb"] {
+            Value::Null => None,
+            mb => Some(
+                mb.as_u64()
+                    .filter(|&mb| mb > 0)
+                    .ok_or("workerHeapMb must be a positive count or null")?,
+            ),
+        };
+        let before = (self.host.model, self.host.per_shard, self.host.heap_mb);
+        self.host
+            .reconfigure(model, per_shard as usize, heap_mb)
+            .map_err(|error| format!("could not reload: {error}"))?;
+        let mut changed = serde_json::Map::new();
+        if before.0 != model {
+            changed.insert("model".into(), json!([before.0.name(), model.name()]));
+        }
+        if before.1 != self.host.per_shard {
+            changed.insert("sessionsPerHost".into(), json!([before.1, per_shard]));
+        }
+        if before.2 != heap_mb {
+            changed.insert("workerHeapMb".into(), json!([before.2, heap_mb]));
+        }
+        // A spare of the old model has no session to wait for.
+        let idle: Vec<_> = self
+            .shards
+            .iter()
+            .filter(|&(&id, shard)| shard.model() != model && self.load(id) == 0)
+            .map(|(&id, _)| id)
+            .collect();
+        for shard in idle {
+            self.shards.remove(&shard);
+        }
+        if model == Model::Shared && !self.shards.values().any(|shard| shard.model() == Model::Shared) {
+            self.start_spare();
+        }
+        let mut left = serde_json::Map::new();
+        for session in self.sessions.values().filter(|session| session.host_model != model) {
+            let count = left.entry(session.host_model.name()).or_insert(json!(0));
+            *count = json!(count.as_u64().unwrap() + 1);
+        }
+        self.send(
+            client,
+            json!({"op":"reload","changed":changed,"left":left,"model":model.name(),
+                "sessionsPerHost":per_shard,"workerHeapMb":heap_mb}),
+        );
         Ok(())
     }
 
@@ -962,7 +1041,7 @@ impl Broker {
                 Err(TryRecvError::Empty) => continue,
                 Err(TryRecvError::Disconnected) => Err(io::Error::other(format!(
                     "{} host did not answer",
-                    self.host.model.name()
+                    session.host_model.name()
                 ))),
                 Ok(result) => result,
             };
@@ -1370,7 +1449,17 @@ impl Broker {
             }
             // The shared model keeps its last shard as a loaded spare.
             Term::Shard { shard, .. } | Term::Starting { shard, .. } => {
-                let spare = self.host.model == Model::Shared && self.shards.len() == 1;
+                let spare = self.host.model == Model::Shared
+                    && self
+                        .shards
+                        .get(&shard)
+                        .is_some_and(|shard| shard.model() == Model::Shared)
+                    && self
+                        .shards
+                        .values()
+                        .filter(|shard| shard.model() == Model::Shared)
+                        .count()
+                        == 1;
                 if self.load(shard) == 0 && !spare {
                     self.shards.remove(&shard);
                 }
@@ -1389,7 +1478,11 @@ impl Broker {
         for shard in &retired {
             self.shards.remove(shard);
         }
-        if !retired.is_empty() && self.shards.is_empty() && self.host.model == Model::Shared && !self.stopping {
+        if !retired.is_empty()
+            && self.host.model == Model::Shared
+            && !self.shards.values().any(|shard| shard.model() == Model::Shared)
+            && !self.stopping
+        {
             self.start_spare();
         }
     }
@@ -1410,7 +1503,7 @@ impl Broker {
             let session = self.sessions.get_mut(&slot).unwrap();
             let Term::Shard { remote, .. } = &mut session.term else {
                 // Its shard never started, or died before the session's handshake finished.
-                let model = self.host.model.name();
+                let model = session.host_model.name();
                 let release = crate::release();
                 let message = if matches!(session.term, Term::Starting { spawning: Some(_), .. }) {
                     format!(
@@ -1434,7 +1527,7 @@ impl Broker {
                 continue;
             };
             let (id, launch) = (session.id.clone(), session.launch.clone());
-            let Ok((control, term)) = self.place(&id, &launch, &args, target) else {
+            let Ok((control, term)) = self.host_session(slot, &id, &launch, &args, target) else {
                 self.finish(slot, code);
                 continue;
             };
@@ -1445,6 +1538,8 @@ impl Broker {
             };
             session.control = control;
             session.term = term;
+            // Relaunched with the settings now in force, not those of the host that died.
+            session.host_model = self.host.model;
             session.pty_closed = false;
             session.input.clear();
             session.report = Report {

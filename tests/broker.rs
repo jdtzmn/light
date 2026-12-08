@@ -271,6 +271,17 @@ impl Daemon {
         conn.next()
     }
 
+    /// Asks lightd to apply these settings to the hosts it starts next; the reply as is.
+    fn reload(&mut self, model: &str, per_host: u64, heap_mb: Option<u64>) -> Value {
+        let mut conn = self.connect();
+        conn.send(json!({"op":"reload", "model":model, "sessionsPerHost":per_host, "workerHeapMb":heap_mb}));
+        let reply = conn.next();
+        if reply["op"] == "reload" {
+            self.model = model.to_owned();
+        }
+        reply
+    }
+
     fn list(&self) -> Vec<Value> {
         self.light(&["ls", "--json"])["sessions"].as_array().unwrap().clone()
     }
@@ -2646,4 +2657,169 @@ fn a_pinned_socket_of_another_release_is_refused_with_its_release() {
         stderr.contains("is from Light 0.9; set LIGHT_SOCKET to another path"),
         "{stderr}"
     );
+}
+
+fn model_of(daemon: &Daemon, id: &str) -> Value {
+    find(&daemon.list(), id).unwrap()["model"].clone()
+}
+
+/// After a reload to `to`, running sessions stay on their `from` host, new ones go to `to` hosts, and ls says which.
+fn reload_changes_the_model_for_new_sessions_only(from: &str, to: &str) {
+    let mut daemon = Daemon::start(from);
+    let (mut old, old_id, old_host) = daemon.create(&[], json!({}), 80, 24);
+    let reply = daemon.reload(to, 5, None);
+    assert_eq!(reply["op"], "reload", "{reply}");
+    assert_eq!(reply["changed"]["model"], json!([from, to]), "{reply}");
+    assert_eq!(reply["left"], json!({ from: 1 }), "{reply}");
+
+    let (mut new, new_id, new_host) = daemon.create(&[], json!({}), 80, 24);
+    assert_ne!(new_host, old_host, "a new session joined a {from} host");
+    assert_eq!(
+        (model_of(&daemon, &old_id), model_of(&daemon, &new_id)),
+        (json!(from), json!(to))
+    );
+    old.input("old\r");
+    old.output_until(b"echo:old");
+    new.input("new\r");
+    new.output_until(b"echo:new");
+    assert_eq!(daemon.light(&["status", &old_id])["model"], from);
+
+    // The old host stops when its last session ends; the new one is untouched.
+    assert_eq!(daemon.light(&["kill", &old_id])["op"], "ok");
+    assert_eq!(old.next_control()["op"], "exit");
+    until("old host stopped", || !alive(old_host));
+    assert!(alive(new_host));
+    new.input("still\r");
+    new.output_until(b"echo:still");
+}
+
+#[test]
+fn reload_worker_to_shared() {
+    reload_changes_the_model_for_new_sessions_only("worker", "shared");
+}
+
+#[test]
+fn reload_shared_to_worker() {
+    reload_changes_the_model_for_new_sessions_only("shared", "worker");
+}
+
+#[test]
+fn reload_worker_to_dedicated() {
+    reload_changes_the_model_for_new_sessions_only("worker", "dedicated");
+}
+
+#[test]
+fn reload_shared_to_dedicated() {
+    reload_changes_the_model_for_new_sessions_only("shared", "dedicated");
+}
+
+#[test]
+fn reload_dedicated_to_worker() {
+    reload_changes_the_model_for_new_sessions_only("dedicated", "worker");
+}
+
+/// A process's environment as text; the stub sessions do not see the shard's own LIGHT_WORKER_HEAP_MB.
+fn environment_of(pid: u64) -> String {
+    #[cfg(target_os = "linux")]
+    return String::from_utf8_lossy(&fs::read(format!("/proc/{pid}/environ")).unwrap()).replace('\0', " ");
+    #[cfg(not(target_os = "linux"))]
+    String::from_utf8(
+        Command::new("/bin/ps")
+            .args(["-E", "-ww", "-o", "command=", "-p", &pid.to_string()])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+}
+
+#[test]
+fn reload_changes_hosts_per_shard_and_worker_heap_for_new_hosts() {
+    let mut daemon = Daemon::start_with(
+        "worker",
+        &[("LIGHT_SESSIONS_PER_HOST", "2"), ("LIGHT_WORKER_HEAP_MB", "300")],
+    );
+    let (_first, _, first_host) = daemon.create(&[], json!({}), 80, 24);
+    let (_second, _, second_host) = daemon.create(&[], json!({}), 80, 24);
+    assert_eq!(first_host, second_host);
+    assert!(
+        environment_of(first_host).contains("LIGHT_WORKER_HEAP_MB=300"),
+        "{}",
+        environment_of(first_host)
+    );
+
+    let reply = daemon.reload("worker", 1, Some(512));
+    assert_eq!(
+        reply["changed"],
+        json!({"sessionsPerHost":[2, 1], "workerHeapMb":[300, 512]}),
+        "{reply}"
+    );
+    assert_eq!(reply["left"], json!({}), "{reply}");
+    let (_third, _, third_host) = daemon.create(&[], json!({}), 80, 24);
+    assert_ne!(third_host, first_host);
+    assert!(
+        environment_of(third_host).contains("LIGHT_WORKER_HEAP_MB=512"),
+        "{}",
+        environment_of(third_host)
+    );
+    // A shard keeps the heap it started with.
+    assert!(environment_of(first_host).contains("LIGHT_WORKER_HEAP_MB=300"));
+
+    // Back to what lightd would start with no setting.
+    let reply = daemon.reload("worker", 1, None);
+    assert_eq!(reply["changed"], json!({"workerHeapMb":[512, null]}), "{reply}");
+    let (_fourth, _, fourth_host) = daemon.create(&[], json!({}), 80, 24);
+    assert!(!environment_of(fourth_host).contains("LIGHT_WORKER_HEAP_MB"));
+}
+
+#[test]
+fn reload_with_nothing_changed_reports_nothing_and_a_bad_one_changes_nothing() {
+    let mut daemon = Daemon::start_with("worker", &[("LIGHT_SESSIONS_PER_HOST", "4")]);
+    let reply = daemon.reload("worker", 4, None);
+    assert_eq!(reply["changed"], json!({}), "{reply}");
+
+    let mut conn = daemon.connect();
+    for bad in [
+        json!({"op":"reload", "model":"nonsense", "sessionsPerHost":2, "workerHeapMb":null}),
+        json!({"op":"reload", "model":"shared", "sessionsPerHost":0, "workerHeapMb":null}),
+        json!({"op":"reload", "model":"shared", "sessionsPerHost":2, "workerHeapMb":"big"}),
+        json!({"op":"reload", "model":"shared", "sessionsPerHost":2, "workerHeapMb":0}),
+        json!({"op":"reload", "sessionsPerHost":2}),
+    ] {
+        conn.send(bad);
+        let reply = conn.next();
+        assert_eq!(reply["op"], "error", "{reply}");
+    }
+    // Nothing applied, not even what was valid in the rejected requests.
+    let reply = daemon.reload("worker", 4, None);
+    assert_eq!(reply["changed"], json!({}), "{reply}");
+}
+
+#[test]
+fn reload_to_shared_starts_a_spare_and_away_from_it_drops_the_idle_one() {
+    let mut daemon = Daemon::start("worker");
+    assert!(daemon.hosts().is_empty());
+    daemon.reload("shared", 10, None);
+    until("spare started", || daemon.hosts().len() == 1);
+    daemon.reload("worker", 5, None);
+    until("spare dropped", || daemon.hosts().is_empty());
+}
+
+#[test]
+fn a_session_relaunched_after_a_reload_runs_on_the_new_model() {
+    let mut daemon = Daemon::start("shared");
+    let (mut conn, id, shard) = daemon.create(&[], json!({}), 80, 24);
+    conn.input("remember\r");
+    conn.output_until(b"echo:remember");
+    daemon.reload("dedicated", 5, None);
+    assert_eq!(model_of(&daemon, &id), "shared");
+
+    unsafe { libc::kill(shard as libc::pid_t, libc::SIGKILL) };
+    let relaunched = grant_of(&mut conn, &id);
+    assert!(relaunched != shard && alive(relaunched));
+    conn.output_until(b"ready ");
+    assert_eq!(model_of(&daemon, &id), "dedicated");
+    conn.input("again\r");
+    conn.output_until(b"echo:again");
+    assert_eq!(find(&daemon.list(), &id).unwrap()["hostPid"], relaunched);
 }

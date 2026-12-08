@@ -81,8 +81,8 @@ impl Shard {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
-        if let Some(value) = std::env::var_os("LIGHT_WORKER_HEAP_MB") {
-            command.env("LIGHT_WORKER_HEAP_MB", value);
+        if let Some(mb) = host.heap_mb {
+            command.env("LIGHT_WORKER_HEAP_MB", mb.to_string());
         }
         // The shared host's on-disk transform cache (host/isolate/transform.mjs); the scrubbed environment has
         // no HOME or XDG_CACHE_HOME for the host to find a per-user directory itself.
@@ -163,6 +163,10 @@ impl Shard {
             )));
         }
         Ok(false)
+    }
+
+    pub fn model(&self) -> Model {
+        self.model
     }
 
     pub fn retiring(&self) -> bool {
