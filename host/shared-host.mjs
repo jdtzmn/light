@@ -189,6 +189,8 @@ const loading = { env: { ...hostEnv, TERM: 'xterm-256color', COLORTERM: 'truecol
 const start = await als.run(loading, async () => (await import(entry)).default(als));
 // The rest of this module would carry on inside the loading store (the await resumes in it); the host is no session.
 als.enterWith(undefined);
+// Pi's shared objects become per-session before any session can write to them (isolate/session-layers.mjs).
+await isolation.layerLoaded();
 
 // One session's synchronous work freezes them all: log every stall with the session and extension behind it,
 // and keep a per-session tally for status replies. Nothing is written into the session: an extension that stalls
@@ -654,7 +656,11 @@ function kill(state) {
 }
 
 async function handle(request, socket) {
-  if (request.op === 'spawn') return spawnSession(request);
+  if (request.op === 'spawn') {
+    // Shared modules Pi or an extension loaded since the last session started.
+    await isolation.layerLoaded();
+    return spawnSession(request);
+  }
   if (request.op === 'list')
     return {
       ok: true,

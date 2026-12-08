@@ -22,6 +22,7 @@ import { sessionOf } from './context.mjs';
 import { hooks, withSid } from './ledger.mjs';
 import { withCwd } from './session-fs.mjs';
 import { bindings } from './session-globals.mjs';
+import { layerExports } from './session-layers.mjs';
 import { compile, compiling, formatOf, jsonFor, setDynamicImport } from './transpile-cache.mjs';
 
 const realRequire = createRequire(import.meta.url);
@@ -149,11 +150,13 @@ function esView(ns) {
 const isNamespace = value => util.types.isModuleNamespaceObject(value);
 function sharedRequire(target) {
   const value = realRequire(target);
+  layerExports(value);
   return isNamespace(value) ? esView(value) : value;
 }
 async function sharedImport(target) {
   if (target.endsWith('.node')) return realRequire(target);
   const ns = await import(pathToFileURL(target).href);
+  layerExports(ns);
   // A native-ESM importer of shared CommonJS sees Node's namespace already; babel importers need __esModule.
   return esView(ns);
 }

@@ -17,6 +17,7 @@ import { installExtensionImporter } from './extension-importer.mjs';
 import * as ledger from './ledger.mjs';
 import { prefetchExtensions } from './prefetch.mjs';
 import * as sessionGlobals from './session-globals.mjs';
+import * as sessionLayers from './session-layers.mjs';
 import * as vmLoader from './vm-loader.mjs';
 
 // vm.SyntheticModule (import() from CommonJS extensions) and import.meta.resolve(spec, parent) (resolving from an
@@ -52,9 +53,11 @@ export async function installExtensionIsolation({ sessionOf, shared = [], loadin
   ledger.install();
   sessionGlobals.install();
 
+  const loaderUrl = patchFileUrl(PATCHES.loadExtensionModule);
+  const piPackagesUrl = new URL('../../../../', loaderUrl); // .../@earendil-works/
+  sessionLayers.install(piPackagesUrl.href);
   // Pi's jiti comes from Pi's own loader, so the hook must be in place before loader.js is first imported.
   installExtensionImporter(() => undefined);
-  const loaderUrl = patchFileUrl(PATCHES.loadExtensionModule);
   const { loadExtensions } = await import(loaderUrl);
   const probeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'light-alias-'));
   let jiti;
@@ -63,7 +66,7 @@ export async function installExtensionIsolation({ sessionOf, shared = [], loadin
   } finally {
     fs.rmSync(probeDir, { recursive: true, force: true });
   }
-  const piPackages = fileURLToPath(new URL('../../../../', loaderUrl)); // .../@earendil-works/
+  const piPackages = fileURLToPath(piPackagesUrl);
   vmLoader.configure({ jiti, shared: [piPackages, ...shared], info });
 
   installExtensionImporter(
@@ -110,11 +113,14 @@ export async function installExtensionIsolation({ sessionOf, shared = [], loadin
       ledger.forgetForced();
       vmLoader.forgetEvaluating();
     },
-    // Ends what the session's extensions left running, then forgets their modules.
+    // Layers the shared modules loaded since the last call (session-layers.mjs): call before a session starts.
+    layerLoaded: sessionLayers.layerLoaded,
+    // Ends what the session's extensions left running, then forgets their modules and its layers.
     closeSession(sid) {
       const resources = ledger.drain(sid);
       const globals = sessionGlobals.closeSession(sid);
       const registry = vmLoader.close(sid);
+      sessionLayers.closeSession(sid);
       return {
         resources,
         exitListeners: globals.exitListeners,
