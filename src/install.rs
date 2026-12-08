@@ -88,8 +88,10 @@ pub fn run(prefix: &Path) -> io::Result<()> {
 /// shortcut: any running lightd keeps the flat directory until a later install, which is harmless but untidy.
 fn legacy_daemon_running() -> bool {
     let name = env::var("LIGHT_DAEMON_NAME").unwrap_or_else(|_| "lightd".into());
-    // Not pgrep: on macOS it never matches its own ancestors, and an install can run under a lightd.
-    let Ok(output) = Command::new("ps").args(["-ax", "-o", "pid=,comm="]).output() else {
+    // Not pgrep: on macOS it never matches its own ancestors, and an install can run under a lightd. Not
+    // `comm`: Linux truncates it to 15 bytes. argv[0] may hold spaces, so any space-ended prefix of the command
+    // line counts; a false match only keeps the flat directory until a later install.
+    let Ok(output) = Command::new("ps").args(["-ax", "-o", "pid=,args="]).output() else {
         return true;
     };
     if !output.status.success() {
@@ -100,7 +102,11 @@ fn legacy_daemon_running() -> bool {
         let pid = fields.next().and_then(|pid| pid.parse::<u32>().ok());
         let command = fields.next().unwrap_or("").trim();
         pid.is_some_and(|pid| pid != std::process::id())
-            && Path::new(command).file_name().is_some_and(|base| *base == *name)
+            && command
+                .match_indices(' ')
+                .map(|(end, _)| &command[..end])
+                .chain([command])
+                .any(|argv0| Path::new(argv0).file_name().is_some_and(|base| *base == *name))
     })
 }
 
