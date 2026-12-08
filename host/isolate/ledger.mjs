@@ -1,11 +1,12 @@
 // Per-session resource ledger. Everything a session starts that outlives a call (timers, child processes,
-// fs watchers, servers/sockets, listeners on the shared process/stdio emitters, in-flight fetches) is
-// recorded against the session that started it: the shadowed globals name it explicitly (withSid), anything
-// else (Pi core acting for the session included) is attributed through the host's session context.
+// fs watchers, servers/sockets, performance observers, listeners on the shared process/stdio emitters, in-flight
+// fetches) is recorded against the session that started it: the shadowed globals name it explicitly (withSid),
+// anything else (Pi core acting for the session included) is attributed through the host's session context.
 // drain(sid) disposes what is still live, so a closed session leaves nothing scheduled or listening.
 import childProcess from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
+import { PerformanceObserver } from 'node:perf_hooks';
 import { syncBuiltinESMExports } from 'node:module';
 import { sessionOf } from './context.mjs';
 
@@ -29,6 +30,7 @@ export function withSid(sid, pkg, fn) {
 const sidOf = () => forced?.sid ?? sessionOf();
 
 const entries = new Map(); // sid -> Set<entry>
+const disconnected = new WeakSet();
 const alive = {
   timeout: h => !h._destroyed,
   interval: h => !h._destroyed,
@@ -37,6 +39,7 @@ const alive = {
   watchFile: () => true,
   server: s => s.listening,
   socket: s => !s.destroyed,
+  observer: o => !disconnected.has(o),
   listener: l => l.emitter.listeners(l.event).includes(l.listener),
   fetch: e => !e.done,
 };
@@ -156,6 +159,18 @@ export function install() {
   net.Socket.prototype.connect = function (...args) {
     add('socket', this, () => this.destroy(), JSON.stringify(args[0])?.slice(0, 60));
     return connect.apply(this, args);
+  };
+
+  // Node keeps an observing PerformanceObserver in a process-wide list, with whatever its callback closes over.
+  const { observe, disconnect } = PerformanceObserver.prototype;
+  PerformanceObserver.prototype.observe = function (...args) {
+    disconnected.delete(this);
+    add('observer', this, () => this.disconnect(), JSON.stringify(args[0])?.slice(0, 60));
+    return observe.apply(this, args);
+  };
+  PerformanceObserver.prototype.disconnect = function () {
+    disconnected.add(this);
+    return disconnect.call(this);
   };
 
   const emitters = [
