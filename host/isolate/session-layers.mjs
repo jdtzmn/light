@@ -142,9 +142,9 @@ export function closeSession(sid) {
 
 // The TypeError redefining a layered property throws, explained; any other error as it was.
 function explain(error, object, keys) {
-  const layered = error instanceof TypeError && labels.get(object);
+  const layered = error instanceof TypeError ? labels.get(object) : undefined;
   const key = layered && keys().find(key => layered.has(key));
-  if (key === undefined) return error;
+  if (!layered || key === undefined) return error;
   return new TypeError(
     `Light's shared host keeps ${layered.get(key)} per session and cannot redefine it; run this extension with ` +
       'LIGHT_HOST_MODEL=dedicated',
