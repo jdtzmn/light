@@ -13,7 +13,8 @@
 // Runtime.terminateExecution as its last act, so the termination lands inside the stuck code and not in whatever
 // runs after it. The heartbeat moving again confirms the cut; until it does the watchdog asks
 // again, and whatever it cannot cut off (a refusal that persists, a native call that does not return, a loop the
-// termination did not end) it leaves stuck, and says so.
+// termination did not end) it leaves stuck, and says so. A stall that lasts stuckMs is cut off unasked, whichever
+// session it is in.
 import inspector from 'node:inspector';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
@@ -33,13 +34,13 @@ const CUT = Symbol.for('light.stall-cut');
 
 const watchdog = `
 // getBuiltinModule, not require: the worker inherits the process's flags, which may make eval code ESM.
-const { parentPort, workerData: { beat, stallMs, pollMs, cutSocket, deadlineMs, landMs, busyMs } } =
+const { parentPort, workerData: { beat, stallMs, pollMs, cutSocket, deadlineMs, landMs, busyMs, stuckMs } } =
   process.getBuiltinModule('node:worker_threads');
 const inspector = process.getBuiltinModule('node:inspector');
 const fs = process.getBuiltinModule('node:fs');
 const net = process.getBuiltinModule('node:net');
 const report = (kind, error) => parentPort.postMessage({ kind, message: String(error?.message ?? error) });
-let seen = Atomics.load(beat, 0), since = performance.now(), taken = 0, session, cutting = false, tickets = 0;
+let seen = Atomics.load(beat, 0), since = performance.now(), taken = 0, session, cutting = false, tickets = 0, stuck;
 // One inspector session per stall, disconnected once its replies are in: one still connected when the process
 // exits makes Node wait for it.
 function close() {
@@ -69,6 +70,10 @@ setInterval(() => {
     taken = 0;
     return close();
   }
+  if (stuckMs && !cutting && stuck !== tick && performance.now() - since >= stuckMs) {
+    stuck = tick;
+    cut(null, () => {});
+  }
   // One sample in flight: a main thread blocked outside JavaScript would answer queued ones all at once.
   const due = Math.floor((performance.now() - since) / stallMs);
   if (due <= taken || session?.pending) return;
@@ -85,12 +90,12 @@ setInterval(() => {
   }
 }, pollMs);
 
-// Cut off the stall if the cut hook agrees it is target's. Answers {idle} when there is no stall, {busy} when it
-// is another session's, {cut} once the termination has ended it, and {stuck: reason} when it cannot be cut off by
-// the deadline; the session is then left as it is, unless the hook agreed ({ending: true}): the host then ends it
-// once its stall does. Each hook evaluation carries a ticket in beat[1] that the hook claims (negating it) before
-// it decides, so one that runs late (after a native call returns) once this request is over does nothing, and one
-// already deciding at the deadline is waited for.
+// Cut off the stall if the cut hook agrees it is target's (null: whichever session's it is). Answers {idle} when
+// there is no stall, {busy} when it is another session's, {cut} once the termination has ended it, and {stuck:
+// reason} when it cannot be cut off by the deadline; the session is then left as it is, unless the hook agreed
+// ({ending: true}): the host then ends it once its stall does. Each hook evaluation carries a ticket in beat[1]
+// that the hook claims (negating it) before it decides, so one that runs late (after a native call returns) once
+// this request is over does nothing, and one already deciding at the deadline is waited for.
 function cut(target, answer) {
   const tick = Atomics.load(beat, 0);
   if (tick !== seen || performance.now() - since < stallMs) return answer({ idle: true });
@@ -111,7 +116,8 @@ function cut(target, answer) {
     if (posted) why = 'it was still blocked after ' + posted + ' terminations';
     const outcome = posted ? 'it ends once its stall does' : 'leaving it stuck';
     try {
-      fs.writeSync(2, 'shared-host: could not cut off session ' + target + ': ' + why + '; ' + outcome + '\\n');
+      const who = target ? 'session ' + target : 'a stuck session';
+      fs.writeSync(2, 'shared-host: could not cut off ' + who + ': ' + why + '; ' + outcome + '\\n');
     } catch {}
     end({ stuck: why, ...(posted && { ending: true }) });
   };
@@ -227,8 +233,9 @@ export function verdict(samples, key) {
 // the watchdog and heartbeat are unref'd, so something else must keep the loop alive meanwhile.
 // With cutSocket, the watchdog takes cut requests there; cut({target, frames, samples}) then runs inside the
 // blocking code, with the whole stack (Node's frames included), this stall's samples and one taken now, and returns
-// {cut: true} to have it terminated, {busy: <session>} for another session's stall, or {refuse: reason}.
-export function watchStalls({ sample, onStall, onError, cutSocket, cut }) {
+// {cut: true} to have it terminated, {busy: <session>} for another session's stall, or {refuse: reason}. Given
+// stuckMs, a stall that lasts that long is cut without a request, with target null.
+export function watchStalls({ sample, onStall, onError, cutSocket, cut, stuckMs }) {
   // [0] the heartbeat; [1] the cut hook evaluation the watchdog is waiting on, if any.
   const beat = new Int32Array(new SharedArrayBuffer(8));
   let samples = [];
@@ -288,6 +295,7 @@ export function watchStalls({ sample, onStall, onError, cutSocket, cut }) {
         deadlineMs: CUT_DEADLINE_MS,
         landMs: CUT_LAND_MS,
         busyMs: CUT_BUSY_MS,
+        stuckMs: cut && stuckMs,
       },
     });
     ready = new Promise(resolve => {

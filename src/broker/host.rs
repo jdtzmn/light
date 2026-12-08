@@ -69,6 +69,8 @@ impl Model {
 pub(super) struct Host {
     pub node: PathBuf,
     pub script: PathBuf,
+    /// The dedicated host script, which a shared lightd runs for a session it moves out of its shard.
+    pub dedicated: PathBuf,
     pub model: Model,
     pub per_shard: usize,
     /// The worker heap of the shards started next, in MB; None leaves the host's default.
@@ -144,6 +146,7 @@ impl Host {
             Model::Worker => ("LIGHT_WORKER_HOST", "host/worker-host.mjs"),
             Model::Shared => ("LIGHT_SHARED_HOST", "host/shared-host.mjs"),
         };
+        let dedicated = script("LIGHT_PI_HOST", "host/light-host.mjs")?;
         let script = script(variable, default)?;
         // Shards are launched with a scrubbed environment, so they need the real executable, not a shim.
         // An explicit LIGHT_NODE is taken as given, and dedicated hosts run in the client's environment.
@@ -159,6 +162,7 @@ impl Host {
         Ok(Self {
             node,
             script,
+            dedicated,
             model,
             per_shard,
             heap_mb,
@@ -197,12 +201,12 @@ impl Host {
     }
 
     /// The dedicated host for one session, to run on its own PTY.
-    pub fn command(&self, launch: &Prepared, control: &Path) -> io::Result<Command> {
+    pub fn command(&self, launch: &Prepared, argv: &[String], control: &Path) -> io::Result<Command> {
         SocketAddr::from_pathname(control)?;
         let mut command = Command::new(&self.node);
         command
-            .arg(&self.script)
-            .args(&launch.argv)
+            .arg(&self.dedicated)
+            .args(argv)
             .current_dir(&launch.cwd)
             .env_clear()
             .envs(&launch.env)

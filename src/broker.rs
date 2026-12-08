@@ -394,6 +394,10 @@ struct Session {
     files: Vec<daemons::Held>,
     /// The grant of the client that asked to hear the start, until Pi first draws; a regrant never hears of it.
     progress: Option<u64>,
+    /// Why its shared host asked to move it to its own process, while lightd quits it there to reopen it (relocate).
+    moving: Option<String>,
+    /// Why it was moved, once it runs in its own process.
+    moved: Option<String>,
 }
 
 impl Session {
@@ -438,6 +442,9 @@ impl Session {
         }
         if let Some(blocked) = &self.report.blocked {
             value["blocked"] = blocked.clone();
+        }
+        if let Some(moved) = &self.moved {
+            value["moved"] = json!(moved);
         }
         value
     }
@@ -1053,6 +1060,8 @@ impl Broker {
                 files: Vec::new(),
                 progress: None,
                 auto_nap: AutoNap::new(self.nap, Instant::now()),
+                moving: None,
+                moved: None,
             },
         );
         let epoch = self.grant(client, slot);
@@ -1075,14 +1084,7 @@ impl Broker {
         match self.host.model {
             Model::Dedicated => {
                 let control = self.runtime.0.join(format!("{slot:x}"));
-                let launch = Prepared {
-                    argv: argv.to_vec(),
-                    ..launch.clone()
-                };
-                let command = self.host.command(&launch, &control)?;
-                let pty = Pty::spawn(command, launch.size)?;
-                let events = host::events(control.clone())?;
-                Ok((Control::new(control.clone(), None)?, Term::Pty { pty, control, events }))
+                dedicated(&self.host, launch, argv, control, None)
             }
             Model::Worker | Model::Shared => {
                 let shard = shard.or_else(|| {
@@ -1410,6 +1412,13 @@ impl Broker {
     fn kill(&mut self, client: ClientId, frame: &Value) -> Result<(), String> {
         let slot = self.target(client, frame)?;
         let session = self.sessions.get_mut(&slot).unwrap();
+        // A move under way becomes this kill: the session ends instead of reopening.
+        if session.moving.take().is_some()
+            && let Some(quit) = session.quit.as_mut()
+        {
+            quit.client = Some(client);
+            return Ok(());
+        }
         if session.quit.is_some() {
             return Err("session is already closing".into());
         }
@@ -1535,6 +1544,20 @@ impl Broker {
             // A dedicated host whose terminal closed writes no more (a shard session's may yet be relaunched).
             if session.pty_closed && matches!(session.term, Term::Pty { .. }) {
                 session.files.clear();
+            }
+            if let Term::Shard { remote, .. } = &mut session.term
+                && let Some(message) = remote.moving()
+            {
+                // Only an open session with a file to reopen from moves; a closing one ends anyway.
+                if session.quit.is_none() && remote.resumable().is_some() {
+                    session.moving = Some(message);
+                    session.end();
+                } else if session.quit.is_none() {
+                    eprintln!(
+                        "lightd: cannot move session {} to its own process: it has no session file",
+                        session.number
+                    );
+                }
             }
             // No Pi yet to quit gracefully.
             if session.quit.is_some() && session.starting() {
@@ -1795,6 +1818,9 @@ impl Broker {
     }
 
     fn finish(&mut self, slot: SessionId, code: i32) {
+        if self.relocate(slot) {
+            return;
+        }
         let mut session = self.sessions.remove(&slot).unwrap();
         if let Some(work) = session.work.take()
             && let Some(id) = work.client
@@ -1820,19 +1846,94 @@ impl Broker {
                 drop(pty);
                 let _ = fs::remove_file(control);
             }
-            // The shared model keeps its last shard as a loaded spare.
-            Term::Shard { shard, .. } | Term::Starting { shard, .. } => {
-                let spare = self.host.model == Model::Shared
-                    && self
-                        .shards
-                        .get(&shard)
-                        .is_some_and(|shard| shard.model() == Model::Shared && !shard.retiring())
-                    && self.live_shared().count() == 1;
-                if self.load(shard) == 0 && !spare {
-                    self.shards.remove(&shard);
-                    self.replace_spare();
-                }
+            Term::Shard { shard, .. } | Term::Starting { shard, .. } => self.vacate(shard),
+        }
+    }
+
+    /// Drops a shard its last session has left; the shared model keeps its last shard as a loaded spare.
+    fn vacate(&mut self, shard: ShardId) {
+        let spare = self.host.model == Model::Shared
+            && self
+                .shards
+                .get(&shard)
+                .is_some_and(|shard| shard.model() == Model::Shared && !shard.retiring())
+            && self.live_shared().count() == 1;
+        if self.load(shard) == 0 && !spare {
+            self.shards.remove(&shard);
+            self.replace_spare();
+        }
+    }
+
+    /// Reopens a session from its session file in a dedicated host on a PTY, keeping its slot, number and terminal:
+    /// one its shared host asked to move (host/harm.mjs) once it has quit there, or one its shard was killed over.
+    /// False when there is no move, no terminal or file to move it with, or its host does not start; it then ends.
+    fn relocate(&mut self, slot: SessionId) -> bool {
+        let session = self.sessions.get_mut(&slot).unwrap();
+        let Some(message) = session.moving.take() else {
+            return false;
+        };
+        let Term::Shard { shard, remote, .. } = &mut session.term else {
+            return false;
+        };
+        let shard = *shard;
+        let writer = session.writer.filter(|writer| self.clients.contains_key(&writer.client));
+        let (Some(writer), Some(args)) = (writer, remote.resumable().map(<[String]>::to_vec)) else {
+            return false;
+        };
+        if self.stopping {
+            return false;
+        }
+        let control = self.runtime.0.join(format!("{slot:x}"));
+        match dedicated(&self.host, &session.launch, &args, control, Some(&message)) {
+            Ok((control, term)) => {
+                eprintln!("lightd: session {}: {message}", session.number);
+                session.quit = None;
+                session.moved = Some(message);
+                self.rehost(slot, control, term, Model::Dedicated);
+                self.vacate(shard);
+                true
             }
+            Err(error) => {
+                let line = format!("light: could not move this session to its own process: {error}\r\n");
+                self.output(writer, line.as_bytes());
+                false
+            }
+        }
+    }
+
+    /// Points a session at a new host, dropping what the old one left, and gives its writer a new grant: the new host
+    /// draws the session from a clean screen under a new epoch.
+    fn rehost(&mut self, slot: SessionId, control: Control, term: Term, model: Model) {
+        let session = self.sessions.get_mut(&slot).unwrap();
+        session.control = control;
+        session.term = term;
+        session.host_model = model;
+        session.pty_closed = false;
+        session.input.clear();
+        session.focus_for_pi = None;
+        session.report = Report {
+            ok: true,
+            renderer: "awake".into(),
+            activity: "unknown".into(),
+            reason: None,
+            blocked: None,
+        };
+        if let Some(work) = session.work.take()
+            && let Some(id) = work.client
+        {
+            self.error(id, "Pi host restarted during request");
+        }
+        if let Some(writer) = self.sessions[&slot].writer
+            && self.clients.contains_key(&writer.client)
+        {
+            let epoch = self.grant(writer.client, slot);
+            self.output(
+                Writer {
+                    client: writer.client,
+                    epoch,
+                },
+                b"\x1b[H\x1b[2J",
+            );
         }
     }
 
@@ -1873,6 +1974,14 @@ impl Broker {
             // Relay what the shard sent before it died.
             while !self.drain_pty(slot) {}
             let session = self.sessions.get_mut(&slot).unwrap();
+            // One the host was moving to its own process goes there now.
+            if matches!(session.term, Term::Shard { .. }) && session.moving.is_some() {
+                if !self.relocate(slot) {
+                    self.finish(slot, code);
+                }
+                continue;
+            }
+            let session = self.sessions.get_mut(&slot).unwrap();
             let Term::Shard { remote, .. } = &mut session.term else {
                 // Its shard never started, or died before the session's handshake finished.
                 let model = session.host_model.name();
@@ -1903,45 +2012,32 @@ impl Broker {
                 self.finish(slot, code);
                 continue;
             };
-            let session = self.sessions.get_mut(&slot).unwrap();
             target = match term {
                 Term::Shard { shard, .. } | Term::Starting { shard, .. } => Some(shard),
                 Term::Pty { .. } => None,
             };
-            session.control = control;
-            session.term = term;
             // Relaunched with the settings now in force, not those of the host that died.
-            session.host_model = self.host.model;
-            session.pty_closed = false;
-            session.input.clear();
-            session.focus_for_pi = None;
-            session.report = Report {
-                ok: true,
-                renderer: "awake".into(),
-                activity: "unknown".into(),
-                reason: None,
-                blocked: None,
-            };
-            if let Some(work) = session.work.take()
-                && let Some(id) = work.client
-            {
-                self.error(id, "Pi host restarted during request");
-            }
-            if let Some(writer) = self.sessions[&slot].writer
-                && self.clients.contains_key(&writer.client)
-            {
-                // The new host draws the resumed session from a clean screen under a new epoch.
-                let epoch = self.grant(writer.client, slot);
-                self.output(
-                    Writer {
-                        client: writer.client,
-                        epoch,
-                    },
-                    b"\x1b[H\x1b[2J",
-                );
-            }
+            self.rehost(slot, control, term, self.host.model);
         }
     }
+}
+
+/// Starts a dedicated host for a session on its own PTY, with its control socket at `control`; `notice` shows in
+/// the session once Pi draws.
+fn dedicated(
+    host: &Host,
+    launch: &Prepared,
+    argv: &[String],
+    control: PathBuf,
+    notice: Option<&str>,
+) -> io::Result<(Control, Term)> {
+    let mut command = host.command(launch, argv, &control)?;
+    if let Some(notice) = notice {
+        command.env("LIGHT_HOST_NOTICE", notice);
+    }
+    let pty = Pty::spawn(command, launch.size)?;
+    let events = host::events(control.clone())?;
+    Ok((Control::new(control.clone(), None)?, Term::Pty { pty, control, events }))
 }
 
 /// Why a session did not start, as its client reads it.

@@ -96,6 +96,21 @@ export default async function setup(als) {
         events: state.controller.progressed,
         waiting: state.controller.toolsRunning > 0 || state.controller.awaitingModel || state.controller.compacting,
       }),
+      // Whether the session is between turns, with nothing to lose by moving it: no run, compaction or dialog,
+      // no queued message, and nothing typed.
+      boundary() {
+        const { mode } = state.controller;
+        const session = mode?.session;
+        return (
+          state.controller.renderer !== 'starting' &&
+          ['idle', 'error'].includes(state.controller.status().activity) &&
+          !session.isStreaming &&
+          !session.isCompacting &&
+          session.pendingMessageCount === 0 &&
+          mode.editor === mode.defaultEditor &&
+          mode.editor.getText() === ''
+        );
+      },
       // Forced end: stop the terminal and the agent without Pi's shutdown (no session_shutdown).
       kill() {
         const mode = state.controller.mode;
