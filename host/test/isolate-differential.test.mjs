@@ -121,6 +121,7 @@ test('process.chdir replaced in one session stays in that session', () => {
 
 test('closing a session drains its resources and drops its registry', () => {
   assert.ok(out.closeA.resources.byKind.interval >= 1, JSON.stringify(out.closeA));
+  assert.equal(out.closeA.resources.byKind.observer, 1, JSON.stringify(out.closeA));
   assert.deepEqual(out.closeA.errors, []);
   assert.ok(out.closeA.modules >= 6);
   assert.equal(out.closeA.exitListeners, 1);
@@ -130,6 +131,8 @@ test('closing a session drains its resources and drops its registry', () => {
     tickerA: true,
     tickerB: false,
     tickerPi: false,
+    // A closed session's performance observer is disconnected: it would otherwise keep the session reachable.
+    marks: { A: [], B: ['after-close-a'], pi: ['after-close-a'] },
     exitLog: 'exit 0 env=2\n',
   });
   assert.deepEqual(out.afterCloseB, { liveSessions: [], tickerB: true, exitLog: 'exit 0 env=2\nexit 0 env=2\n' });

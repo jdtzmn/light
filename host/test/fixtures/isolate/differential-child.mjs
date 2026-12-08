@@ -138,11 +138,14 @@ out.order = Object.fromEntries(
 );
 
 out.closeA = isolation.closeSession('A');
+performance.mark('after-close-a');
+await new Promise(resolve => setTimeout(resolve, 50));
 out.afterCloseA = {
   liveSessions: vmLoader.liveSessions(),
   tickerA: out.counter.a1.ticker._destroyed,
   tickerB: out.counter.b1.ticker._destroyed,
   tickerPi: out.counter.pi.ticker._destroyed,
+  marks: { A: out.counter.a1.marks, B: out.counter.b1.marks, pi: out.counter.pi.marks },
   exitLog: readExitLog(),
 };
 out.closeB = isolation.closeSession('B');
