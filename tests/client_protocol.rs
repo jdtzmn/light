@@ -56,7 +56,7 @@ impl Broker {
     fn request(&self) -> (UnixStream, Value) {
         let mut socket = self.accept();
         let hello = receive(&mut socket);
-        assert_eq!(hello, json!({"op":"hello", "version":1}));
+        assert_eq!(hello, json!({"op":"hello", "version":wire::VERSION}));
         send(&mut socket, hello);
         let request = receive(&mut socket);
         (socket, request)
@@ -280,12 +280,12 @@ fn code(output: Output, expected: i32) {
 #[test]
 fn list_and_every_control_keep_broker_json() {
     let broker = Broker::fixture();
-    for op in ["list", "status", "detach", "kill", "nap", "wake"] {
+    for op in ["list", "status", "kill", "nap", "wake"] {
         let (args, request, reply) = if op == "list" {
             (
                 vec!["ls", "--json"],
                 json!({"op":op}),
-                json!({"op":"list", "sessions":[{"id":"slot-A", "state":"detached"}]}),
+                json!({"op":"list", "sessions":[{"id":"slot-A", "renderer":"awake"}]}),
             )
         } else {
             (
@@ -307,12 +307,22 @@ fn list_and_every_control_keep_broker_json() {
 #[test]
 fn rejects_invalid_invocation_or_insecure_socket_before_connecting() {
     let broker = Broker::fixture();
-    for args in [&["kill"][..], &["ls", "extra"], &["attach", "1", "2"]] {
+    for args in [&["kill"][..], &["ls", "extra"]] {
         code(Client::spawn(&mut broker.client(args)).finish(), 2);
     }
-    code(Client::spawn(&mut broker.client(&["attach", "slot-A"])).finish(), 1);
+    for args in [&["attach"][..], &["detach", "slot-A"]] {
+        let output = Client::spawn(&mut broker.client(args)).finish();
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!(
+                "light: {} removed: a Light session ends with its terminal (#88)\n",
+                args[0]
+            )
+        );
+        code(output, 1);
+    }
     let pty = Pty::open();
-    let client = pty.spawn(&mut broker.client(&["attach", "slot-A"]), Some(libc::STDOUT_FILENO));
+    let client = pty.spawn(&mut broker.client(&[]), Some(libc::STDOUT_FILENO));
     let output = client.finish();
     assert!(String::from_utf8_lossy(&output.stderr).contains("LIGHT_ID_FD"));
     code(output, 1);
@@ -327,16 +337,29 @@ fn rejects_invalid_invocation_or_insecure_socket_before_connecting() {
 #[test]
 fn rejects_wrong_version_oversize_or_broker_error() {
     let broker = Broker::fixture();
-    for reply in [Some(json!({"op":"hello", "version":2})), None] {
+    // Another Light's lightd: a newer one says hello at its version, the beta.1 one refuses ours.
+    for reply in [
+        Some(json!({"op":"hello", "version":wire::VERSION + 1})),
+        Some(json!({"op":"error", "message":"expected hello version 1"})),
+        None,
+    ] {
         let client = Client::spawn(&mut broker.client(&["ls"]));
         let mut socket = broker.accept();
-        assert_eq!(receive(&mut socket), json!({"op":"hello", "version":1}));
+        assert_eq!(receive(&mut socket), json!({"op":"hello", "version":wire::VERSION}));
+        let other = reply.is_some();
         if let Some(reply) = reply {
             send(&mut socket, reply);
         } else {
             socket.write_all(&((wire::MAX_FRAME + 1) as u32).to_be_bytes()).unwrap();
         }
-        code(client.finish(), 1);
+        let output = client.finish();
+        if other {
+            assert_eq!(
+                String::from_utf8_lossy(&output.stderr),
+                format!("light: {}\n", wire::OTHER_VERSION)
+            );
+        }
+        code(output, 1);
         assert!(wire::read_frame(&mut socket).unwrap().is_none());
     }
     let client = Client::spawn(&mut broker.client(&["nap", "slot-A"]));
@@ -496,9 +519,9 @@ fn resizes_while_a_new_session_starts_are_harmless() {
     };
     // Mid-exchange: before the hello reply, and before the grant.
     let mut socket = broker.accept();
-    assert_eq!(receive(&mut socket), json!({"op":"hello", "version":1}));
+    assert_eq!(receive(&mut socket), json!({"op":"hello", "version":wire::VERSION}));
     winch();
-    send(&mut socket, json!({"op":"hello", "version":1}));
+    send(&mut socket, json!({"op":"hello", "version":wire::VERSION}));
     assert_eq!(receive(&mut socket)["op"], "create");
     winch();
     grant(&mut socket);
@@ -542,21 +565,17 @@ fn ctrl_c_while_lightd_starts_erases_the_spinner() {
 }
 
 #[test]
-fn attach_restores_on_revoke_bad_epoch_eof_and_term() {
+fn a_session_restores_on_bad_epoch_eof_and_term() {
     let broker = Broker::fixture();
-    for action in ["revoke", "stale", "eof", "term"] {
+    for action in ["stale", "eof", "term"] {
         let mut pty = Pty::open();
         let saved = pty.mode();
-        let client = pty.spawn(&mut broker.client(&["attach", "slot-A"]), None);
+        let client = pty.spawn(&mut broker.client(&[]), None);
         let (mut socket, request) = broker.request();
-        assert_eq!(request, json!({"op":"attach", "id":"slot-A", "cols":84, "rows":26}));
+        assert_eq!(request["op"], "create");
         grant(&mut socket);
         pty.raw();
         let expected = match action {
-            "revoke" => {
-                send(&mut socket, json!({"op":"revoke", "epoch":42, "reason":"detached"}));
-                0
-            }
             "stale" => {
                 send(
                     &mut socket,
@@ -582,32 +601,6 @@ fn attach_restores_on_revoke_bad_epoch_eof_and_term() {
             assert!(wire::read_frame(&mut socket).unwrap().is_none());
         }
     }
-}
-
-#[test]
-fn detach_key_detaches_and_restores() {
-    let broker = Broker::fixture();
-    let mut pty = Pty::open();
-    let saved = pty.mode();
-    let client = pty.spawn(&mut broker.client(&["attach", "slot-A"]), None);
-    let (mut socket, _) = broker.request();
-    grant(&mut socket);
-    let screen = b"\x1b[?1049hscreen";
-    send(
-        &mut socket,
-        json!({"op":"output", "epoch":42, "data":STANDARD.encode(screen)}),
-    );
-    pty.output_through(screen);
-    pty.raw();
-    pty.master.write_all(b"hi\x1c\x1c\x1cd").unwrap();
-    let frame = receive(&mut socket);
-    assert_eq!(STANDARD.decode(frame["data"].as_str().unwrap()).unwrap(), b"hi\x1c");
-    assert_eq!(receive(&mut socket), json!({"op":"detach", "epoch":42}));
-    send(&mut socket, json!({"op":"ok", "id":"slot-A"}));
-    code(client.finish(), 0);
-    pty.assert_restored(saved);
-    // Pi is on the alternate screen, so the reset leaves it.
-    pty.output_through(b"\x1b[?7;25h\x1b[?1049l");
 }
 
 #[test]

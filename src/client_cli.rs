@@ -5,7 +5,9 @@ use light::broker::PI_VALUE_FLAGS;
 use std::ffi::{OsStr, OsString};
 
 /// Light's verbs; any other first argument belongs to Pi.
-const VERBS: [&str; 7] = ["attach", "ls", "kill", "detach", "nap", "wake", "status"];
+const VERBS: [&str; 5] = ["ls", "kill", "nap", "wake", "status"];
+/// Verbs gone with detaching (#88), still reserved so that `light attach` does not start a session with that prompt.
+const REMOVED: [&str; 2] = ["attach", "detach"];
 /// Pi's own subcommands, which never start an interactive session.
 const PI_COMMANDS: [&str; 8] = [
     "install",
@@ -23,7 +25,7 @@ const PI_COMMANDS: [&str; 8] = [
     name = "light",
     disable_version_flag = true,
     disable_help_subcommand = true,
-    override_usage = "light [PI ARGS]...     start a Pi session and attach to it\n       \
+    override_usage = "light [PI ARGS]...     start a Pi session in this terminal\n       \
                       light <COMMAND>        manage sessions\n       \
                       light -- [PI ARGS]...  the same, without Light's commands and flags",
     after_help = AFTER_HELP
@@ -46,12 +48,10 @@ non-interactive modes (-p, --mode json|rpc, --export, --list-models) run Pi dire
 without a session, as does Pi when stdin or stdout is not a terminal. After `light --`
 Light's own commands and flags do not apply. Pi's help: light -- --help
 
-While attached, press Ctrl-\\ then d to detach (Ctrl-\\ twice sends one Ctrl-\\).";
+A session lives as long as its terminal: closing the terminal quits it as /quit does.";
 
 #[derive(Debug, PartialEq, Subcommand)]
 pub(super) enum Verb {
-    /// Attach to a session, waking it if napped; pick one when SESSION is left out
-    Attach { session: Option<String> },
     /// List sessions
     Ls {
         /// Print the broker's JSON instead of a table
@@ -60,8 +60,6 @@ pub(super) enum Verb {
     },
     /// Quit a session (forced after 5 s)
     Kill { session: String },
-    /// Detach whichever client is attached to a session
-    Detach { session: String },
     /// Drop a session's renderer; the agent keeps running
     Nap { session: String },
     /// Rebuild a napped session's renderer
@@ -79,6 +77,8 @@ pub(super) enum Route {
     /// Start a session running Pi with these arguments.
     New(Vec<OsString>),
     Verb(Verb),
+    /// A removed verb, which says so.
+    Removed(String),
 }
 
 /// Where `light`'s arguments go. `terminal` says whether stdin and stdout are both terminals: without
@@ -87,6 +87,9 @@ pub(super) fn route(args: Vec<OsString>, terminal: bool) -> Result<Route, clap::
     let first = args.first().and_then(|arg| arg.to_str());
     if first == Some("--") {
         return Ok(pi_route(args[1..].to_vec(), terminal));
+    }
+    if let Some(verb) = first.filter(|arg| REMOVED.contains(arg)) {
+        return Ok(Route::Removed(verb.into()));
     }
     if first.is_some_and(|arg| VERBS.contains(&arg)) {
         return Cli::try_parse_from(
@@ -259,29 +262,26 @@ mod tests {
         assert_eq!(route_of(&["-v"]), Route::Version);
         let help = help();
         for text in [
-            "attach",
             "ls",
             "kill",
-            "detach",
             "nap",
             "wake",
             "status",
-            "Ctrl-\\ then d",
+            "as long as its terminal",
             "light -- --help",
         ] {
             assert!(help.contains(text), "help lacks {text:?}:\n{help}");
+        }
+        for text in ["attach", "detach", "Ctrl-\\"] {
+            assert!(!help.contains(text), "help has {text:?}:\n{help}");
         }
     }
 
     #[test]
     fn reserved_verbs_parse_their_arguments() {
-        assert_eq!(route_of(&["attach"]), Route::Verb(Verb::Attach { session: None }));
-        assert_eq!(
-            route_of(&["attach", "2"]),
-            Route::Verb(Verb::Attach {
-                session: Some("2".into())
-            })
-        );
+        for args in [&["attach"][..], &["attach", "2"], &["detach", "1", "extra"]] {
+            assert_eq!(route_of(args), Route::Removed(args[0].into()), "{args:?}");
+        }
         assert_eq!(route_of(&["ls"]), Route::Verb(Verb::Ls { json: false }));
         assert_eq!(route_of(&["ls", "--json"]), Route::Verb(Verb::Ls { json: true }));
         assert_eq!(
@@ -290,12 +290,7 @@ mod tests {
                 session: "fixer".into()
             })
         );
-        for args in [
-            &["kill"][..],
-            &["ls", "extra"],
-            &["attach", "1", "2"],
-            &["nap", "--bogus", "1"],
-        ] {
+        for args in [&["kill"][..], &["ls", "extra"], &["nap", "--bogus", "1"]] {
             assert!(route(os(args), true).is_err(), "{args:?}");
         }
     }

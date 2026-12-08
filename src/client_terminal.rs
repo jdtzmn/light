@@ -73,7 +73,7 @@ impl Terminal {
             if unsafe { libc::ttyname_r(fd, bytes.as_mut_ptr(), bytes.len()) } != 0 {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "new and attach require a terminal on stdin and stdout",
+                    "a session needs a terminal on stdin and stdout",
                 ));
             }
             Ok(unsafe { CStr::from_ptr(bytes.as_ptr()) }.to_bytes().to_vec())
@@ -202,7 +202,7 @@ pub(super) fn run(
     size: Size,
     socket: UnixStream,
     epoch: u64,
-    spinner: Option<Spinner<TtyWriter>>,
+    spinner: Spinner<TtyWriter>,
 ) -> io::Result<u8> {
     install_signals()?;
     socket.set_nonblocking(true)?;
@@ -216,9 +216,7 @@ pub(super) fn run(
             size,
             epoch,
             frame_started: None,
-            keys: DetachKey::default(),
-            detaching: false,
-            spinner,
+            spinner: Some(spinner),
         }
         .run()
     };
@@ -245,52 +243,8 @@ struct Relay<'a> {
     size: Size,
     epoch: u64,
     frame_started: Option<Instant>,
-    keys: DetachKey,
-    detaching: bool,
     /// Shown until Pi's first output.
     spinner: Option<Spinner<TtyWriter>>,
-}
-
-/// Ctrl-\ then d detaches; Ctrl-\ twice sends one Ctrl-\; Ctrl-\ then anything else sends both.
-#[derive(Default)]
-struct DetachKey {
-    prefix: bool,
-}
-
-impl DetachKey {
-    const PREFIX: u8 = 0x1c;
-    // shortcut: the kitty-keyboard Ctrl-\ form is only recognized whole within one read, fine for keypresses.
-    const KITTY_PREFIX: &[u8] = b"\x1b[92;5u";
-
-    /// Returns the bytes to forward and whether the detach key completed.
-    fn feed(&mut self, mut bytes: &[u8]) -> (Vec<u8>, bool) {
-        let mut forward = Vec::with_capacity(bytes.len());
-        while let Some(&byte) = bytes.first() {
-            if !self.prefix
-                && let Some(rest) = bytes.strip_prefix(Self::KITTY_PREFIX)
-            {
-                self.prefix = true;
-                bytes = rest;
-                continue;
-            }
-            bytes = &bytes[1..];
-            if !self.prefix {
-                if byte == Self::PREFIX {
-                    self.prefix = true
-                } else {
-                    forward.push(byte)
-                }
-                continue;
-            }
-            self.prefix = false;
-            match byte {
-                b'd' => return (forward, true),
-                Self::PREFIX => forward.push(Self::PREFIX),
-                _ => forward.extend([Self::PREFIX, byte]),
-            }
-        }
-        (forward, false)
-    }
 }
 
 /// Whether the session's output has left the terminal on the alternate screen, and by which mode: the last
@@ -354,23 +308,15 @@ impl Relay<'_> {
             let frame = match wire::read_frame(&mut self) {
                 Ok(Some(frame)) => frame,
                 Ok(None) => {
-                    return Err(super::protocol(
-                        "broker disconnected before announcing exit or revocation",
-                    ));
+                    return Err(super::protocol("broker disconnected before announcing exit"));
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotConnected => return Ok(0),
                 Err(e) => return Err(e),
             };
             match frame["op"].as_str() {
-                Some("output" | "revoke") => {
+                Some("output") => {
                     if frame["epoch"].as_u64() != Some(self.epoch) {
                         return Err(super::protocol("unexpected attachment epoch"));
-                    }
-                    if frame["op"] == "revoke" {
-                        if !frame["reason"].is_string() {
-                            return Err(super::protocol("invalid revocation reason"));
-                        }
-                        return Ok(0);
                     }
                     let data = frame["data"]
                         .as_str()
@@ -399,7 +345,6 @@ impl Relay<'_> {
                         spinner.step(format!("Loading extensions ({index}) · {name}"));
                     }
                 }
-                Some("ok") if self.detaching => return Ok(0),
                 // The session's host crashed and was relaunched: later frames carry the new epoch.
                 Some("grant") => {
                     self.epoch = frame["epoch"]
@@ -474,16 +419,8 @@ impl Read for Relay<'_> {
                 let mut bytes = [0; 8192];
                 match self.tty.read(&mut bytes) {
                     Ok(0) => return Err(io::Error::new(io::ErrorKind::NotConnected, "terminal closed")),
-                    Ok(_) if self.detaching => {}
                     Ok(count) => {
-                        let (input, detach) = self.keys.feed(&bytes[..count]);
-                        if !input.is_empty() {
-                            self.send(json!({"op":"input", "epoch":self.epoch, "data":STANDARD.encode(&input)}))?;
-                        }
-                        if detach {
-                            self.send(json!({"op":"detach", "epoch":self.epoch}))?;
-                            self.detaching = true;
-                        }
+                        self.send(json!({"op":"input", "epoch":self.epoch, "data":STANDARD.encode(&bytes[..count])}))?;
                     }
                     // Interrupted: read in the background, whose SIGTTIN asks for a suspend.
                     Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {}
@@ -579,7 +516,7 @@ fn checked(result: libc::c_int) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AlternateScreen, DetachKey};
+    use super::AlternateScreen;
 
     #[test]
     fn alternate_screen_follows_mode_changes_split_across_frames() {
@@ -621,15 +558,5 @@ mod tests {
         assert!(screen.reset().ends_with(b"\x1b[?1047l"), "by the mode it entered with");
         screen.feed(b"\x1b[?1047l");
         assert_eq!(screen.reset(), super::RESET);
-    }
-
-    #[test]
-    fn detach_key_forwards_everything_else() {
-        let mut keys = DetachKey::default();
-        assert_eq!(keys.feed(b"ab\x1c"), (b"ab".to_vec(), false));
-        assert_eq!(keys.feed(b"x\x1c\x1c"), (b"\x1cx\x1c".to_vec(), false));
-        assert_eq!(keys.feed(b"q\x1cdz"), (b"q".to_vec(), true));
-        let mut keys = DetachKey::default();
-        assert_eq!(keys.feed(b"\x1b[92;5ud"), (Vec::new(), true));
     }
 }

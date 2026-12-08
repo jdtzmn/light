@@ -2,7 +2,13 @@ use serde_json::Value;
 use std::io::{self, Read, Write};
 
 pub const MAX_FRAME: usize = 1024 * 1024;
-pub const VERSION: u64 = 1;
+pub const VERSION: u64 = 2;
+/// What lightd answers a hello of another version; clients match its start, "expected hello version".
+pub const HELLO_REFUSED: &str = "expected hello version 2: this lightd is from another Light version; \
+    use the light installed with it, or stop it with `pkill -x lightd` (its sessions quit as with /quit)";
+/// What `light` says when lightd speaks another version: the installer leaves a running lightd in place.
+pub const OTHER_VERSION: &str = "lightd is from another Light version; stop it with `pkill -x lightd` \
+    (its sessions quit as with /quit; `light -r` resumes them), then run light again";
 /// The broker runs one host control per session at a time and refuses the rest with this message.
 pub const BUSY: &str = "host control is busy; retry";
 
@@ -114,7 +120,7 @@ mod tests {
     #[test]
     fn every_split_round_trips_multiple_frames() {
         let a = json!({"op":"input", "data":"🎉"});
-        let b = json!({"op":"hello", "version":1});
+        let b = json!({"op":"hello", "version":VERSION});
         let mut bytes = encode(&a).unwrap();
         bytes.extend(encode(&b).unwrap());
         for split in 0..=bytes.len() {

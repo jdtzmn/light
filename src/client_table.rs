@@ -1,15 +1,15 @@
-//! The `light ls` table, shared with the `light attach` picker.
+//! The `light ls` table.
 
 use serde_json::Value;
 
 /// The table fits this many columns; long folders lose their start.
 pub(super) const WIDTH: usize = 80;
 const SESSION_WIDTH: usize = 16;
-const HEADER: [&str; 7] = ["SESSION", "FOLDER", "MODEL", "STATE", "ACTIVITY", "ATTACHED", "AGE"];
+const HEADER: [&str; 6] = ["SESSION", "FOLDER", "MODEL", "STATE", "ACTIVITY", "AGE"];
 
 /// The header and one line per session, each at most `WIDTH` characters.
 pub(super) fn lines(sessions: &[Value], home: Option<&str>) -> Vec<String> {
-    let cells: Vec<[String; 7]> = sessions.iter().map(|session| row(session, home)).collect();
+    let cells: Vec<[String; 6]> = sessions.iter().map(|session| row(session, home)).collect();
     let mut widths = HEADER.map(str::len);
     for row in &cells {
         for (width, cell) in widths.iter_mut().zip(row) {
@@ -34,7 +34,7 @@ pub(super) fn lines(sessions: &[Value], home: Option<&str>) -> Vec<String> {
         .collect()
 }
 
-fn row(session: &Value, home: Option<&str>) -> [String; 7] {
+fn row(session: &Value, home: Option<&str>) -> [String; 6] {
     let text = |key: &str| session[key].as_str().unwrap_or("").to_owned();
     let mut label = session["number"].as_u64().map(|n| n.to_string()).unwrap_or_default();
     if let Some(name) = session["name"].as_str() {
@@ -45,14 +45,12 @@ fn row(session: &Value, home: Option<&str>) -> [String; 7] {
         Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("~{rest}"),
         _ => cwd,
     };
-    let attached = if session["attached"] == true { "yes" } else { "no" };
     [
         head(&label, SESSION_WIDTH),
         folder,
         text("model"),
         text("renderer"),
         text("activity"),
-        attached.into(),
         age(session["age"].as_u64().unwrap_or(0)),
     ]
 }
@@ -93,20 +91,20 @@ mod tests {
     fn table_fits_eighty_columns_and_drops_the_start_of_long_folders() {
         let sessions = [
             json!({"number":1, "name":null, "cwd":"/home/me/code/light", "model":"shared", "renderer":"awake",
-                "activity":"working", "attached":true, "age":42}),
+                "activity":"working", "age":42}),
             json!({"number":12, "name":"a name longer than sixteen", "cwd":"/srv/a/very/long/path/that/cannot/possibly/fit/in/the/folder/column",
-                "model":"dedicated", "renderer":"napped", "activity":"idle", "attached":false, "age":7300}),
+                "model":"dedicated", "renderer":"napped", "activity":"idle", "age":7300}),
             json!({"number":3, "name":"x", "cwd":"/home/me", "model":"worker", "renderer":"starting",
-                "activity":"unknown", "attached":false, "age":200000}),
+                "activity":"unknown", "age":200000}),
         ];
         let lines = lines(&sessions, Some("/home/me"));
         assert_eq!(
             lines,
             [
-                "SESSION           FOLDER            MODEL      STATE     ACTIVITY  ATTACHED  AGE",
-                "1                 ~/code/light      shared     awake     working   yes       42s",
-                "12 a name longe…  …e/folder/column  dedicated  napped    idle      no        2h",
-                "3 x               ~                 worker     starting  unknown   no        2d",
+                "SESSION           FOLDER                      MODEL      STATE     ACTIVITY  AGE",
+                "1                 ~/code/light                shared     awake     working   42s",
+                "12 a name longe…  …/fit/in/the/folder/column  dedicated  napped    idle      2h",
+                "3 x               ~                           worker     starting  unknown   2d",
             ]
         );
         assert!(lines.iter().all(|line| line.chars().count() <= WIDTH));

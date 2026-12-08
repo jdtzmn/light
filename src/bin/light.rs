@@ -1,7 +1,5 @@
 #[path = "../client_cli.rs"]
 mod client_cli;
-#[path = "../client_picker.rs"]
-mod client_picker;
 #[path = "../client_progress.rs"]
 mod client_progress;
 #[path = "../client_table.rs"]
@@ -62,16 +60,10 @@ fn run() -> io::Result<u8> {
             let error = pi_command()?.args(args).exec();
             return Err(io::Error::new(error.kind(), format!("could not run Pi: {error}")));
         }
-        Route::New(args) => return attach(launch(args)?),
-        Route::Verb(Verb::Attach { session }) => {
-            let id = match session {
-                Some(session) => session,
-                None => match pick_session()? {
-                    Some(id) => id,
-                    None => return Ok(1),
-                },
-            };
-            return attach(json!({"op":"attach", "id":id}));
+        Route::New(args) => return new(launch(args)?),
+        Route::Removed(verb) => {
+            eprintln!("light: {verb} removed: a Light session ends with its terminal (#88)");
+            return Ok(1);
         }
         Route::Verb(Verb::Ls { json: true }) => return print_json(&sessions()?),
         Route::Verb(Verb::Ls { json: false }) => {
@@ -79,7 +71,6 @@ fn run() -> io::Result<u8> {
             return Ok(0);
         }
         Route::Verb(Verb::Kill { session }) => ("kill", session),
-        Route::Verb(Verb::Detach { session }) => ("detach", session),
         Route::Verb(Verb::Nap { session }) => ("nap", session),
         Route::Verb(Verb::Wake { session }) => ("wake", session),
         Route::Verb(Verb::Status { session }) => ("status", session),
@@ -115,26 +106,6 @@ fn sessions() -> io::Result<Value> {
     Ok(response)
 }
 
-/// The session a bare `light attach` means: the only one, or the one picked in a terminal.
-fn pick_session() -> io::Result<Option<String>> {
-    let list = sessions()?;
-    let sessions = list["sessions"].as_array().unwrap();
-    match sessions.as_slice() {
-        [] => Err(io::Error::new(io::ErrorKind::NotFound, "no sessions to attach")),
-        [session] => Ok(Some(session["id"].as_str().unwrap().to_owned())),
-        _ if io::stdin().is_terminal() && io::stdout().is_terminal() => {
-            client_picker::pick(sessions, env::var("HOME").ok().as_deref())
-        }
-        _ => {
-            print_table(sessions);
-            Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "several sessions; name one: light attach SESSION",
-            ))
-        }
-    }
-}
-
 fn print_table(sessions: &[Value]) {
     for line in client_table::lines(sessions, env::var("HOME").ok().as_deref()) {
         println!("{line}");
@@ -149,37 +120,29 @@ fn print_json(value: &Value) -> io::Result<u8> {
     Ok(0)
 }
 
-/// Sends a create or attach request and relays the granted session to this terminal.
-fn attach(mut request: Value) -> io::Result<u8> {
+/// Sends a create request and relays the granted session to this terminal.
+fn new(mut request: Value) -> io::Result<u8> {
     let id_fd = id_fd()?;
     let tty = client_terminal::Terminal::open()?;
     let size @ (cols, rows) = tty.size()?;
     request["cols"] = json!(cols);
     request["rows"] = json!(rows);
-    // Only a new session starts lightd, and only its start is worth watching; reattaching is quick.
-    let mut spinner = match request["op"] == "create" {
-        true => {
-            // Now, so that Ctrl-C while lightd starts leaves through the spinner's erase.
-            client_terminal::install_signals()?;
-            Some(Spinner::new(tty.writer()?, Instant::now(), cols, "Starting light…"))
-        }
-        false => None,
-    };
-    let (socket, grant) = match exchange(&request, "grant", spinner.as_mut()) {
+    // Now, so that Ctrl-C while lightd starts leaves through the spinner's erase.
+    client_terminal::install_signals()?;
+    let mut spinner = Spinner::new(tty.writer()?, Instant::now(), cols, "Starting light…");
+    let (socket, grant) = match exchange(&request, "grant", Some(&mut spinner)) {
         Ok(granted) => granted,
         Err(error) => return client_terminal::interrupted().ok_or(error),
     };
     let id = grant["id"]
         .as_str()
         .filter(|id| !id.is_empty() && !id.chars().any(char::is_control))
-        .ok_or_else(|| protocol("invalid attachment ID in grant"))?;
+        .ok_or_else(|| protocol("invalid session ID in grant"))?;
     let epoch = grant["epoch"].as_u64().ok_or_else(|| protocol("invalid grant epoch"))?;
     if let Some(mut fd) = id_fd {
         fd.write_all(format!("{id}\n").as_bytes())?;
     }
-    if let Some(spinner) = spinner.as_mut() {
-        spinner.step("Loading Pi…".into());
-    }
+    spinner.step("Loading Pi…".into());
     client_terminal::run(tty, size, socket, epoch, spinner)
 }
 
@@ -247,15 +210,24 @@ fn exchange(
             None => connect()?,
         };
         let greeting = wire::write_frame(&mut socket, &json!({"op":"hello", "version":wire::VERSION}))
-            .and_then(|()| response(&mut socket, "hello"));
+            .and_then(|()| wire::read_frame(&mut socket)?.ok_or_else(disconnected));
         let hello = match greeting {
             // A lightd exiting idle closes connections it never answered; the next try starts another.
             Err(error) if start && gone(&error) && Instant::now() < deadline => continue,
             greeting => greeting?,
         };
-        if hello["version"].as_u64() != Some(wire::VERSION) {
-            return Err(protocol("unsupported broker protocol version"));
+        // An older lightd answers "expected hello version 1"; the installer leaves a running one in place.
+        let refused = hello["op"] == "error"
+            && hello["message"]
+                .as_str()
+                .is_some_and(|message| message.starts_with("expected hello version"));
+        if refused || (hello["op"] == "hello" && hello["version"].as_u64() != Some(wire::VERSION)) {
+            if let Some(spinner) = spinner.as_deref_mut() {
+                spinner.clear();
+            }
+            return Err(io::Error::other(wire::OTHER_VERSION));
         }
+        let hello = expect(hello, "hello")?;
         // lightd takes its settings from whichever `light` started it.
         let wanted = env::var("LIGHT_HOST_MODEL").unwrap_or_else(|_| "dedicated".into());
         if start
@@ -483,10 +455,6 @@ fn peer_uid(_: &UnixStream) -> io::Result<libc::uid_t> {
         io::ErrorKind::Unsupported,
         "cannot authenticate a local broker on this platform",
     ))
-}
-
-fn response(socket: &mut UnixStream, expected: &str) -> io::Result<Value> {
-    expect(wire::read_frame(socket)?.ok_or_else(disconnected)?, expected)
 }
 
 fn expect(frame: Value, expected: &str) -> io::Result<Value> {

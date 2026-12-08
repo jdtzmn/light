@@ -681,7 +681,7 @@ impl Broker {
                 peer.hello = true;
                 peer.send(json!({"op":"hello","version":wire::VERSION,"model":model}), None);
             } else {
-                peer.send(json!({"op":"error","message":"expected hello version 1"}), None);
+                peer.send(json!({"op":"error","message":wire::HELLO_REFUSED}), None);
                 let _ = peer.flush();
                 peer.closing = true;
             }

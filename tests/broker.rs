@@ -166,9 +166,12 @@ impl Daemon {
     fn connect(&self) -> Conn {
         let mut stream = UnixStream::connect(self.socket()).unwrap();
         stream.set_read_timeout(Some(WAIT)).unwrap();
-        wire::write_frame(&mut stream, &json!({"op":"hello", "version":1})).unwrap();
+        wire::write_frame(&mut stream, &json!({"op":"hello", "version":wire::VERSION})).unwrap();
         let mut conn = Conn { stream, epoch: 0 };
-        assert_eq!(conn.next(), json!({"op":"hello", "version":1, "model":self.model}));
+        assert_eq!(
+            conn.next(),
+            json!({"op":"hello", "version":wire::VERSION, "model":self.model})
+        );
         conn
     }
 
@@ -190,19 +193,6 @@ impl Daemon {
             grant["id"].as_str().unwrap().to_owned(),
             grant["hostPid"].as_u64().unwrap(),
         )
-    }
-
-    fn attach(&self, id: &str, cols: u16, rows: u16) -> Conn {
-        let mut conn = self.connect();
-        conn.send(json!({"op":"attach", "id":id, "cols":cols, "rows":rows}));
-        let grant = conn.next();
-        assert_eq!(
-            (grant["op"].as_str(), grant["id"].as_str()),
-            (Some("grant"), Some(id)),
-            "{grant}"
-        );
-        conn.epoch = grant["epoch"].as_u64().unwrap();
-        conn
     }
 
     fn light(&self, args: &[&str]) -> Value {
@@ -373,49 +363,6 @@ fn create_relays_io_and_scrubs_host_environment(model: &str) {
     }
     assert_eq!(report["env"], expected);
     assert_eq!(report["cwd"], json!(daemon.dir.canonicalize().unwrap()));
-}
-
-fn reattach_redraws_before_revoking_previous_writer(model: &str) {
-    let daemon = Daemon::start(model);
-    let (mut first, id, _) = daemon.create(&[], json!({}), 80, 24);
-
-    let mut second = daemon.connect();
-    second.send(json!({"op":"attach", "id":id, "cols":100, "rows":40}));
-    // The first writer sees no redraw bytes, only its revocation.
-    assert_eq!(
-        first.next_control(),
-        json!({"op":"revoke", "epoch":first.epoch, "reason":"replaced"})
-    );
-    let grant = second.next();
-    assert_eq!(grant["op"], "grant");
-    second.epoch = grant["epoch"].as_u64().unwrap();
-    assert!(second.epoch > first.epoch);
-    second.output_until(b"[redraw 1] size 100x40");
-
-    // The revoked epoch can no longer write.
-    first.input("stale\r");
-    assert_eq!(first.next(), json!({"op":"error", "message":"stale attachment epoch"}));
-    second.input("fresh\r");
-    second.output_until(b"echo:fresh");
-
-    // Detach keeps the host; a later attach redraws again.
-    second.send(json!({"op":"detach"}));
-    assert_eq!(second.next_control(), json!({"op":"ok", "id":id}));
-    let session = daemon.list();
-    assert_eq!(find(&session, &id).unwrap()["attached"], false);
-    let mut third = daemon.attach(&id, 70, 20);
-    third.output_until(b"[redraw 2] size 70x20");
-}
-
-fn detach_from_another_client_revokes_writer(model: &str) {
-    let daemon = Daemon::start(model);
-    let (mut conn, id, pid) = daemon.create(&[], json!({}), 80, 24);
-    assert_eq!(daemon.light(&["detach", &id]), json!({"op":"ok", "id":id}));
-    assert_eq!(
-        conn.next_control(),
-        json!({"op":"revoke", "epoch":conn.epoch, "reason":"detached"})
-    );
-    assert!(alive(pid));
 }
 
 fn resize_reaches_host_pty(model: &str) {
@@ -887,8 +834,6 @@ all_hosts!(
     create_reports_startup_progress_to_a_client_that_asks,
     slow_writer_holds_back_output_instead_of_losing_it,
     create_relays_io_and_scrubs_host_environment,
-    reattach_redraws_before_revoking_previous_writer,
-    detach_from_another_client_revokes_writer,
     resize_reaches_host_pty,
     kill_quits_host_and_notifies_writer,
     kill_waits_for_a_session_that_ignores_quit,
@@ -901,7 +846,7 @@ all_hosts!(
     oversized_frame_is_rejected_and_broker_keeps_serving,
     sigterm_quits_hosts_and_removes_socket,
     hosts_exit_when_lightd_is_killed_and_light_restarts_it,
-    cli_new_detach_key_and_attach,
+    cli_new_runs_a_session_in_the_terminal,
     final_burst_reaches_the_terminal,
     sessions_are_numbered_and_resolved_by_reference,
     lightd_exits_after_its_last_session,
@@ -912,6 +857,16 @@ all_hosts!(
     a_session_holds_the_file_it_switches_to_until_it_settles,
     a_session_file_is_matched_through_symlinks,
 );
+
+#[test]
+fn a_light_from_another_version_is_told_how_to_get_past_this_lightd() {
+    let daemon = Daemon::start("dedicated");
+    let mut stream = UnixStream::connect(daemon.socket()).unwrap();
+    stream.set_read_timeout(Some(WAIT)).unwrap();
+    wire::write_frame(&mut stream, &json!({"op":"hello", "version":1})).unwrap();
+    let mut conn = Conn { stream, epoch: 0 };
+    assert_eq!(conn.next(), json!({"op":"error", "message":wire::HELLO_REFUSED}));
+}
 
 #[test]
 fn refuses_shared_socket_directory() {
@@ -1069,7 +1024,7 @@ fn hosts_exit_when_lightd_is_killed_and_light_restarts_it(model: &str) {
     let client = pty.spawn(&daemon, &[], None);
     pty.wait_for("ready size 77x22");
     assert_ne!(daemon.pid(), Some(lightd.id() as libc::pid_t));
-    pty.type_keys(b"\x1cd");
+    pty.type_keys(b"exit 0\r");
     let output = finish(client);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
 }
@@ -1193,19 +1148,17 @@ fn light_starts_lightd_and_numbering_restarts_with_it(model: &str) {
     let log = daemon.dir.join("lightd.log");
     for _ in 0..2 {
         fs::write(&log, "lightd: stale\n").unwrap();
-        let mut pty = Pty::open();
+        let pty = Pty::open();
         let client = pty.spawn(&daemon, &[], None);
         pty.wait_for("ready size 77x22");
         let pid = daemon.pid().unwrap();
         // The lightd that owns the socket starts its log afresh.
         assert_eq!(fs::read_to_string(&log).unwrap(), "");
-        pty.type_keys(b"\x1cd");
-        let output = finish(client);
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         let sessions = daemon.list();
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0]["number"], 1);
         assert_eq!(daemon.light(&["kill", "1"])["op"], "ok");
+        finish(client);
         until("lightd to exit", || !alive(pid as u64));
         assert!(!daemon.socket().exists());
     }
@@ -1324,7 +1277,7 @@ fn light_warns_when_lightd_runs_another_host_model() {
     );
 }
 
-fn cli_new_detach_key_and_attach(model: &str) {
+fn cli_new_runs_a_session_in_the_terminal(model: &str) {
     let daemon = Daemon::start(model);
     let mut pty = Pty::open();
     let (mut id_reader, id_writer) = UnixStream::pair().unwrap();
@@ -1345,14 +1298,7 @@ fn cli_new_detach_key_and_attach(model: &str) {
     pty.wait_for(r#"ready size 77x22 argv=["--flag","two words"]"#);
     pty.type_keys(b"abc\r");
     pty.wait_for("echo:abc");
-    pty.type_keys(b"\x1cd");
-    let output = finish(client);
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!(find(&daemon.list(), &id).unwrap()["attached"], false);
-
-    let mut pty = Pty::open();
-    let client = pty.spawn(&daemon, &["attach", &id], None);
-    pty.wait_for("[redraw 1] size 77x22");
+    assert!(find(&daemon.list(), &id).is_some());
     pty.type_keys(b"exit 3\r");
     assert_eq!(finish(client).status.code(), Some(3));
     assert!(find(&daemon.list(), &id).is_none());
@@ -1647,7 +1593,7 @@ fn shared_create_is_granted_while_the_host_is_busy() {
     let daemon = Daemon::start("shared");
     let file = daemon.dir.join("open.jsonl");
     let file = file.to_str().unwrap();
-    let (_owner, owner, _) = daemon.create(&["--session", file], json!({}), 80, 24);
+    let (_owner, _, _) = daemon.create(&["--session", file], json!({}), 80, 24);
     let (mut busy, _, _) = daemon.create(&[], json!({}), 80, 24);
     busy.input("block 5000\r");
     busy.output_until(b"blocking");
@@ -1665,8 +1611,11 @@ fn shared_create_is_granted_while_the_host_is_busy() {
     fresh.input("early\r");
     let output = fresh.output_until(b"echo:early");
     assert!(String::from_utf8_lossy(&output).contains("ready size 80x24"));
-    grant_of(&mut joining, &owner);
-    joining.output_until(b"[redraw 1] size 80x24");
+    // Granted early, then refused once the host finds the file open in the first session.
+    assert_eq!(
+        joining.next_control(),
+        json!({"op":"error", "message":"this session is already open in light session 1"})
+    );
 }
 
 /// A shared create is granted before its spawn is answered, so a start that fails afterwards reaches the client as
@@ -2116,9 +2065,15 @@ fn crash_relaunch_keeps_the_session_file(model: &str) {
         json!({"op":"create", "cwd":daemon.dir.canonicalize().unwrap(), "env":{},
         "argv":["--session", file], "cols":80, "rows":24}),
     );
+    // The relaunched session still holds its file.
     assert_eq!(other.next()["op"], "grant");
-    assert_eq!(grant_of(&mut other, &id), relaunched);
-    other.output_until(b"[redraw 1] size 80x24");
+    assert_eq!(
+        other.next_control(),
+        json!({"op":"error", "message":"this session is already open in light session 1"})
+    );
+    conn.input("again\r");
+    conn.output_until(b"echo:again");
+    assert_eq!(find(&daemon.list(), &id).unwrap()["hostPid"], relaunched);
 }
 
 #[test]
