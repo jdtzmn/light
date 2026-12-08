@@ -1322,9 +1322,9 @@ impl Broker {
                     && session.files.contains(&file)
                     && !(session.pty_closed && matches!(session.term, Term::Pty { .. }))
             })
-            .map(|(&other, session)| (other, session.number, session.id.clone()));
+            .map(|(_, session)| (session.number, session.id.clone()));
         let session = self.sessions.get_mut(&slot).unwrap();
-        let Some((owner, number, id)) = owner else {
+        let Some((number, id)) = owner else {
             if !keep {
                 session.files.clear();
             }
@@ -1342,35 +1342,15 @@ impl Broker {
         if !attach {
             return;
         }
+        // One terminal per session file (#88): the second open is refused, and its host ends without a write.
         let Some(writer) = session.writer else {
-            eprintln!(
-                "lightd: session {} opened {}, already open in session {number}; it ends with no client to move",
-                session.number,
-                file.display()
-            );
             return;
         };
-        let (size, (flags, prompt)) = (session.launch.size, unapplied(&session.launch.argv));
-        // Quietly: to the client this is one attachment that changes session, as after a crash relaunch.
         self.release(slot, None);
-        let mut text = format!("this session was already open in light session {number}, so you joined it");
-        if !flags.is_empty() {
-            text += &format!("; not applied: {}", flags.join(" "));
-        }
-        if !prompt.is_empty() {
-            text += &format!("; prompt not sent: {}", prompt.join(" "));
-        }
-        if !flags.is_empty() || !prompt.is_empty() {
-            self.sessions[&owner].control.notify(json!({"op":"notice","text":text}));
-        }
-        self.clients.get_mut(&writer.client).unwrap().pending_attach = true;
-        if let Err(error) = self.begin_attach(writer.client, owner, size) {
-            self.clients.get_mut(&writer.client).unwrap().pending_attach = false;
-            self.error(
-                writer.client,
-                format!("this session is open in session {number} ({error}); run `light attach {number}`"),
-            );
-        }
+        self.error(
+            writer.client,
+            format!("this session is already open in light session {number}"),
+        );
     }
 
     fn complete(&mut self, slot: SessionId, result: io::Result<Report>) {
@@ -1576,56 +1556,6 @@ fn canonical(file: &Path) -> PathBuf {
             .zip(file.file_name())
             .map_or_else(|| file.to_owned(), |(parent, name)| parent.join(name))
     })
-}
-
-/// Pi 1.7.0's long flags that take no value (dist/cli/args.js).
-const PI_SWITCHES: [&str; 14] = [
-    "--no-session",
-    "--no-tools",
-    "--no-builtin-tools",
-    "--no-extensions",
-    "--no-mcp",
-    "--no-skills",
-    "--no-prompt-templates",
-    "--no-themes",
-    "--no-context-files",
-    "--verbose",
-    "--approve",
-    "--no-approve",
-    "--offline",
-    "--print",
-];
-
-/// The launch arguments that do not just pick a session to open, which joining another session's Pi leaves out:
-/// (flags with their values, prompt words), read as `PiFlags` in the client reads them.
-fn unapplied(argv: &[String]) -> (Vec<String>, Vec<String>) {
-    let (mut flags, mut prompt) = (Vec::new(), Vec::new());
-    let mut args = argv.iter().peekable();
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--" => prompt.extend(args.by_ref().cloned()),
-            "-c" | "--continue" | "-r" | "--resume" => {}
-            "--session" | "--session-dir" => {
-                args.next();
-            }
-            arg if arg.starts_with("--session=") || arg.starts_with("--session-dir=") => {}
-            flag if PI_VALUE_FLAGS.contains(&flag) => {
-                flags.push(arg.clone());
-                flags.extend(args.next().cloned());
-            }
-            // Pi gives an unknown long flag (an extension's) the next plain argument.
-            flag if flag.starts_with("--") && !flag.contains('=') && !PI_SWITCHES.contains(&flag) => {
-                flags.push(arg.clone());
-                flags.extend(
-                    args.next_if(|next| !next.starts_with('-') && !next.starts_with('@'))
-                        .cloned(),
-                );
-            }
-            flag if flag.starts_with('-') => flags.push(arg.clone()),
-            _ => prompt.push(arg.clone()),
-        }
-    }
-    (flags, prompt)
 }
 
 /// Pi's session display name, from the last `--name NAME` or `-n NAME` before any `--`.

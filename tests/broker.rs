@@ -709,52 +709,36 @@ fn sessions_are_numbered_and_resolved_by_reference(model: &str) {
 
 /// The stubs claim their `--session` file as they start (and `claim FILE` claims one later), as a host reports the
 /// session file its Pi opened.
-fn continuing_a_session_open_elsewhere_attaches_to_it(model: &str) {
+fn opening_a_session_open_elsewhere_is_refused(model: &str) {
     let daemon = Daemon::start(model);
     let file = daemon.dir.join("open.jsonl");
     let file = file.to_str().unwrap();
-    let (mut first, id, pid) = daemon.create(&["--session", file], json!({}), 80, 24);
+    let (mut first, id, _) = daemon.create(&["--session", file], json!({}), 80, 24);
 
-    // A second session opening the same file hands its client to the first and ends: one writer per file.
-    let mut second = daemon.connect();
-    second.send(
-        json!({"op":"create", "cwd":daemon.dir.canonicalize().unwrap(), "env":{},
-        "argv":["-c", "--session", file, "--model", "x"], "cols":90, "rows":30}),
-    );
-    let grant = second.next();
-    assert_eq!(grant["op"], "grant", "{grant}");
-    assert_ne!(grant["id"], id.as_str());
-    second.epoch = grant["epoch"].as_u64().unwrap();
-    assert_eq!(grant_of(&mut second, &id), pid);
-    // The first session tells its new writer which of the second's flags it could not apply.
-    second.output_until(
-        b"[redraw 1] size 90x30 notice=this session was already open in light session 1, so you joined it; \
-          not applied: --model x\r",
-    );
-    assert_eq!(
-        first.next_control(),
-        json!({"op":"revoke", "epoch":first.epoch, "reason":"replaced"})
-    );
-    second.input("joined\r");
-    second.output_until(b"echo:joined");
-    until("second session ended", || daemon.list().len() == 1);
-
-    // Nothing that could not apply: nothing to report.
-    let mut third = daemon.connect();
-    third.send(
-        json!({"op":"create", "cwd":daemon.dir.canonicalize().unwrap(), "env":{},
-        "argv":["--resume", "--session", file], "cols":80, "rows":24}),
-    );
-    assert_eq!(third.next()["op"], "grant");
-    grant_of(&mut third, &id);
-    third.output_until(b"[redraw 2] size 80x24\r");
-    until("third session ended", || daemon.list().len() == 1);
+    // One terminal per session file (#88): a second open is told where it is and ends; the first keeps its terminal.
+    for argv in [json!(["-c", "--session", file]), json!(["--resume", "--session", file])] {
+        let mut second = daemon.connect();
+        second.send(
+            json!({"op":"create", "cwd":daemon.dir.canonicalize().unwrap(), "env":{},
+            "argv":argv, "cols":90, "rows":30}),
+        );
+        let grant = second.next();
+        assert_eq!(grant["op"], "grant", "{grant}");
+        assert_ne!(grant["id"], id.as_str());
+        assert_eq!(
+            second.next_control(),
+            json!({"op":"error", "message":"this session is already open in light session 1"})
+        );
+        until("second session ended", || daemon.list().len() == 1);
+    }
+    first.input("kept\r");
+    first.output_until(b"echo:kept");
 
     // Once the first session ends, the file is free again.
-    third.input("exit 0\r");
-    assert_eq!(third.next_control(), json!({"op":"exit", "code":0}));
-    let (_, fourth, _) = daemon.create(&["--session", file], json!({}), 80, 24);
-    assert_ne!(fourth, id);
+    first.input("exit 0\r");
+    assert_eq!(first.next_control(), json!({"op":"exit", "code":0}));
+    let (_, second, _) = daemon.create(&["--session", file], json!({}), 80, 24);
+    assert_ne!(second, id);
 }
 
 fn switching_to_a_session_open_elsewhere_is_refused(model: &str) {
@@ -775,24 +759,6 @@ fn switching_to_a_session_open_elsewhere_is_refused(model: &str) {
     conn.input("still\r");
     conn.output_until(b"echo:still");
     assert!(find(&daemon.list(), &id).is_some());
-}
-
-fn joining_names_a_prompt_it_did_not_send(model: &str) {
-    let daemon = Daemon::start(model);
-    let file = daemon.dir.join("open.jsonl");
-    let file = file.to_str().unwrap();
-    let (_first, id, _) = daemon.create(&["--session", file], json!({}), 80, 24);
-    let mut second = daemon.connect();
-    second.send(
-        json!({"op":"create", "cwd":daemon.dir.canonicalize().unwrap(), "env":{},
-        "argv":["-c", "--offline", "--session", file, "fix", "--", "-it"], "cols":80, "rows":24}),
-    );
-    assert_eq!(second.next()["op"], "grant");
-    grant_of(&mut second, &id);
-    second.output_until(
-        b"[redraw 1] size 80x24 notice=this session was already open in light session 1, so you joined it; \
-          not applied: --offline; prompt not sent: fix -it\r",
-    );
 }
 
 fn a_session_holds_the_file_it_switches_to_until_it_settles(model: &str) {
@@ -926,9 +892,8 @@ all_hosts!(
     sessions_are_numbered_and_resolved_by_reference,
     lightd_exits_after_its_last_session,
     light_starts_lightd_and_numbering_restarts_with_it,
-    continuing_a_session_open_elsewhere_attaches_to_it,
+    opening_a_session_open_elsewhere_is_refused,
     switching_to_a_session_open_elsewhere_is_refused,
-    joining_names_a_prompt_it_did_not_send,
     a_session_holds_the_file_it_switches_to_until_it_settles,
     a_session_file_is_matched_through_symlinks,
 );

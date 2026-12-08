@@ -94,7 +94,7 @@ export function installClaims({ InteractiveMode, SessionManager, AgentSessionRun
     const claims = claimsOf();
     const file = this.sessionManager.getSessionFile();
     if (claims && file && (await claims.claim(file, true))) {
-      // The broker has moved this session's client to the owner: end without a word or a write.
+      // The broker has told this session's client the file is open elsewhere: end without a word or a write.
       process.exit(0);
       return;
     }
@@ -110,9 +110,7 @@ export function installClaims({ InteractiveMode, SessionManager, AgentSessionRun
     const owner = await claims.claim(sessionPath, false, true);
     if (owner) {
       // Pi treats a thrown switch as fatal; a cancelled one leaves this session as it was.
-      claims.controller.mode?.showWarning(
-        `that session is open in light session ${owner.number}; run \`light attach ${owner.number}\` to join it`,
-      );
+      claims.controller.mode?.showWarning(`that session is already open in light session ${owner.number}`);
       return { cancelled: true };
     }
     let result;
