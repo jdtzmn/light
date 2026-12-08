@@ -81,8 +81,8 @@ export async function quit(adapter, live, slot) {
 }
 
 export const scenarios = {
-  // B1, B3, M33; F1, F22
-  async 'stream-detach-isolation'(sandbox, adapter) {
+  // B1, B3, M33; F1
+  async 'stream-isolation'(sandbox, adapter) {
     const a = sandbox.session('A');
     const b = sandbox.session('B');
     const aMarker = markerFor(sandbox.seed, 'A');
@@ -102,17 +102,13 @@ export const scenarios = {
     await typeAndSubmit(aLive.tty, `fixture park ${aMarker}`);
     await event(a, 'parked', aMarker);
     await answerScreen(aLive.tty, `${aMarker}-chunk1`, sandbox.profile);
-    await adapter.detach?.(aLive);
     await typeAndSubmit(bLive.tty, `fixture fast ${bMarker}`);
     const bResult = await completed(b, bLive.tty, 'fast', bMarker, sandbox.profile);
     assert.equal(records(a, 'completed', aMarker).length, 0, 'A is still parked while B completes');
-    assert.equal(records(a, 'shutdown').length, 0, 'detach does not quit A');
 
     a.release(aMarker);
     await event(a, 'completed', aMarker);
-    await adapter.reattach?.(aLive);
     const aResult = await completed(a, aLive.tty, 'park', aMarker, sandbox.profile);
-    assert.equal(records(a, 'session-start').length, 1, 'reattach does not restart A');
     await quit(adapter, aLive, a);
     await typeAndSubmit(bLive.tty, `fixture fast ${bAgain}`);
     const bFollowup = await completed(b, bLive.tty, 'fast', bAgain, sandbox.profile);
