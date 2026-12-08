@@ -26,8 +26,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MAX_CLIENTS: usize = 64;
-const MAX_SESSIONS: usize = 32;
+const MAX_CLIENTS: usize = 128;
+const MAX_SESSIONS: usize = 256;
+/// Each session and client holds a few descriptors; the default soft limit (256 on macOS) is too low for the caps.
+const OPEN_FILES: libc::rlim_t = 4096;
 const INPUT_LIMIT: usize = 512 * 1024;
 const OUTPUT_LIMIT: usize = 1024 * 1024;
 const REDRAW_LIMIT: usize = 512 * 1024;
@@ -393,6 +395,9 @@ pub fn run() -> io::Result<()> {
     let host = Host::resolve()?;
     let socket = private::Socket::bind(&path)?;
     restart_log(&path.with_file_name("lightd.log"));
+    if let Err(error) = raise_open_files() {
+        eprintln!("lightd: could not raise the open file limit: {error}");
+    }
     let runtime = private::Workspace::create(socket.parent())?;
     let mut broker = Broker {
         sessions: BTreeMap::new(),
@@ -411,6 +416,25 @@ pub fn run() -> io::Result<()> {
         broker.start_spare();
     }
     broker.event_loop()
+}
+
+/// Raises the soft open-file limit toward `OPEN_FILES`, as far as the hard limit allows.
+fn raise_open_files() -> io::Result<()> {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let wanted = OPEN_FILES.min(limit.rlim_max);
+    if limit.rlim_cur < wanted {
+        limit.rlim_cur = wanted;
+        if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
 }
 
 /// Empties the log `light` sends lightd's stderr to, once this lightd owns the socket: every starter

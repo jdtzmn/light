@@ -101,7 +101,7 @@ modes (`-p`, `--mode json|rpc`, `--export`, `--list-models`) and any run whose s
 help; `light -- --help` shows Pi's.
 
 While attached, press **Ctrl-\ then d** to detach. Press Ctrl-\ twice to send one Ctrl-\. One broker holds up to
-32 sessions.
+256 sessions.
 
 ## Configuration
 
