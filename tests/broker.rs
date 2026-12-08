@@ -1847,7 +1847,7 @@ fn real_shared_host_ends_extension_children_when_lightd_is_killed() {
 fn real_host_ends_extension_children(model: &str, variable: &str, script: &str, ending: &str) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut daemon = Daemon::start_with(model, &[(variable, root.join(script).to_str().unwrap())]);
-    let (id, child, _conn) = leaky_session(&daemon);
+    let (id, child, conn) = leaky_session(&daemon);
     match ending {
         // lightd forces the quit once its deadline passes, then drops the shard that no longer has a session.
         "kill" => assert_eq!(daemon.light(&["kill", &id])["forced"], true),
@@ -1860,6 +1860,8 @@ fn real_host_ends_extension_children(model: &str, variable: &str, script: &str, 
             lightd.wait().unwrap();
         }
     }
+    // As light leaves once its session exits; a shared lightd then idles out and stops its spare shard.
+    drop(conn);
     outlive_none(&[child]);
 }
 
