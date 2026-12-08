@@ -113,7 +113,7 @@ starts, from the environment of the `light` that starts it. A running `lightd` k
 | Variable | Default | |
 |---|---|---|
 | `LIGHT_SOCKET` | `$XDG_RUNTIME_DIR/light/light.sock`, else `/tmp/light-<uid>/light.sock` | Broker socket. It must sit in a private (0700) directory |
-| `LIGHT_NODE` | `node` on `PATH` | `lightd`: absolute path to the Node binary for hosts. `light` runs Pi directly with it too |
+| `LIGHT_NODE` | `node` on `PATH` | `lightd`: absolute path to the Node binary for hosts, used as given. `light` runs Pi directly with it too. Unset, worker and shared shards run the executable the `node` on `PATH` reports as `process.execPath`, so a version-manager shim works |
 | `LIGHT_HOST_MODEL` | `dedicated` | `lightd`: `dedicated`, `worker`, or `shared` (see below) |
 | `LIGHT_SESSIONS_PER_HOST` | 5 (`worker`), 50 (`shared`) | `lightd`: sessions per shard process |
 | `LIGHT_PI_HOST`, `LIGHT_WORKER_HOST`, `LIGHT_SHARED_HOST` | `host/*.mjs` in the build checkout | `lightd`: host script for each model. `light` runs Pi directly through `LIGHT_PI_HOST` |
