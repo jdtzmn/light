@@ -80,7 +80,7 @@ without a session file exit with the shard's status (128+signal). There is no id
 
 **Shared.** Placement, crash relaunch and the shard protocol are the worker model's, but the shard is
 `$LIGHT_NODE --experimental-vm-modules --experimental-import-meta-resolve $LIGHT_SHARED_HOST(=host/shared-host.mjs)`
-and holds at most `LIGHT_SESSIONS_PER_HOST` (default 50) sessions on its one thread. Each session is stock Pi
+and holds at most `LIGHT_SESSIONS_PER_HOST` (default 10) sessions on its one thread. Each session is stock Pi
 (`main()` from the unbundled dist, never `dist/bundle`) routed by an AsyncLocalStorage store: `process.stdin/stdout/stderr`,
 `process.env`, `process.cwd()`, `process.exit`, `fs.writeSync(1|2)` and `tty.isatty` answer for the calling session;
 extensions load per session through `host/isolate/`. `spawn` replies `{ok, session, pid}` (the shard pid). Only the

@@ -79,10 +79,11 @@ impl Host {
             }
         };
         let per_shard = match env::var("LIGHT_SESSIONS_PER_HOST") {
-            // A worker carries its own isolate (tens of MB); a shared-isolate session costs far less.
+            // A worker carries its own isolate (tens of MB); a shared-isolate session costs far less, but
+            // a stall on a shard's one thread freezes all of its sessions, so the cap bounds the blast radius.
             Err(env::VarError::NotPresent) => {
                 if model == Model::Shared {
-                    50
+                    10
                 } else {
                     5
                 }
