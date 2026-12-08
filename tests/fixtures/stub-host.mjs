@@ -50,7 +50,7 @@ const server = net.createServer(socket => {
       process.stdout._refreshSize();
       say(`[redraw ${++state.redraws}] ${size()}${state.notice ? ` notice=${state.notice}` : ''}`);
       state.notice = undefined;
-    } else if (op === 'nap') {
+    } else if (op === 'nap' || op === 'auto-nap') {
       state.renderer = 'napped';
     } else if (op === 'wake') {
       state.renderer = 'awake';

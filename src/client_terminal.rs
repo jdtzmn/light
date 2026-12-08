@@ -1,3 +1,4 @@
+use super::client_input::{Decoder, Input};
 use super::client_progress::Spinner;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use light::wire;
@@ -13,6 +14,8 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 const RESET: &[u8] = b"\x1b[<16u\x1b[=0;1u\x1b[>4;0m\x1b[?2004;1000;1002;1003;1004;1006l\x1b[?2031l\x1b[?7;25h";
+const ENABLE_FOCUS: &[u8] = b"\x1b[?1004h";
+const INPUT_PREFIX_WAIT: Duration = Duration::from_millis(10);
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 static STOP: AtomicI32 = AtomicI32::new(0);
 static RESIZE: AtomicBool = AtomicBool::new(true);
@@ -203,6 +206,7 @@ pub(super) fn run(
     socket: UnixStream,
     epoch: u64,
     spinner: Spinner<TtyWriter>,
+    auto_nap: bool,
 ) -> io::Result<u8> {
     install_signals()?;
     socket.set_nonblocking(true)?;
@@ -217,6 +221,8 @@ pub(super) fn run(
             epoch,
             frame_started: None,
             spinner: Some(spinner),
+            input: auto_nap.then(Decoder::default),
+            input_deadline: None,
         }
         .run()
     };
@@ -245,6 +251,8 @@ struct Relay<'a> {
     frame_started: Option<Instant>,
     /// Shown until Pi's first output.
     spinner: Option<Spinner<TtyWriter>>,
+    input: Option<Decoder>,
+    input_deadline: Option<Instant>,
 }
 
 /// Whether the session's output has left the terminal on the alternate screen, and by which mode: the last
@@ -252,20 +260,25 @@ struct Relay<'a> {
 #[derive(Default)]
 struct AlternateScreen {
     on: Option<u16>,
+    focus_disabled: bool,
     escape: bool,
     /// The parameter and intermediate bytes of the control sequence being read.
     sequence: Option<Vec<u8>>,
+    string: bool,
 }
 
 impl AlternateScreen {
     fn feed(&mut self, bytes: &[u8]) {
         for &byte in bytes {
-            if byte == 0x1b {
+            if self.string {
+                self.string = !matches!(byte, 0x07 | 0x18 | 0x1a) && !(self.escape && byte == b'\\');
+                self.escape = self.string && byte == 0x1b;
+            } else if byte == 0x1b {
                 self.escape = true;
                 self.sequence = None;
             } else if std::mem::take(&mut self.escape) {
                 self.sequence = (byte == b'[').then(Vec::new);
-            } else if let Some(sequence) = self.sequence.as_mut() {
+                self.string = matches!(byte, b']' | b'P' | b'^' | b'_' | b'X');
                 match byte {
                     // Too long to be a mode change.
                     0x20..=0x3f if sequence.len() >= 64 => self.sequence = None,
@@ -273,14 +286,14 @@ impl AlternateScreen {
                     0x40..=0x7e => {
                         if matches!(byte, b'h' | b'l')
                             && let Some(modes) = sequence.strip_prefix(b"?")
-                            && let Some(mode) = modes
-                                .split(|&b| b == b';')
-                                .filter_map(|mode| std::str::from_utf8(mode).ok()?.parse().ok())
-                                .rfind(|mode| matches!(mode, 47 | 1047 | 1049))
                         {
-                            self.on = (byte == b'h').then_some(mode);
+                            if let Some(mode) = dec_modes(modes).rfind(|mode| matches!(mode, 47 | 1047 | 1049)) {
+                                self.on = (byte == b'h').then_some(mode);
+                            }
+                            if dec_modes(modes).any(|mode| mode == 1004) {
+                                self.focus_disabled = byte == b'l';
+                            }
                         }
-                        self.sequence = None;
                     }
                     // CAN and SUB cancel the sequence; other controls run inside it.
                     0x18 | 0x1a => self.sequence = None,
@@ -301,8 +314,15 @@ impl AlternateScreen {
     }
 }
 
+fn dec_modes(modes: &[u8]) -> impl DoubleEndedIterator<Item = u16> {
+    modes
+        .split(|&byte| byte == b';')
+        .filter_map(|mode| std::str::from_utf8(mode).ok()?.parse().ok())
+}
+
 impl Relay<'_> {
     fn run(mut self) -> io::Result<u8> {
+        self.enable_focus()?;
         loop {
             self.frame_started = None;
             let frame = match wire::read_frame(&mut self) {
@@ -331,6 +351,13 @@ impl Relay<'_> {
                     let result = write_counted(self.tty, &bytes, IO_TIMEOUT, true, &mut written);
                     self.screen.feed(&bytes[..written]);
                     result?;
+                    if self.screen.focus_disabled
+                        && !self.screen.string
+                        && !self.screen.escape
+                        && self.screen.sequence.is_none()
+                    {
+                        self.enable_focus()?;
+                    }
                 }
                 // A new session's extension starting, before its first output.
                 Some("progress") => {
@@ -364,6 +391,34 @@ impl Relay<'_> {
         }
     }
 
+    fn enable_focus(&mut self) -> io::Result<()> {
+        if self.input.is_some() {
+            write_until(self.tty, ENABLE_FOCUS, IO_TIMEOUT, true)?;
+            self.screen.focus_disabled = false;
+        }
+        Ok(())
+    }
+
+    fn send_input(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.send(json!({"op":"input", "epoch":self.epoch, "data":STANDARD.encode(bytes)}))
+    }
+
+    fn terminal_input(&mut self, bytes: &[u8]) -> io::Result<()> {
+        let Some(decoder) = self.input.as_mut() else {
+            return self.send_input(bytes);
+        };
+        let events = decoder.feed(bytes);
+        self.input_deadline = decoder.pending().then(|| Instant::now() + INPUT_PREFIX_WAIT);
+        for event in events {
+            match event {
+                Input::Bytes(bytes) => self.send_input(&bytes)?,
+                Input::Focus(focused) => self.send(json!({
+                    "op":"terminal-focus", "epoch":self.epoch, "focused":focused, "fullscreen":self.screen.on.is_some()
+                }))?,
+            }
+        }
+        Ok(())
+    }
     fn send(&mut self, frame: serde_json::Value) -> io::Result<()> {
         write_until(&mut self.socket, &wire::encode(&frame)?, IO_TIMEOUT, true)
     }
@@ -388,6 +443,7 @@ impl Relay<'_> {
         restore(self.tty, &self.saved, self.screen);
         checked(unsafe { libc::raise(libc::SIGSTOP) })?;
         set_termios(self.tty.as_raw_fd(), &raw_mode(&self.saved))?;
+        self.enable_focus()?;
         self.resize()?;
         self.send(json!({"op":"redraw", "epoch":self.epoch}))
     }
@@ -413,15 +469,13 @@ impl Read for Relay<'_> {
                 spinner.tick(Instant::now());
             }
             let mut fds = [poll_fd(&self.socket, libc::POLLIN), poll_fd(self.tty, libc::POLLIN)];
-            poll(&mut fds)?;
+            poll_for(&mut fds, if self.input_deadline.is_some() { 10 } else { 100 })?;
             check_stop()?;
             if fds[1].revents != 0 {
                 let mut bytes = [0; 8192];
                 match self.tty.read(&mut bytes) {
                     Ok(0) => return Err(io::Error::new(io::ErrorKind::NotConnected, "terminal closed")),
-                    Ok(count) => {
-                        self.send(json!({"op":"input", "epoch":self.epoch, "data":STANDARD.encode(&bytes[..count])}))?;
-                    }
+                    Ok(count) => self.terminal_input(&bytes[..count])?,
                     // Interrupted: read in the background, whose SIGTTIN asks for a suspend.
                     Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {}
                     Err(e) if e.raw_os_error() == Some(libc::EIO) && fds[1].revents & libc::POLLHUP != 0 => {
@@ -429,6 +483,11 @@ impl Read for Relay<'_> {
                     }
                     Err(e) => return Err(e),
                 }
+            }
+            if self.input_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                self.input_deadline = None;
+                let bytes = self.input.as_mut().unwrap().flush();
+                self.send_input(&bytes)?;
             }
             if fds[0].revents != 0 {
                 match self.socket.read(target) {
@@ -500,7 +559,11 @@ fn poll_fd(fd: &impl AsRawFd, events: libc::c_short) -> libc::pollfd {
 }
 
 fn poll(fds: &mut [libc::pollfd]) -> io::Result<()> {
-    match checked(unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, 100) }) {
+    poll_for(fds, 100)
+}
+
+fn poll_for(fds: &mut [libc::pollfd], timeout_ms: i32) -> io::Result<()> {
+    match checked(unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout_ms) }) {
         Err(e) if e.kind() == io::ErrorKind::Interrupted => Ok(()),
         result => result,
     }

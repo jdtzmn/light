@@ -510,6 +510,43 @@ fn new_keeps_argv_and_bytes_sizes_and_id_notification_separate() {
 }
 
 #[test]
+fn focus_reporting_survives_renderer_stop_without_losing_input() {
+    let broker = Broker::fixture();
+    let mut pty = Pty::open();
+    let client = pty.spawn(&mut broker.client(&[]), None);
+    let (mut socket, request) = broker.request();
+    assert_eq!(request["autoNap"], true);
+    send(
+        &mut socket,
+        json!({"op":"grant", "id":"slot-A", "epoch":42, "autoNap":true}),
+    );
+    pty.output_through(b"\x1b[?1004h");
+
+    // The host's terminal cleanup may be split across output frames.
+    let output = |socket: &mut UnixStream, bytes: &[u8]| {
+        send(
+            socket,
+            json!({"op":"output", "epoch":42, "data":STANDARD.encode(bytes)}),
+        );
+    };
+    output(&mut socket, b"\x1b[?2004;100");
+    output(&mut socket, b"4l\x1b[");
+    output(&mut socket, b"0m");
+    assert!(
+        pty.output_through(b"\x1b[?1004h")
+            .ends_with(b"\x1b[?2004;1004l\x1b[0m\x1b[?1004h")
+    );
+
+    pty.master.write_all(b"\x1b[Ox\x1b[I").unwrap();
+    let focus = |focused| json!({"op":"terminal-focus", "epoch":42, "focused":focused, "fullscreen":false});
+    assert_eq!(receive(&mut socket), focus(false));
+    assert_eq!(receive(&mut socket), json!({"op":"input", "epoch":42, "data":"eA=="}));
+    assert_eq!(receive(&mut socket), focus(true));
+    send(&mut socket, json!({"op":"exit", "code":0}));
+    code(client.finish(), 0);
+}
+
+#[test]
 fn new_shows_startup_progress_until_the_first_output() {
     let broker = Broker::fixture();
     let mut pty = Pty::open();

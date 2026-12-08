@@ -1,5 +1,7 @@
 #[path = "../client_cli.rs"]
 mod client_cli;
+#[path = "../client_input.rs"]
+mod client_input;
 #[path = "../client_progress.rs"]
 mod client_progress;
 #[path = "../client_table.rs"]
@@ -326,7 +328,7 @@ fn new(mut request: Value, config: &Config) -> io::Result<u8> {
         fd.write_all(format!("{id}\n").as_bytes())?;
     }
     spinner.step("Loading Pi…".into());
-    client_terminal::run(tty, size, socket, epoch, spinner)
+    client_terminal::run(tty, size, socket, epoch, spinner, grant["autoNap"] == true)
 }
 
 fn launch(args: Vec<OsString>) -> io::Result<Value> {
@@ -347,7 +349,7 @@ fn launch(args: Vec<OsString>) -> io::Result<Value> {
             environment.insert(utf8(key)?, Value::String(utf8(value)?));
         }
     }
-    Ok(json!({"op":"create", "cwd":cwd, "env":environment, "argv":argv, "progress":true}))
+    Ok(json!({"op":"create", "cwd":cwd, "env":environment, "argv":argv, "progress":true, "autoNap":true}))
 }
 
 fn id_fd() -> io::Result<Option<fs::File>> {

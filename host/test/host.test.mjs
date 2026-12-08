@@ -47,7 +47,7 @@ for (const profile of ['fullscreen', 'regular']) {
   });
 }
 
-test('nap while streaming, then wake shows the completed answer', { timeout: 30000 }, async t => {
+test('auto-nap while streaming, then wake shows the completed answer', { timeout: 30000 }, async t => {
   const sandbox = createSandbox();
   t.after(() => sandbox.dispose());
   const slot = sandbox.session('stream');
@@ -56,7 +56,7 @@ test('nap while streaming, then wake shows the completed answer', { timeout: 300
   await live.tty.waitForScreen('first chunk', screen => has(screen, 'A-chunk1'));
   assert.equal((await live.request('status')).activity, 'working');
 
-  const napped = await live.request('nap');
+  const napped = await live.request('auto-nap');
   assert.deepEqual([napped.ok, napped.renderer, napped.activity], [true, 'napped', 'working']);
   await silentWhile(live, async () => {
     slot.release('A');

@@ -71,15 +71,23 @@ test('worker: Ctrl+Z reports suspend unsupported and never stops the host', { ti
   assert.equal((await tty.request('status')).renderer, 'awake');
 });
 
-test('worker: Ctrl+G runs the external editor on the session terminal', { timeout: 30000 }, async t => {
+test('worker: Ctrl+G keeps the external editor on the terminal and defers auto-nap', { timeout: 30000 }, async t => {
   const { sandbox, start } = await setup(t);
   const editor = join(sandbox.root, 'editor.sh');
   // Writes only when it really has a terminal, so plain pipes would leave the prompt empty.
-  writeFileSync(editor, '#!/bin/sh\n[ -t 0 ] && [ -t 1 ] && printf "edited-on-tty" > "$1"\n');
+  writeFileSync(
+    editor,
+    '#!/bin/sh\n[ -t 0 ] && [ -t 1 ] || exit 1\nprintf "editor-ready\\n"\nread -r ignored\nprintf "edited-on-tty" > "$1"\n',
+  );
   chmodSync(editor, 0o755);
   const tty = await start('editor', { EDITOR: editor, VISUAL: '' });
   tty.write('\x07');
+  await tty.waitForScreen('external editor is ready', screen => has(screen, 'editor-ready'));
+  const deferred = await tty.request('auto-nap');
+  assert.deepEqual([deferred.ok, deferred.renderer], [false, 'awake']);
+  tty.write('continue\r');
   await tty.waitForScreen('edited text in the prompt', screen => has(screen, 'edited-on-tty'));
+  assert.equal((await tty.request('auto-nap')).renderer, 'napped');
 });
 
 test('worker: wait reports a relaunch argv that resumes the session file', { timeout: 30000 }, async t => {
