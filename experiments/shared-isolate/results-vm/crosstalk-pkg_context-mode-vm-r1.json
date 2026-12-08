@@ -293,9 +293,9 @@
   "C": 8
  },
  "extensions": [
-  "/Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/experiments/shared-isolate/fixture-provider.mjs",
-  "/Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/experiments/shared-isolate/probe-extension.mjs",
-  "/Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/experiments/shared-isolate/probe-count.ts",
+  "<WT>/experiments/shared-isolate/fixture-provider.mjs",
+  "<WT>/experiments/shared-isolate/probe-extension.mjs",
+  "<WT>/experiments/shared-isolate/probe-count.ts",
   "builtin:llama.cpp",
   "builtin:codemode",
   "builtin:tool-search",

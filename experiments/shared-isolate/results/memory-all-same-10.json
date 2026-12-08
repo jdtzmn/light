@@ -2084,7 +2084,7 @@
       "session": "unattributed",
       "source": "node/harness",
       "detail": "message",
-      "frame": "at process.<computed> [as once] (file:///Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/experiments/shared-isolate/instrument.mjs:146:5) | at file:///Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/experiments/shared-isolate/run.mjs:227:13 | at new Promise (<anonymous>"
+      "frame": "at process.<computed> [as once] (file://<WT>/experiments/shared-isolate/instrument.mjs:146:5) | at file://<WT>/experiments/shared-isolate/run.mjs:227:13 | at new Promise (<anonymous>"
      }
     ]
    },

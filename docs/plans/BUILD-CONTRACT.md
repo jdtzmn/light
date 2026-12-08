@@ -1,6 +1,6 @@
 # Light build contract (shared by all build agents)
 
-Worktree: `/Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build` (branch `pi-server-build`).
+Worktree: `<WT>` (branch `pi-server-build`).
 Design docs: `docs/plans/pi-server.md`, `docs/plans/pi-server-audit.md`, `docs/plans/pi-server-implementation.md`.
 Everything under `src/ host/ tests/ benchmarks/ experiments/` is a **partial, untested draft** written by
 earlier agents that ran out of quota mid-task. Reuse it where it is right; rewrite where it is not.
@@ -14,7 +14,7 @@ The default host is **one dedicated Pi Node process per session, on its own PTY,
 ## Fixed facts
 
 - Pi 1.7.0 pinned and installed in `host/node_modules` and `tests/harness/node_modules`. Never patch it.
-- Pinned Node: `/Users/jacob/.asdf/installs/nodejs/24.16.0/bin/node` (PATH may resolve Node 26 — always use the pinned one via `LIGHT_NODE`).
+- Pinned Node: `/path/to/node` (PATH may resolve Node 26 — always use the pinned one via `LIGHT_NODE`).
 - node-pty 1.1.0 darwin-arm64 ships `spawn-helper` mode 0644 → `posix_spawnp failed`; run `tests/harness/prepare-pty.mjs` (chmod +x) first.
 - Machine: M1 Max 32 GiB, macOS, ~11 GiB disk free. Keep artefacts small, no 50+ session runs.
 - Tests use a synthetic HOME/sandbox only (`tests/harness/sandbox.mjs`). Never read the user's real `~/.pi`, secrets, or any `.env`. No network model calls: use the fixture provider.

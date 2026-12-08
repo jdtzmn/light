@@ -22,7 +22,7 @@ At N=10 sessions, shared HOME, same cwd, medians of 3 (MiB, `footprint` physical
 ## Method
 
 - Driver `experiments/hosts/children-footprint.mjs`, I-mode child `experiments/hosts/children-footprint-run.mjs`, summary `experiments/hosts/children-footprint-summarize.mjs`. Raw results `experiments/hosts/results/children-footprint-{main,persession,distinct}.jsonl` (30 rows, 0 errors).
-- Node `/Users/jacob/.asdf/installs/nodejs/24.16.0/bin/node` v24.16.0 for everything; Pi 1.7.0.
+- Node `/path/to/node` v24.16.0 for everything; Pi 1.7.0.
 - Config: `prepare('all', ...)` from `experiments/shared-isolate/sandbox.mjs` (the user's `~/.pi/agent/{npm,git,extensions,skills}` APFS clone at `/tmp/shared-isolate-ext`, safe config files), **plus `mcp.json`/`mcp-cache.json` copied in** (the shared-isolate doc omitted them, so it had no browse MCP) and `~/.bun/bin` on PATH so `browse` resolves. Fixture provider `experiments/shared-isolate/fixture-provider.mjs`.
 - S: one node-pty `pi` (`host/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js`) per session. I: one `node --expose-gc` running N sessions through `experiments/shared-isolate/session.mjs` (instrument.mjs patches loaded).
 - Each session is opened sequentially and runs `fixture fast M{i}` to completion. Then wait for stability (process count and RSS stable over 3 samples 3 s apart within 1%), then measure.
@@ -138,7 +138,7 @@ So a shared-isolate host is worth building mainly **in combination with** making
 ## Reproduce
 
 ```
-N=/Users/jacob/.asdf/installs/nodejs/24.16.0/bin/node
+N=/path/to/node
 $N experiments/hosts/children-footprint.mjs --modes S,I --sizes 1,5,10 --reps 3 --out results/children-footprint-main.jsonl
 $N experiments/hosts/children-footprint.mjs --modes S --sizes 5,10 --reps 3 --homes per-session --out results/children-footprint-persession.jsonl
 $N experiments/hosts/children-footprint.mjs --modes S,I --sizes 10 --reps 3 --layout distinct --out results/children-footprint-distinct.jsonl

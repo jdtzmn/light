@@ -110,7 +110,7 @@ Not measured. Revisit only if same-isolate hosting proves unworkable in phase 1.
 
 ### 2.5 Code location
 
-The code lives in this repo (`light`, `/Users/jacob/Documents/GitHub/light`):
+The code lives in this repo (`light`):
 
 ```
 light/

@@ -264,8 +264,8 @@
   "C": 7
  },
  "extensions": [
-  "/Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/experiments/shared-isolate/fixture-provider.mjs",
-  "/Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/experiments/shared-isolate/probe-extension.mjs",
+  "<WT>/experiments/shared-isolate/fixture-provider.mjs",
+  "<WT>/experiments/shared-isolate/probe-extension.mjs",
   "/tmp/shared-isolate-runs/crosstalk-pkg_git_jo-inc_pi-reflect/home/.pi/agent/git/github.com/jo-inc/pi-reflect/extensions/index.ts",
   "builtin:llama.cpp",
   "builtin:codemode",

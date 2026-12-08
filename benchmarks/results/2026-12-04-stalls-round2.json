@@ -1820,10 +1820,10 @@
       59.736
      ],
      "stall_lines": [
-      "shared-host: event loop blocked 280 ms (297 ms cpu) by extension /Users/jacob/Documents/GitHub/light/.port/trees/jdtzmn-issue-9/benchmarks/blocker.mjs in session hSgRw1X-4 at /Users/jacob/Documents/GitHub/light/.port/trees/jdtzmn-issue-9/benchmarks/blocker.mjs:16; 1 other session(s) waited"
+      "shared-host: event loop blocked 280 ms (297 ms cpu) by extension <WT>/benchmarks/blocker.mjs in session hSgRw1X-4 at <WT>/benchmarks/blocker.mjs:16; 1 other session(s) waited"
      ],
      "blamed": 10,
-     "last_extension": "/Users/jacob/Documents/GitHub/light/.port/trees/jdtzmn-issue-9/benchmarks/blocker.mjs",
+     "last_extension": "<WT>/benchmarks/blocker.mjs",
      "loadavg": [
       39.65,
       46.84,
@@ -2028,7 +2028,7 @@
      ],
      "stall_lines": [],
      "blamed": 10,
-     "last_extension": "/Users/jacob/Documents/GitHub/light/.port/trees/jdtzmn-issue-9/benchmarks/blocker.mjs",
+     "last_extension": "<WT>/benchmarks/blocker.mjs",
      "loadavg": [
       37.91,
       46.36,
@@ -2213,7 +2213,7 @@
      ],
      "stall_lines": [],
      "blamed": 10,
-     "last_extension": "/Users/jacob/Documents/GitHub/light/.port/trees/jdtzmn-issue-9/benchmarks/blocker.mjs",
+     "last_extension": "<WT>/benchmarks/blocker.mjs",
      "loadavg": [
       35.94,
       44.78,
@@ -2378,12 +2378,12 @@
       187.966
      ],
      "stall_lines": [
-      "shared-host: event loop blocked by extension /Users/jacob/Documents/GitHub/light/.port/trees/jdtzmn-issue-9/benchmarks/blocker.mjs in session hSgRw1X-4: 31 more in the last 60 s, worst 3752 ms",
-      "shared-host: event loop blocked 2001 ms (1973 ms cpu) by extension /Users/jacob/Documents/GitHub/light/.port/trees/jdtzmn-issue-9/benchmarks/blocker.mjs in session hSgRw1X-4 at /Users/jacob/Documents/GitHub/light/.port/trees/jdtzmn-issue-9/benchmarks/blocker.mjs:44; 1 other session(s) waited",
+      "shared-host: event loop blocked by extension <WT>/benchmarks/blocker.mjs in session hSgRw1X-4: 31 more in the last 60 s, worst 3752 ms",
+      "shared-host: event loop blocked 2001 ms (1973 ms cpu) by extension <WT>/benchmarks/blocker.mjs in session hSgRw1X-4 at <WT>/benchmarks/blocker.mjs:44; 1 other session(s) waited",
       "shared-host: event loop blocked 154 ms (200 ms cpu) by unknown code; 2 other session(s) waited"
      ],
      "blamed": 10,
-     "last_extension": "/Users/jacob/Documents/GitHub/light/.port/trees/jdtzmn-issue-9/benchmarks/blocker.mjs",
+     "last_extension": "<WT>/benchmarks/blocker.mjs",
      "loadavg": [
       37.61,
       44.46,

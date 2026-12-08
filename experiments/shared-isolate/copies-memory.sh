@@ -6,7 +6,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 export SHARED_ISOLATE_RUNS=/tmp/light-copies-runs
-NODE=/Users/jacob/.asdf/installs/nodejs/24.16.0/bin/node
+NODE="${LIGHT_NODE:-node}"
 variant=$1; shift
 flag=(); [ "$variant" = vm ] && flag=(--vm); [ "$variant" = own ] || [ "$variant" = graph ] && flag=(--copies="$variant")
 for rep in "${@:-1 2 3}"; do
