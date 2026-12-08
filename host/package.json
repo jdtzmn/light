@@ -9,7 +9,7 @@
     "node": ">=24.8.0"
   },
   "scripts": {
-    "test": "node --test --test-timeout=120000 test/*.test.mjs"
+    "test": "node --test --test-timeout=120000 --test-global-setup=test/global-setup.mjs test/*.test.mjs"
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.7.0"
