@@ -44,6 +44,12 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-15, ubuntu-24.04]
+        node: [24.16.0]
+        include:
+          # Homebrew's current node; Linux only to keep macOS minutes down.
+          - os: ubuntu-24.04
+            node: 26
+    name: test (${{ matrix.os }}, node ${{ matrix.node }})
     runs-on: ${{ matrix.os }}
     # A hung test should fail fast rather than run to GitHub's six-hour default.
     timeout-minutes: 20
@@ -51,7 +57,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24.16.0
+          node-version: ${{ matrix.node }}
           cache: npm
           cache-dependency-path: |
             host/package-lock.json
@@ -69,24 +75,3 @@ jobs:
       # Real Pi through light (cargo test built it) and stock pi: where sessions live, -c/-r/--session, one writer.
       - run: npm run test:sessions
         working-directory: tests/harness
-
-  # Node 26 is Homebrew's current node. The host tests run on whatever Node runs them; the Rust and
-  # session suites pin 24.16.0, so only the host suite is repeated here.
-  test-node26:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 26
-          cache: npm
-          cache-dependency-path: |
-            host/package-lock.json
-            tests/harness/package-lock.json
-      - run: npm ci
-        working-directory: tests/harness
-      - run: npm ci
-        working-directory: host
-      - run: npm test
-        working-directory: host
