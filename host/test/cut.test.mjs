@@ -38,14 +38,17 @@ async function setup(t, env = {}) {
   return { host, start, cutWhenStuck, works };
 }
 
-test('cut-off: a session stuck in a handler, microtask, timer or await continuation ends alone', {
-  timeout: 180000,
-}, async t => {
-  const { host, start, cutWhenStuck, works } = await setup(t);
-  const b = await start('b');
-  assert.deepEqual(await host.cut('b'), { ok: true, idle: true });
-  for (const how of ['sync', 'microtask', 'timer', 'await']) {
-    const a = await start(`a-${how}`);
+// One per kind of task Node runs the stuck code in, which decides the Node frames the termination unwinds (the
+// allowlist in host/shared-host.mjs): processTicksAndRejections for the handler, a tick and an await continuation,
+// queueMicrotask's runMicrotask and runInAsyncScope, and the timers' listOnTimeout and processTimers.
+for (const how of ['sync', 'tick', 'await', 'microtask', 'timer']) {
+  test(`cut-off: a session stuck in ${how === 'sync' ? 'a handler' : `a ${how}`} ends alone`, {
+    timeout: 120000,
+  }, async t => {
+    const { host, start, cutWhenStuck, works } = await setup(t);
+    const b = await start('b');
+    assert.deepEqual(await host.cut('b'), { ok: true, idle: true });
+    const a = await start('a');
     await typeAndSubmit(a, `/spin ${how}`);
     if (how === 'sync') {
       // Another session's stall is not b's to end.
@@ -53,18 +56,71 @@ test('cut-off: a session stuck in a handler, microtask, timer or await continuat
         const reply = await host.cut('b');
         return reply.idle ? undefined : reply;
       });
-      assert.equal(busy.busy, 'a-sync');
+      assert.equal(busy.busy, 'a');
       assert.match(busy.extension, /spin\.mjs$/);
     }
     const started = performance.now();
-    assert.deepEqual(await cutWhenStuck(`a-${how}`), { ok: true, cut: true });
+    assert.deepEqual(await cutWhenStuck('a'), { ok: true, cut: true });
     assert.deepEqual(await a.waitForExit({ ms: 10000 }), { ok: true, exitCode: 1 });
-    t.diagnostic(`${how}: ended ${Math.round(performance.now() - started)} ms after the cut`);
-    assert.match(host.stderr(), new RegExp(`cut off session a-${how}, stuck in extension \\S*spin\\.mjs`));
-    await works(b, `after${how}`);
-  }
+    t.diagnostic(`ended ${Math.round(performance.now() - started)} ms after the cut`);
+    assert.match(host.stderr(), /cut off session a, stuck in extension \S*spin\.mjs/);
+    await works(b, 'after');
+    assert.ok(host.alive());
+    assert.doesNotMatch(host.stderr(), /could not cut off/);
+  });
+}
+
+test('cut-off: the termination lands where the cut hook ran, so stuck code about to return never does', {
+  timeout: 120000,
+}, async t => {
+  const { host, start, cutWhenStuck, works } = await setup(t);
+  const b = await start('b');
+  const a = await start('a');
+  await typeAndSubmit(a, '/spin returning');
+  assert.deepEqual(await cutWhenStuck('a'), { ok: true, cut: true });
+  assert.deepEqual(await a.waitForExit({ ms: 10000 }), { ok: true, exitCode: 1 });
+  // Its loop would have ended as the hook returned; the termination landed first, not in what ran after it.
+  await typeAndSubmit(b, '/spin report');
+  await b.waitForScreen('report', screen => has(screen, 'spin-returned=false'), { ms: 10000 });
+  await works(b, 'after');
   assert.ok(host.alive());
-  assert.doesNotMatch(host.stderr(), /could not cut off/);
+  assert.doesNotMatch(host.strayStderr(), /could not cut off|TypeError|Error/);
+});
+
+test('cut-off: a session stuck in an immediate is left stuck, naming the Node frame that blocks the cut', {
+  timeout: 120000,
+}, async t => {
+  const { host, start, works } = await setup(t);
+  const b = await start('b');
+  const a = await start('a');
+  await typeAndSubmit(a, '/spin immediate 8000');
+  const reply = await eventually('stuck', async () => {
+    const reply = await host.cut('a');
+    return reply.idle ? undefined : reply;
+  });
+  assert.match(reply.stuck, /stuck under processImmediate \(node:internal\/timers:\d+\)/);
+  assert.match(host.stderr(), /could not cut off session a: it is stuck under processImmediate .*; leaving it stuck/);
+  // Once the loop ends by itself, both sessions carry on.
+  await works(b, 'after');
+  assert.equal((await a.request('status')).ok, true);
+  assert.ok(host.alive());
+});
+
+test('cut-off: a session stuck under host code is left stuck, naming the host frame', {
+  timeout: 120000,
+}, async t => {
+  const { host, start, works } = await setup(t);
+  const b = await start('b');
+  const a = await start('a');
+  await typeAndSubmit(a, '/spin listener 8000');
+  const reply = await eventually('stuck', async () => {
+    const reply = await host.cut('a');
+    return reply.idle ? undefined : reply;
+  });
+  assert.match(reply.stuck, /stuck under \S+ \(\S+\/host\/shared-host\.mjs:\d+\)/);
+  await works(b, 'after');
+  assert.equal((await a.request('status')).ok, true);
+  assert.ok(host.alive());
 });
 
 test('cut-off: an async_hooks hook an extension enabled survives the cut-off, and so does the host', {
@@ -115,27 +171,45 @@ test('cut-off: a cut in a microtask keeps the shard while its mid-turn neighbour
   await works(b, 'after');
 });
 
-test('cut-off: a stall while the host is mid-request for the session is refused, and ends the shard', {
-  timeout: 60000,
+test('cut-off: a cut in a microtask keeps the shard while a mid-turn neighbour waits on a quiet tool', {
+  timeout: 120000,
 }, async t => {
-  const sandbox = createSandbox();
-  t.after(() => sandbox.dispose());
-  const host = await startSharedHost({ env: { LIGHT_SHARED_SESSION: stubSession } });
-  t.after(() => host.dispose());
-  const tty = await host.spawn('a', { ...sandbox.session('a'), args: [] });
-  t.after(() => tty.dispose());
-  await tty.waitForScreen('stub ready', screen => has(screen, 'ready'));
-  // A control request whose dispatch holds the loop: the host's request state would not survive a cut.
-  void host.call({ op: 'spin', session: 'a', ms: 60000 }).catch(() => {});
-  // The host dies mid-request rather than answering.
-  await eventually('stuck', async () => {
-    const reply = await host.cut('a').catch(() => ({ gone: true }));
-    return !reply.idle || undefined;
-  });
-  assert.deepEqual(await host.exited, { code: null, signal: 'SIGKILL' });
-  assert.match(host.stderr(), /could not cut off session a \(the host is mid-request for it\); ending the shard/);
-  assert.match(host.stdout(), /^\{"blame":"a"\}$/m);
+  const { host, start, cutWhenStuck, works } = await setup(t, { LIGHT_TEST_CUT_PROGRESS_MS: '3000' });
+  const b = await start('b');
+  await typeAndSubmit(b, 'fixture quiet held');
+  await b.slot.waitForProviderEvent(event => event.type === 'tool-running', 'tool running', { ms: 20000 });
+  const a = await start('a');
+  await typeAndSubmit(a, '/spin microtask');
+  assert.deepEqual(await cutWhenStuck('a'), { ok: true, cut: true });
+  await eventually('judged', () => /all made progress or wait on a tool/.test(host.stderr()), { ms: 10000 });
+  assert.ok(host.alive());
+  b.slot.release('held');
+  await b.slot.waitForProviderEvent(event => event.type === 'settled', 'held settled', { ms: 20000 });
+  await works(b, 'after');
 });
+
+for (const later of [false, true])
+  test(`cut-off: a stall while the host is mid-request for the session${later ? ' (in a continuation)' : ''} is left stuck, and the shard kept`, {
+    timeout: 60000,
+  }, async t => {
+    const sandbox = createSandbox();
+    t.after(() => sandbox.dispose());
+    const host = await startSharedHost({ env: { LIGHT_SHARED_SESSION: stubSession } });
+    t.after(() => host.dispose());
+    const tty = await host.spawn('a', { ...sandbox.session('a'), args: [] });
+    t.after(() => tty.dispose());
+    await tty.waitForScreen('stub ready', screen => has(screen, 'ready'));
+    // A control request whose dispatch holds the loop: the host's request state would not survive a cut.
+    const spun = host.call({ op: 'spin', session: 'a', ms: 6000, later });
+    const reply = await eventually('stuck', async () => {
+      const reply = await host.cut('a');
+      return reply.idle ? undefined : reply;
+    });
+    assert.deepEqual(reply, { ok: true, stuck: 'the host is mid-request for it' });
+    assert.match(host.stderr(), /could not cut off session a: the host is mid-request for it; leaving it stuck/);
+    assert.equal((await spun).ok, true);
+    assert.ok(host.alive());
+  });
 
 test('tracked-hooks: enabled hooks are tracked, whichever import form made them', () => {
   const tracked = new URL('../tracked-hooks.mjs', import.meta.url).href;

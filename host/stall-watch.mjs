@@ -9,32 +9,36 @@
 // samples taken during it. Nothing runs per callback: the inspector is touched only while the loop is stalled.
 //
 // The watchdog also cuts a stall off when lightd asks, on its own socket since the main thread cannot answer: it
-// evaluates the cut hook inside the blocking code, and only if that agrees sends Runtime.terminateExecution, which
-// drops the running task. Whatever it cannot cut off (a refusal that persists, a native call that does not return,
-// a loop the termination did not end) it ends by killing the process group, with a blame line on stdout.
+// evaluates the cut hook inside the blocking code, and if the hook agrees, the hook itself sends
+// Runtime.terminateExecution as its last act, so the termination lands inside the stuck code and not in whatever
+// runs after it. The heartbeat moving again confirms the cut; until it does the watchdog asks
+// again, and whatever it cannot cut off (a refusal that persists, a native call that does not return, a loop the
+// termination did not end) it leaves stuck, and says so.
+import inspector from 'node:inspector';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 
 export const STALL_MS = 100;
 const TICK_MS = 50;
 const POLL_MS = 25;
-// How long a cut-off may take to land, and to end the stall once it has.
-const CUT_GRACE_MS = 5000;
-// How long the cut hook may keep refusing for something passing (the stall caught in host code) before the watchdog
-// gives up and kills the process.
-const CUT_RETRY_MS = 1000;
+// How long a cut request may take, whatever holds it up (it stays under lightd's CUT_TIMEOUT in src/broker/shard.rs).
+const CUT_DEADLINE_MS = 4000;
+// How long a termination may take to end the stall before the watchdog sends another.
+const CUT_LAND_MS = 500;
+// How long another session's stall is waited out before the answer is that it is busy.
+const CUT_BUSY_MS = 1000;
 const HOOK = Symbol.for('light.stall-sample');
 const CUT = Symbol.for('light.stall-cut');
 
 const watchdog = `
 // getBuiltinModule, not require: the worker inherits the process's flags, which may make eval code ESM.
-const { parentPort, workerData: { beat, stallMs, pollMs, cutSocket, graceMs, retryMs } } =
+const { parentPort, workerData: { beat, stallMs, pollMs, cutSocket, deadlineMs, landMs, busyMs } } =
   process.getBuiltinModule('node:worker_threads');
 const inspector = process.getBuiltinModule('node:inspector');
 const fs = process.getBuiltinModule('node:fs');
 const net = process.getBuiltinModule('node:net');
 const report = (kind, error) => parentPort.postMessage({ kind, message: String(error?.message ?? error) });
-let seen = Atomics.load(beat, 0), since = performance.now(), taken = 0, session, cutting = false;
+let seen = Atomics.load(beat, 0), since = performance.now(), taken = 0, session, cutting = false, tickets = 0;
 // One inspector session per stall, disconnected once its replies are in: one still connected when the process
 // exits makes Node wait for it.
 function close() {
@@ -80,61 +84,65 @@ setInterval(() => {
   }
 }, pollMs);
 
-// The process leads its own group (src/broker/shard.rs), which takes its extensions' children too; a process that
-// does not (one run by hand) ends alone.
-function die(target, reason) {
-  try {
-    fs.writeSync(2, 'shared-host: could not cut off session ' + target + ' (' + reason + '); ending the shard\\n');
-    fs.writeSync(1, JSON.stringify({ blame: target }) + '\\n');
-  } catch {}
-  try {
-    process.kill(-process.pid, 'SIGKILL');
-  } catch {}
-  process.kill(process.pid, 'SIGKILL');
-}
-
-// Cut off the stall if the cut hook agrees it is target's; answer({idle}) when there is no stall, ({busy}) when it
-// is another session's, ({cut}) once the termination is sent. A refusal is retried for CUT_RETRY_MS, then ends the
-// process, as does a hook that does not answer or a termination that does not end the stall within CUT_GRACE_MS.
+// Cut off the stall if the cut hook agrees it is target's. Answers {idle} when there is no stall, {busy} when it
+// is another session's, {cut} once the termination has ended it, and {stuck: reason} when it cannot be cut off by
+// the deadline; the session is then left as it is. Each hook evaluation carries a ticket in beat[1], so one that
+// runs late (after a native call returns) once this request is over does nothing.
 function cut(target, answer) {
   const tick = Atomics.load(beat, 0);
   if (tick !== seen || performance.now() - since < stallMs) return answer({ idle: true });
   if (cutting) return answer({ pending: true });
   cutting = true;
+  let done = false, posted = 0, why = 'its stall is outside JavaScript (a native call that has not returned)';
+  const busyUntil = performance.now() + busyMs;
   const end = reply => {
+    if (done) return;
+    done = true;
+    clearTimeout(deadline);
+    Atomics.store(beat, 1, 0);
     cutting = false;
     answer(reply);
   };
-  const until = performance.now() + retryMs;
+  const deadline = setTimeout(() => {
+    if (posted) why = 'it was still blocked after ' + posted + ' terminations';
+    try {
+      fs.writeSync(2, 'shared-host: could not cut off session ' + target + ': ' + why + '; leaving it stuck\\n');
+    } catch {}
+    end({ stuck: why });
+  }, deadlineMs);
   const attempt = () => {
-    if (Atomics.load(beat, 0) !== tick) return end({ idle: true });
-    const late = setTimeout(() => die(target, 'it is blocked outside JavaScript'), graceMs);
-    const expression = 'globalThis[Symbol.for("light.stall-cut")](' + tick + ', ' + JSON.stringify(target) + ')';
+    if (done) return;
+    if (Atomics.load(beat, 0) !== tick) return end(posted ? { cut: true } : { idle: true });
+    const ticket = ++tickets;
+    Atomics.store(beat, 1, ticket);
+    const expression = 'globalThis[Symbol.for("light.stall-cut")](' + tick + ', ' + ticket + ', ' + JSON.stringify(target) + ')';
     try {
       post('Runtime.evaluate', { expression, returnByValue: true }, (error, reply) => {
-        clearTimeout(late);
+        if (done) return;
         const verdict = error
           ? { refuse: error.message }
           : reply.exceptionDetails
             ? { refuse: reply.exceptionDetails.exception?.description ?? reply.exceptionDetails.text }
             : reply.result.value;
-        if (verdict?.stale) return end({ idle: true });
-        if (verdict?.busy) return end(verdict);
+        if (verdict?.stale) return attempt();
+        if (verdict?.busy) return performance.now() < busyUntil ? setTimeout(attempt, pollMs) : end(verdict);
         if (!verdict?.cut) {
-          if (performance.now() < until) return setTimeout(attempt, pollMs);
-          return die(target, verdict?.refuse ?? 'no verdict');
+          why = verdict?.refuse ?? 'no verdict';
+          return setTimeout(attempt, pollMs);
         }
-        // shortcut: the stall can end between the hook's answer and the termination, which would then end whatever
-        // runs next; the window is the round trip to this thread. Upgrade if V8 ever offers a conditional terminate.
-        if (Atomics.load(beat, 0) !== tick) return end({ idle: true });
-        post('Runtime.terminateExecution', {}, () => {});
-        setTimeout(() => Atomics.load(beat, 0) === tick && die(target, 'it was still blocked after the cut-off'), graceMs);
-        end({ cut: true });
+        posted++;
+        const sent = performance.now();
+        const landed = () => {
+          if (done) return;
+          if (Atomics.load(beat, 0) !== tick) return end({ cut: true });
+          setTimeout(performance.now() - sent < landMs ? landed : attempt, pollMs);
+        };
+        landed();
       });
     } catch (error) {
-      clearTimeout(late);
       session = undefined;
-      end({ refuse: String(error.message) });
+      why = String(error.message);
+      setTimeout(attempt, pollMs);
     }
   };
   attempt();
@@ -167,16 +175,22 @@ if (cutSocket) {
 }
 `;
 
-// Stack frames as [{file, line}], innermost first, whatever Error.prepareStackTrace the process has installed.
-function callsites() {
+// Stack frames as [{file, line, fn, async}], innermost first, whatever Error.prepareStackTrace the process has
+// installed; with internal, Node's own frames too (file 'node:…'), and the whole stack.
+function callsites({ internal = false } = {}) {
   const { prepareStackTrace, stackTraceLimit } = Error;
   Error.prepareStackTrace = (_, sites) => sites;
-  Error.stackTraceLimit = 64;
+  Error.stackTraceLimit = internal ? Infinity : 64;
   try {
     return new Error().stack
       .slice(2)
-      .map(site => ({ file: site.getFileName(), line: site.getLineNumber() }))
-      .filter(site => site.file && !site.file.startsWith('node:'))
+      .map(site => ({
+        file: site.getFileName(),
+        line: site.getLineNumber(),
+        fn: site.getFunctionName(),
+        async: site.isAsync(),
+      }))
+      .filter(site => site.file && (internal || !site.file.startsWith('node:')))
       .map(site => (site.file.startsWith('file:') ? { ...site, file: fileURLToPath(site.file) } : site));
   } finally {
     Error.prepareStackTrace = prepareStackTrace;
@@ -199,10 +213,11 @@ export function verdict(samples, key) {
 // inspector) or 'hook' (sample() threw). Stalls are measured either way. `ready` resolves once the watchdog runs;
 // the watchdog and heartbeat are unref'd, so something else must keep the loop alive meanwhile.
 // With cutSocket, the watchdog takes cut requests there; cut({target, frames, samples}) then runs inside the
-// blocking code, with this stall's samples and one taken now, and returns {cut: true} to have it terminated,
-// {busy: <session>} for another session's stall, or {refuse: reason}.
+// blocking code, with the whole stack (Node's frames included), this stall's samples and one taken now, and returns
+// {cut: true} to have it terminated, {busy: <session>} for another session's stall, or {refuse: reason}.
 export function watchStalls({ sample, onStall, onError, cutSocket, cut }) {
-  const beat = new Int32Array(new SharedArrayBuffer(4));
+  // [0] the heartbeat; [1] the cut hook evaluation the watchdog is waiting on, if any.
+  const beat = new Int32Array(new SharedArrayBuffer(8));
   let samples = [];
   let latest = -Infinity;
   // A late sample from a stall that has already ended carries an old tick and is dropped; one closer than
@@ -213,10 +228,20 @@ export function watchStalls({ sample, onStall, onError, cutSocket, cut }) {
     latest = now;
     samples.push(sample(callsites()));
   };
-  globalThis[CUT] = (tick, target) => {
-    if (tick !== Atomics.load(beat, 0)) return { stale: true };
-    const frames = callsites();
-    return cut({ target, frames, samples: [...samples, sample(frames)] });
+  globalThis[CUT] = (tick, ticket, target) => {
+    if (tick !== Atomics.load(beat, 0) || ticket !== Atomics.load(beat, 1)) return { stale: true };
+    const frames = callsites({ internal: true });
+    const own = frames.filter(frame => !frame.file.startsWith('node:'));
+    const answer = cut({ target, frames, samples: [...samples, sample(own)] });
+    if (!answer?.cut) return answer;
+    // Sent from inside the stuck code, as the last thing this hook runs: the termination lands at the interrupt check
+    // this hook ran at, before the stuck code runs on (host/test/cut.test.mjs). Sent from the watchdog once this
+    // returned, it could land in whatever ran after the stall ended; and one that lands in this hook is dropped with
+    // it, so nothing may run after the post.
+    const terminator = new inspector.Session();
+    terminator.connect();
+    terminator.post('Runtime.terminateExecution', () => terminator.disconnect());
+    return answer;
   };
   const cpuTime = () => {
     const { user, system } = process.threadCpuUsage();
@@ -246,8 +271,9 @@ export function watchStalls({ sample, onStall, onError, cutSocket, cut }) {
         stallMs: STALL_MS,
         pollMs: POLL_MS,
         cutSocket,
-        graceMs: CUT_GRACE_MS,
-        retryMs: CUT_RETRY_MS,
+        deadlineMs: CUT_DEADLINE_MS,
+        landMs: CUT_LAND_MS,
+        busyMs: CUT_BUSY_MS,
       },
     });
     ready = new Promise(resolve => {

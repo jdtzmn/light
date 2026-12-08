@@ -88,10 +88,12 @@ export default async function setup(als) {
       .catch(() => {});
     return {
       dispatch: (op, request) => state.controller.dispatch(op, request),
-      // Whether Pi is mid-turn, and the agent events it has had, to tell a turn that moves from a stuck one.
+      // Whether Pi is starting or mid-turn (compaction included), and its progress, to tell a turn that moves from a
+      // stuck one.
       turn: () => ({
-        working: state.controller.status().activity === 'working',
-        events: state.controller.agentEvents,
+        working: state.controller.renderer === 'starting' || state.controller.status().activity === 'working',
+        events: state.controller.progressed,
+        tools: state.controller.toolsRunning,
       }),
       // Forced end: stop the terminal and the agent without Pi's shutdown (no session_shutdown).
       kill() {

@@ -135,7 +135,7 @@ export function createSandbox({ seed = 'parity-1', profile = 'fullscreen', paren
         '--model',
         model,
         '--tools',
-        'fixture_dialog',
+        'fixture_dialog,fixture_quiet',
       ],
       history: () => readJsonl(historyPath),
       abortDialog: () => writeFileSync(join(control, 'dialog-abort'), '', { flag: 'wx', mode: 0o600 }),

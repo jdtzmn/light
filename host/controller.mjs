@@ -31,7 +31,10 @@ export class HostController {
   // Broker notices for whoever is looking, held while the view is not drawn.
   notices = [];
 
-  agentEvents = 0;
+  // Agent events and extension loads seen, so a host can tell a session that is moving from one that is stuck; and
+  // the tool calls running, which may be quiet for as long as their work takes.
+  progressed = 0;
+  toolsRunning = 0;
 
   attach(mode) {
     if (this.mode) return;
@@ -57,16 +60,18 @@ export class HostController {
       this.launchNotices = [...mode.chatContainer.children];
       renderInitial();
     };
-    // Agent events seen, so a host can tell a turn that is moving from one that is stuck.
     const handleEvent = mode.handleEvent.bind(mode);
     mode.handleEvent = event => {
-      this.agentEvents++;
+      this.progressed++;
+      if (event.type === 'tool_execution_start') this.toolsRunning++;
+      if (event.type === 'tool_execution_end') this.toolsRunning = Math.max(0, this.toolsRunning - 1);
       return handleEvent(event);
     };
   }
 
   // Pi is about to load the extension at file; only the start's loads are progress, not a /reload.
   loading(file) {
+    this.progressed++;
     if (this.renderer !== 'starting') return;
     this.step = { index: ++this.loaded, name: extensionName(file) };
     this.progress(this.step);

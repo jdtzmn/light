@@ -67,6 +67,19 @@ export default function fixture(pi) {
     },
   });
 
+  // A tool call that runs, with no output, until its gate opens.
+  pi.registerTool({
+    name: 'fixture_quiet',
+    label: 'Fixture quiet',
+    description: 'Wait for the test',
+    parameters: { type: 'object', properties: { marker: { type: 'string' } }, additionalProperties: false },
+    async execute(_id, { marker }, signal) {
+      record('tool-running', { marker });
+      await wait(`release-${marker}`, signal);
+      return { content: [{ type: 'text', text: 'quiet done' }], details: {} };
+    },
+  });
+
   pi.registerProvider(provider, {
     baseUrl: 'http://127.0.0.1:1',
     apiKey: 'synthetic-not-a-credential',
@@ -102,20 +115,23 @@ export default function fixture(pi) {
               .filter(block => block.type === 'text')
               .map(block => block.text)
               .join('');
-      const match = /^fixture (fast|park|dialog|long) ([a-zA-Z0-9]{1,64})$/.exec(prompt);
+      const match = /^fixture (fast|park|dialog|quiet|long) ([a-zA-Z0-9]{1,64})$/.exec(prompt);
       const afterTool = context.messages.at(-1)?.role === 'toolResult';
       const [, kind, marker] = match ?? [];
       const push = (type, props = {}) => stream.push({ type, partial: message, ...props });
       void (async () => {
         try {
-          if (!match) throw new Error('Expected fixture fast|park|dialog|long MARKER');
+          if (!match) throw new Error('Expected fixture fast|park|dialog|quiet|long MARKER');
           options?.signal?.throwIfAborted();
           record('request', { marker, kind, afterTool });
           push('start');
-          if (kind === 'dialog' && !afterTool) {
-            await wait(`release-${marker}`, options?.signal);
+          if ((kind === 'dialog' || kind === 'quiet') && !afterTool) {
+            if (kind === 'dialog') await wait(`release-${marker}`, options?.signal);
             push('toolcall_start', { contentIndex: 0 });
-            const toolCall = { type: 'toolCall', id: `fixture-${marker}`, name: 'fixture_dialog', arguments: {} };
+            const toolCall =
+              kind === 'dialog'
+                ? { type: 'toolCall', id: `fixture-${marker}`, name: 'fixture_dialog', arguments: {} }
+                : { type: 'toolCall', id: `fixture-${marker}`, name: 'fixture_quiet', arguments: { marker } };
             message.content.push(toolCall);
             push('toolcall_delta', { contentIndex: 0, delta: '{}' });
             push('toolcall_end', { contentIndex: 0, toolCall });
