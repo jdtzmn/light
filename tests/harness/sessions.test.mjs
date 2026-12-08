@@ -231,9 +231,8 @@ for (const hostModel of models) {
     await quit(tty);
   });
 
-  // A shared session's forced quit is a message to its shard, which a blocked shard never reads.
-  const blocksShard = hostModel === 'shared' && 'a busy Pi blocks its whole shard';
-  test(`${hostModel}: light kill forces a Pi that will not quit and reports it`, { skip: blocksShard }, async t => {
+  // A shared session's forced quit cuts off the stall that holds its shard (host/stall-watch.mjs).
+  test(`${hostModel}: light kill forces a Pi that will not quit and reports it`, async t => {
     const w = world(t, hostModel, { PI_TEST_SHUTDOWN: 'hang' });
     await ready(w.light([]));
     const [{ id }] = await w.list();

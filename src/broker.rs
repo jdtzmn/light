@@ -177,6 +177,8 @@ struct Quit {
     deadline: Instant,
     requested: bool,
     forced: bool,
+    /// A forced quit's request to cut off the session's stall in its shared shard (Shard::cut).
+    cut: Option<Receiver<io::Result<Value>>>,
 }
 
 /// Where a session's Pi runs: its own host process on a PTY, or a worker in a shard. A session waits
@@ -275,6 +277,7 @@ impl Session {
             deadline: Instant::now() + QUIT_TIMEOUT,
             requested: false,
             forced: false,
+            cut: None,
         });
     }
 
@@ -1208,6 +1211,7 @@ impl Broker {
             deadline: Instant::now() + QUIT_TIMEOUT,
             requested: false,
             forced: false,
+            cut: None,
         });
         Ok(())
     }
@@ -1332,6 +1336,11 @@ impl Broker {
                     if !quit.forced {
                         quit.forced = true;
                         session.force();
+                        // A shared shard reads no kill while a stall holds it: cut the stall off if it is this session's.
+                        if !force && let Some(shard) = session.shard().and_then(|shard| self.shards.get(&shard)) {
+                            let cut = shard.cut(&session.id);
+                            session.quit.as_mut().unwrap().cut = cut;
+                        }
                     }
                 } else if !quit.requested && session.work.is_none() {
                     quit.requested = true;
@@ -1341,6 +1350,15 @@ impl Broker {
                 session.redraw = false;
                 let _ = session.start(None, Action::Control, "redraw");
             }
+            if let Some(reply) = session
+                .quit
+                .as_mut()
+                .and_then(|quit| quit.cut.as_ref()?.try_recv().ok())
+            {
+                session.quit.as_mut().unwrap().cut = None;
+                self.cut(slot, reply);
+            }
+            let session = self.sessions.get_mut(&slot).unwrap();
             match session.exit_code() {
                 Ok(Some(code)) => {
                     if self.drain_pty(slot) {
@@ -1361,6 +1379,47 @@ impl Broker {
                 Err(TryRecvError::Disconnected) => Err(io::Error::other("host control stopped")),
             };
             self.complete(slot, result);
+        }
+    }
+
+    /// The cut-off a forced quit asked for has answered. One that could not be made ends the shard, and with it the
+    /// session (recover); one that found another session's stall holding the shard tells the quitting client which.
+    fn cut(&mut self, slot: SessionId, reply: io::Result<Value>) {
+        let session = &self.sessions[&slot];
+        let number = session.number;
+        match reply {
+            Ok(reply) if reply["busy"].is_string() => {
+                let blocker = self.sessions.values().find(|other| other.id == reply["busy"]);
+                let who = blocker.map_or_else(|| "another session".into(), |other| format!("session {}", other.number));
+                let extension = reply["extension"]
+                    .as_str()
+                    .map(|name| format!(" ({name})"))
+                    .unwrap_or_default();
+                let fix = blocker
+                    .map(|other| format!("; light kill {}", other.number))
+                    .unwrap_or_default();
+                let message =
+                    format!("session {number} is waiting to end: its shard is blocked by {who}{extension}{fix}");
+                eprintln!("lightd: {message}");
+                // Still closing: the kill reaches its host once the stall ends.
+                if let Some(client) = self
+                    .sessions
+                    .get_mut(&slot)
+                    .unwrap()
+                    .quit
+                    .as_mut()
+                    .and_then(|quit| quit.client.take())
+                {
+                    self.error(client, message);
+                }
+            }
+            Ok(_) => {}
+            Err(error) => {
+                eprintln!("lightd: could not cut off session {number}: {error}; ending its shard");
+                if let Some(shard) = session.shard().and_then(|shard| self.shards.get_mut(&shard)) {
+                    shard.kill();
+                }
+            }
         }
     }
 

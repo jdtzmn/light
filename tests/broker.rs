@@ -2173,6 +2173,36 @@ fn killed_shard_relaunches_its_sessions_from_their_transcripts() {
     assert!(alive(other));
 }
 
+/// A shared shard reads no kill while a stall holds it, so a forced quit cuts the stall off (host/stall-watch.mjs). One
+/// that is another session's is named to the client; one the host will not cut (the stub is no extension code) ends
+/// the shard, and the session with it.
+#[test]
+fn shared_kill_cuts_off_the_stall_holding_the_shard() {
+    let daemon = Daemon::start("shared");
+    let (mut target, target_id, shard) = daemon.create(&[], json!({}), 80, 24);
+    let (mut blocker, blocker_id, other) = daemon.create(&[], json!({}), 80, 24);
+    assert_eq!(other, shard);
+    blocker.input("spin 30000\r");
+    assert_eq!(
+        daemon.request(json!({"op":"kill", "id":target_id})),
+        json!({"op":"error",
+            "message":"session 1 is waiting to end: its shard is blocked by session 2; light kill 2"})
+    );
+    let start = Instant::now();
+    let reply = daemon.request(json!({"op":"kill", "id":blocker_id}));
+    assert_eq!(
+        (reply["op"].as_str(), reply["forced"].as_bool()),
+        (Some("ok"), Some(true)),
+        "{reply}"
+    );
+    assert!(start.elapsed() < WAIT, "ended after {:?}", start.elapsed());
+    assert!(!alive(shard));
+    // Both were closing, so neither is relaunched.
+    assert_eq!(target.next_control()["op"], "exit");
+    assert_eq!(blocker.next_control()["op"], "exit");
+    assert!(daemon.list().is_empty());
+}
+
 #[test]
 fn real_worker_host_resumes_pi_after_shard_crash() {
     real_host_resumes_pi_after_shard_crash("worker", "LIGHT_WORKER_HOST", "host/worker-host.mjs");
