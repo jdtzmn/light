@@ -18,7 +18,7 @@ import { pathToFileURL } from 'node:url';
 import { installDetachedChildren } from './detached-children.mjs';
 import { PATCHES, patchFileUrl } from './pi-patches.mjs';
 import { installExtensionIsolation } from './isolate/index.mjs';
-import { onLightdGone } from './lifeline.mjs';
+import { endGroup, onLightdGone } from './lifeline.mjs';
 import { installSessionChdir, installSessionShims } from './session-shims.mjs';
 import { verdict, watchStalls } from './stall-watch.mjs';
 
@@ -462,9 +462,16 @@ async function stop(signal) {
   server.close();
   const states = [...sessions.values()];
   for (const state of states) void forward(state, 'quit');
-  const deadline = new Promise(resolve => setTimeout(resolve, SHUTDOWN_TIMEOUT).unref());
+  let late = false;
+  const deadline = new Promise(resolve =>
+    setTimeout(() => {
+      late = true;
+      resolve();
+    }, SHUTDOWN_TIMEOUT).unref(),
+  );
   await Promise.race([Promise.all(states.map(state => state.done)), deadline]);
   for (const state of sessions.values()) kill(state);
+  if (late) endGroup();
   process.exit(0);
 }
 // Signal callbacks run in whichever store first set up the signal's handle; the quit flow is the host's.

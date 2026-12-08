@@ -17,7 +17,7 @@ import { createServer } from 'node:net';
 import { rmSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
-import { onLightdGone } from './lifeline.mjs';
+import { endGroup, onLightdGone } from './lifeline.mjs';
 
 // LIGHT_WORKER_SESSION swaps in another per-session program (the broker tests' stub).
 const entry = process.env.LIGHT_WORKER_SESSION
@@ -209,9 +209,16 @@ async function stop() {
   server.close();
   const exited = [...sessions.values()].map(state => new Promise(resolve => state.worker.once('exit', resolve)));
   for (const state of sessions.values()) void forward(state, 'quit');
-  const deadline = new Promise(resolve => setTimeout(resolve, SHUTDOWN_TIMEOUT).unref());
+  let late = false;
+  const deadline = new Promise(resolve =>
+    setTimeout(() => {
+      late = true;
+      resolve();
+    }, SHUTDOWN_TIMEOUT).unref(),
+  );
   await Promise.race([Promise.all(exited), deadline]);
   await Promise.all([...sessions.values()].map(state => state.worker.terminate()));
+  if (late) endGroup();
   process.exit(0);
 }
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, stop);
