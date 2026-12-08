@@ -74,6 +74,60 @@ fn alive(pid: u64) -> bool {
     unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
 }
 
+/// Every process but this one whose arguments or environment mention `dir`: a test's lightds, hosts and clients,
+/// including the lightds that `light` starts, which no test holds a handle to. Exited ones show neither.
+fn mentioning(dir: &Path) -> Vec<u64> {
+    let needle = format!("{}/", dir.display());
+    #[cfg(target_os = "linux")]
+    let pids: Vec<u64> = fs::read_dir("/proc")
+        .unwrap()
+        .flatten()
+        .filter_map(|entry| {
+            let pid = entry.file_name().to_str()?.parse().ok()?;
+            let mentions = |file| {
+                fs::read(entry.path().join(file))
+                    .is_ok_and(|bytes| bytes.windows(needle.len()).any(|window| window == needle.as_bytes()))
+            };
+            (mentions("cmdline") || mentions("environ")).then_some(pid)
+        })
+        .collect();
+    // -E appends the environment of the user's own processes to the command.
+    #[cfg(target_os = "macos")]
+    let pids: Vec<u64> = {
+        let ps = Command::new("ps")
+            .args(["-axwwE", "-o", "pid=,command="])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&ps.stdout)
+            .lines()
+            .filter(|line| line.contains(&needle))
+            .filter_map(|line| line.split_whitespace().next()?.parse().ok())
+            .collect()
+    };
+    pids.into_iter()
+        .filter(|&pid| pid != u64::from(std::process::id()))
+        .collect()
+}
+
+/// Kills whatever still mentions `dir`, until nothing does: a `light` killed mid-start may have started a lightd.
+fn sweep(dir: &Path) {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let left = mentioning(dir);
+        if left.is_empty() {
+            return;
+        }
+        if Instant::now() >= deadline {
+            eprintln!("could not end processes of {}: {left:?}", dir.display());
+            return;
+        }
+        for pid in left {
+            unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 struct Daemon {
     dir: PathBuf,
     model: String,
@@ -331,6 +385,8 @@ impl Drop for Daemon {
             }
         }
         if !self.guest {
+            // Whatever the test left, failing or not, ends with the directory it runs in.
+            sweep(&self.dir);
             let _ = fs::remove_dir_all(&self.dir);
         }
     }
@@ -2538,6 +2594,31 @@ fn controls_reach_a_session_whichever_lightd_runs_it() {
     assert_eq!(ended, "light: session 1 has ended\n");
     let left: Vec<_> = new.list().iter().map(|session| session["id"].clone()).collect();
     assert_eq!(left, [json!(third)]);
+}
+
+/// A failing test leaves nothing running: not a lightd that `light` started, nor one that a stop does not end.
+#[test]
+fn a_failing_test_leaves_nothing_running() {
+    let mut dir = PathBuf::new();
+    let mut started = Vec::new();
+    let mut client = None;
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let daemon = Daemon::absent("shared");
+        dir = daemon.dir.clone();
+        let pty = Pty::open();
+        let light = Path::new(env!("CARGO_BIN_EXE_light"));
+        client = Some(pty.spawn_light(light, &daemon, &[], None, &[("STUB_HANG_ON_QUIT", "1")]));
+        pty.wait_for("ready size 77x22");
+        started = mentioning(&daemon.dir);
+        let lightd = daemon.pid().unwrap() as u64;
+        assert!(started.contains(&lightd), "{started:?} has lightd {lightd}");
+        assert!(started.len() >= 3, "light, lightd and the host: {started:?}");
+        panic!("failing on purpose");
+    }));
+    assert!(failed.is_err());
+    outlive_none(&started);
+    assert_eq!(mentioning(&dir), Vec::<u64>::new());
+    client.unwrap().wait().unwrap();
 }
 
 /// A stopping lightd still has the session files of the sessions it is ending, until their hosts exit.
