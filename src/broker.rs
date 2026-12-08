@@ -258,6 +258,16 @@ impl Session {
         matches!(self.term, Term::Starting { .. })
     }
 
+    /// Quit the session through Pi, as `/quit` does, unless it is already closing.
+    fn end(&mut self) {
+        self.quit.get_or_insert(Quit {
+            client: None,
+            deadline: Instant::now() + QUIT_TIMEOUT,
+            requested: false,
+            forced: false,
+        });
+    }
+
     fn pid(&self) -> u32 {
         match &self.term {
             Term::Pty { pty, .. } => pty.pid(),
@@ -472,12 +482,7 @@ impl Broker {
             if stops != 0 && !self.stopping {
                 self.stopping = true;
                 for session in self.sessions.values_mut() {
-                    session.quit.get_or_insert(Quit {
-                        client: None,
-                        deadline: Instant::now() + QUIT_TIMEOUT,
-                        requested: false,
-                        forced: false,
-                    });
+                    session.end();
                 }
             }
             if self.stopping && self.sessions.is_empty() {
@@ -647,8 +652,12 @@ impl Broker {
             .collect();
         for id in dead {
             let client = self.clients.remove(&id).unwrap();
-            if let Some((session, _)) = client.attachment {
-                self.release(session, None);
+            // A session lives as long as its terminal: losing the client ends it.
+            if let Some((slot, _)) = client.attachment {
+                self.release(slot, None);
+                if let Some(session) = self.sessions.get_mut(&slot) {
+                    session.end();
+                }
             }
         }
     }
@@ -1060,8 +1069,9 @@ impl Broker {
             }
             let decoded = STANDARD.decode(data).map_err(|_| "invalid base64 input")?;
             if decoded.len() + session.input.len() > INPUT_LIMIT {
+                session.end();
                 self.release(slot, Some("input queue exceeded"));
-                return Err("input queue exceeded; reattach to resume".into());
+                return Err("input queue exceeded; session ended".into());
             }
             session.input.extend(decoded);
             if session.report.renderer == "napped" && session.work.is_none() {
