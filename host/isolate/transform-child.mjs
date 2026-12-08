@@ -5,12 +5,12 @@
 import fs from 'node:fs';
 import { transformToCache } from './transform.mjs';
 
-process.on('message', ({ file, async }) => {
+process.on('message', ({ id, file, async }) => {
   try {
-    process.send({ cached: transformToCache(file, fs.readFileSync(file, 'utf8'), async).cached });
+    process.send({ id, cached: transformToCache(file, fs.readFileSync(file, 'utf8'), async).cached });
   } catch (error) {
     const { name, message } = error;
-    process.send({ error: { name, message, props: { ...error } } });
+    process.send({ id, error: { name, message, props: { ...error } } });
   }
 });
 process.on('disconnect', () => process.exit(0));

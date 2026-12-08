@@ -1,12 +1,26 @@
 // Child for isolate-transform.test.mjs: compiles the files named on the command line through transpile-cache.mjs
-// (LIGHT_VM_CACHE set by the test), waits until the transform process has gone idle and exited, and prints this
-// process's memory, its remaining children, how much the host thread posted to the relay and the loads that failed,
-// as JSON. PROBE_CHILD_NODE_OPTIONS becomes the host's NODE_OPTIONS, which the transform process inherits.
+// (LIGHT_VM_CACHE set by the test), as require() does or, with PROBE_IMPORT=1, as concurrent imports do, waits until
+// the transform process has gone idle and exited, and prints this process's memory, its remaining children, how much
+// the host thread posted to the relay, the loads that failed and the order the cache entries were written in, as
+// JSON. With PROBE_IMPORT, PROBE_REQUIRE_LAST=1 requires the last file once the others' imports are queued, and
+// PROBE_STOP_RELAY=1 stops the relay worker once a transform process runs. PROBE_CHILD_NODE_OPTIONS becomes the
+// host's NODE_OPTIONS, which the transform process inherits.
 import { execFileSync } from 'node:child_process';
-import { MessagePort } from 'node:worker_threads';
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { MessagePort, Worker } from 'node:worker_threads';
 
 if (process.env.PROBE_CHILD_NODE_OPTIONS) process.env.NODE_OPTIONS = process.env.PROBE_CHILD_NODE_OPTIONS;
-const { compile } = await import('../../../isolate/transpile-cache.mjs');
+const { compile, compiling } = await import('../../../isolate/transpile-cache.mjs');
+const { cachePath } = await import('../../../isolate/transform.mjs');
+
+// The relay worker, as transpile-cache.mjs unrefs it.
+let relay;
+const unref = Worker.prototype.unref;
+Worker.prototype.unref = function () {
+  relay = this;
+  return unref.call(this);
+};
 
 // ps, not pgrep: macOS pgrep skips defunct children, and a child nobody reaped must count as still there.
 const children = () =>
@@ -26,14 +40,33 @@ MessagePort.prototype.postMessage = function (message, ...rest) {
 
 const errors = {};
 const busy = [];
-for (const file of process.argv.slice(2)) {
-  try {
-    compile(file, 'esm');
-  } catch (error) {
-    errors[file] = error.message;
+const files = process.argv.slice(2);
+const rejections = [];
+let required;
+if (process.env.PROBE_IMPORT) {
+  required = process.env.PROBE_REQUIRE_LAST ? files.pop() : undefined;
+  const loads = files.map(file => Promise.resolve(compiling(file)).then(() => compile(file, 'async')));
+  if (required) compile(required, 'esm');
+  if (process.env.PROBE_STOP_RELAY) {
+    while (!children().length) await new Promise(resolve => setTimeout(resolve, 20));
+    await relay.terminate();
   }
-  busy.push(...children().filter(pid => !busy.includes(pid)));
-}
+  for (const [i, load] of (await Promise.allSettled(loads)).entries())
+    if (load.status === 'rejected') {
+      errors[files[i]] = load.reason.message;
+      rejections.push(load.reason);
+    }
+  if (required) files.push(required);
+  busy.push(...children()); // the transform process of the last ones, which idles for IDLE_MS
+} else
+  for (const file of files) {
+    try {
+      compile(file, 'esm');
+    } catch (error) {
+      errors[file] = error.message;
+    }
+    busy.push(...children().filter(pid => !busy.includes(pid)));
+  }
 // The relay and its child stop 5 s after the last miss (IDLE_MS); leave time for the exit and V8's memory reducer.
 await new Promise(resolve => setTimeout(resolve, 8000));
 globalThis.gc();
@@ -51,6 +84,18 @@ process.stdout.write(
     idle: children(),
     posted,
     errors,
+    // Loads of one file throw errors of their own, each with the stack of the load that asked.
+    distinctErrors: new Set(rejections).size,
+    stacks: rejections.map(error => error.stack.includes(fileURLToPath(import.meta.url))),
+    written: files
+      .map(file => {
+        const async = !!process.env.PROBE_IMPORT && file !== required;
+        const entry = cachePath(file, fs.readFileSync(file, 'utf8'), async);
+        return [file, fs.existsSync(entry) ? fs.statSync(entry, { bigint: true }).mtimeNs : undefined];
+      })
+      .filter(([, mtime]) => mtime !== undefined)
+      .sort(([, a], [, b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([file]) => file),
     rss: process.memoryUsage().rss,
     footprint: footprint ?? null,
   }),

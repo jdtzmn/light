@@ -13,7 +13,13 @@ const probe = fileURLToPath(new URL('./fixtures/isolate/transform-child-probe.mj
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'light-transform-'));
 test.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 const cache = name => fs.mkdtempSync(path.join(dir, `${name}-`));
-const env = cacheDir => ({ ...process.env, NODE_OPTIONS: '', LIGHT_VM_CACHE: cacheDir });
+// imports: the probe loads its files as concurrent imports rather than one require() after another (#56).
+const env = (cacheDir, imports) => ({
+  ...process.env,
+  NODE_OPTIONS: '',
+  LIGHT_VM_CACHE: cacheDir,
+  PROBE_IMPORT: imports ? '1' : '',
+});
 
 // TypeScript, so all of it goes through the transform. The arrow makes the source a two-byte string, as in real
 // bundles such as billion-context's pi-native.js.
@@ -39,10 +45,10 @@ const code = i =>
 const big = writeModule('big.ts', 7, code);
 const small = ['a', 'b', 'c', 'd'].map(name => writeModule(`small-${name}.ts`, 0.01, code));
 // -> the probe's report plus its stderr; extraEnv reaches the probe (PROBE_CHILD_NODE_OPTIONS: the transform process).
-const run = (cacheDir, files, extraEnv = {}) => {
+const run = (cacheDir, files, extraEnv = {}, imports = false) => {
   const result = spawnSync(process.execPath, ['--expose-gc', probe, ...files], {
     encoding: 'utf8',
-    env: { ...env(cacheDir), ...extraEnv },
+    env: { ...env(cacheDir, imports), ...extraEnv },
   });
   assert.equal(result.status, 0, result.stderr);
   return { ...JSON.parse(result.stdout), stderr: result.stderr };
@@ -76,60 +82,106 @@ test('a cold transform leaves the host as small as a warm load, and the transfor
   assert.ok(grown < 64, `cold ${measure} is ${grown.toFixed(1)} MiB over warm`);
 });
 
-test('a transform process killed by a signal fails that load only, and the next miss gets a fresh one', async () => {
-  const cacheDir = cache('killed');
-  const child = spawn(process.execPath, ['--expose-gc', probe, big, ...small], { env: env(cacheDir) });
-  let stdout = '';
-  let stderr = '';
-  child.stdout.on('data', chunk => (stdout += chunk));
-  child.stderr.on('data', chunk => (stderr += chunk));
-  const exited = new Promise(resolve => child.on('exit', resolve));
-  // Kill the transform process while it works on the big module, as the OOM killer would.
-  let transformer;
-  while (!transformer) {
-    await new Promise(resolve => setTimeout(resolve, 50));
-    try {
-      transformer = Number(execFileSync('pgrep', ['-P', String(child.pid)], { encoding: 'utf8' }).trim());
-    } catch {} // none yet
-  }
-  process.kill(transformer, 'SIGKILL');
-  assert.equal(await exited, 0, stderr);
-  const out = JSON.parse(stdout);
-  // Not retried in the host: a bundle that killed the transform process could take the host down with it.
-  assert.deepEqual(out.errors, { [big]: `transform process failed (exited with SIGKILL) on ${big}` });
-  assert.deepEqual(warnings(stderr), [
-    `light: transform process failed (exited with SIGKILL) on ${big}; failing that load\n`,
-  ]);
-  assert.equal(out.busy.length, 1, 'the small modules went to a fresh transform process');
-  assert.notEqual(out.busy[0], transformer);
-  assert.deepEqual(out.idle, []);
-  const reference = cache('killed-reference');
-  run(reference, small);
-  assert.deepEqual(entries(cacheDir), entries(reference));
-  // The next host start removes a temp file the killed transform process may have left.
-  run(cacheDir, small);
-  assert.deepEqual(
-    fs.readdirSync(cacheDir).filter(f => f.endsWith('.tmp')),
-    [],
-  );
+// require() blocks on one transform at a time; imports await several at once (#56).
+for (const imports of [false, true])
+  test(`a transform process killed by a signal fails that load only, and the next miss gets a fresh one (${imports ? 'import' : 'require'})`, async () => {
+    const cacheDir = cache('killed');
+    const child = spawn(process.execPath, ['--expose-gc', probe, big, ...small], { env: env(cacheDir, imports) });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', chunk => (stdout += chunk));
+    child.stderr.on('data', chunk => (stderr += chunk));
+    const exited = new Promise(resolve => child.on('exit', resolve));
+    // Kill the transform process while it works on the big module, as the OOM killer would.
+    let transformer;
+    while (!transformer) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+      assert.equal(child.exitCode, null, `the probe exited before its transform process started: ${stderr}`);
+      try {
+        transformer = Number(execFileSync('pgrep', ['-P', String(child.pid)], { encoding: 'utf8' }).trim());
+      } catch (error) {
+        if (error.status !== 1) throw error; // 1: none yet; anything else, such as no pgrep, is a broken run
+      }
+    }
+    process.kill(transformer, 'SIGKILL');
+    assert.equal(await exited, 0, stderr);
+    const out = JSON.parse(stdout);
+    // Not retried in the host: a bundle that killed the transform process could take the host down with it.
+    assert.deepEqual(out.errors, { [big]: `transform process failed (exited with SIGKILL) on ${big}` });
+    assert.deepEqual(warnings(stderr), [
+      `light: transform process failed (exited with SIGKILL) on ${big}; failing that load\n`,
+    ]);
+    assert.equal(out.busy.length, 1, 'the small modules went to a fresh transform process');
+    assert.notEqual(out.busy[0], transformer);
+    assert.deepEqual(out.idle, []);
+    const reference = cache('killed-reference');
+    run(reference, small, {}, imports);
+    assert.deepEqual(entries(cacheDir), entries(reference));
+    // The next host start removes a temp file the killed transform process may have left.
+    run(cacheDir, small, {}, imports);
+    assert.deepEqual(
+      fs.readdirSync(cacheDir).filter(f => f.endsWith('.tmp')),
+      [],
+    );
+  });
+
+for (const imports of [false, true])
+  test(`a transform process that cannot run leaves those files to the host, and three failures in a row all of them (${imports ? 'import' : 'require'})`, () => {
+    const cacheDir = cache('fallback');
+    // Node rejects an unknown flag in NODE_OPTIONS, so neither the relay worker nor the transform process can start.
+    const out = run(cacheDir, small, { PROBE_CHILD_NODE_OPTIONS: '--light-no-such-flag' }, imports);
+    assert.deepEqual(out.errors, {});
+    assert.deepEqual(
+      warnings(out.stderr).map(line => line.replace(/ \([^)]*\)/, '').replace(/[^ ]*small-(.)\.ts/, '$1')),
+      [
+        'light: transform process failed; transforming a in the host\n',
+        'light: transform process failed; transforming b in the host\n',
+        'light: transform process failed; transforming c in the host; transforming in the host from now on\n',
+      ],
+    );
+    assert.deepEqual(out.idle, []);
+    // The host wrote the same entries the transform process writes.
+    const reference = cache('fallback-reference');
+    run(reference, small, {}, imports);
+    assert.deepEqual(entries(cacheDir), entries(reference));
+  });
+
+const medium = ['a', 'b', 'c'].map(name => writeModule(`medium-${name}.ts`, 0.25, code));
+
+test('a require() waits for the transform in progress, not for the imports queued behind it (#56)', () => {
+  const out = run(cache('require-first'), [...medium, small[0]], { PROBE_REQUIRE_LAST: '1' }, true);
+  assert.deepEqual(out.errors, {});
+  assert.deepEqual(out.written, [medium[0], small[0], medium[1], medium[2]]);
 });
 
-test('a transform process that cannot run leaves those files to the host, and three failures in a row all of them', () => {
-  const cacheDir = cache('fallback');
-  // Node rejects an unknown flag in NODE_OPTIONS, so neither the relay worker nor the transform process can start.
-  const out = run(cacheDir, small, { PROBE_CHILD_NODE_OPTIONS: '--light-no-such-flag' });
+test('a relay worker that dies fails the imports it holds as one failure, and the host transforms them', () => {
+  const cacheDir = cache('relay-died');
+  const out = run(cacheDir, [...medium, ...small], { PROBE_STOP_RELAY: '1' }, true);
   assert.deepEqual(out.errors, {});
-  assert.deepEqual(
-    warnings(out.stderr).map(line => line.replace(/ \([^)]*\)/, '').replace(/[^ ]*small-(.)\.ts/, '$1')),
-    [
-      'light: transform process failed; transforming a in the host\n',
-      'light: transform process failed; transforming b in the host\n',
-      'light: transform process failed; transforming c in the host; transforming in the host from now on\n',
-    ],
-  );
-  assert.deepEqual(out.idle, []);
-  // The host wrote the same entries the transform process writes.
-  const reference = cache('fallback-reference');
-  run(reference, small);
+  const lines = warnings(out.stderr);
+  assert.ok(lines.length >= 2, out.stderr);
+  for (const line of lines)
+    assert.match(
+      line,
+      /^light: transform process failed \(relay exited with code 1\); transforming \S+ in the host\n$/,
+    );
+  const reference = cache('relay-died-reference');
+  run(reference, [...medium, ...small], {}, true);
   assert.deepEqual(entries(cacheDir), entries(reference));
+});
+
+test('importers of one file share its transform: one failure counted, an error object each, with its stack', () => {
+  const broken = fileURLToPath(new URL('./fixtures/isolate/ext/broken.ts', import.meta.url));
+  const failed = run(cache('shared-error'), [broken, broken], {}, true);
+  assert.match(failed.errors[broken], /Unexpected token/);
+  assert.equal(failed.distinctErrors, 2);
+  assert.deepEqual(failed.stacks, [true, true]);
+  const out = run(
+    cache('shared-failure'),
+    [small[0], small[0]],
+    { PROBE_CHILD_NODE_OPTIONS: '--light-no-such-flag' },
+    true,
+  );
+  assert.deepEqual(out.errors, {});
+  assert.equal(warnings(out.stderr).length, 1, out.stderr);
 });

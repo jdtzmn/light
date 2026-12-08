@@ -127,6 +127,16 @@ delete process.env.LIGHT_ISOLATE_SESSION;
 out.chdirPatch = { A: await run('A', patched.A, 'chdir-patch'), B: await run('B', patched.B, 'chdir-patch') };
 out.chdirPatch.pi = process.chdir.patchedBy ?? null;
 
+// Static imports in one TypeScript graph (#56): the sessions load it at once, from a cold transform cache.
+const order = path.join(dir, 'order.ts');
+const orderLoads = [await load(undefined, order), ...(await Promise.all(['A', 'B'].map(sid => load(sid, order))))];
+out.order = Object.fromEntries(
+  ['pi', 'A', 'B'].map((who, i) => [
+    who,
+    { commands: shape(orderLoads[i].extension)?.commands, errors: orderLoads[i].errors },
+  ]),
+);
+
 out.closeA = isolation.closeSession('A');
 out.afterCloseA = {
   liveSessions: vmLoader.liveSessions(),
@@ -141,6 +151,23 @@ out.afterCloseB = {
   tickerB: out.counter.b1.ticker._destroyed,
   exitLog: readExitLog(),
 };
+// A session closed while its import waits on a cold transform (#56) evaluates nothing more.
+const coldDir = fs.mkdtempSync(path.join(os.tmpdir(), 'light-isolate-cold-'));
+const marker = path.join(coldDir, 'ran');
+const cold = path.join(coldDir, 'cold.ts');
+fs.writeFileSync(
+  cold,
+  `import fs from 'node:fs';\nfs.writeFileSync(${JSON.stringify(marker)}, '');\nexport default function (pi: unknown) {}\n`,
+);
+const closing = load('C', cold);
+while (!vmLoader.liveSessions().includes('C')) await new Promise(resolve => setImmediate(resolve));
+isolation.closeSession('C');
+out.closedDuringLoad = {
+  errors: (await closing).errors,
+  ran: fs.existsSync(marker),
+  liveSessions: vmLoader.liveSessions(),
+};
+fs.rmSync(coldDir, { recursive: true, force: true });
 // After the listener Pi's own load registered on the real process.
 process.on('exit', () => fs.rmSync(path.dirname(exitLog), { recursive: true, force: true }));
 for (const key of ['pi', 'a1', 'a2', 'b1']) delete out.counter[key].ticker;
