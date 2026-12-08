@@ -37,6 +37,7 @@ pub(super) struct Shard {
     pub control: PathBuf,
     /// Listening on `control`; until then the broker holds the shard's sessions (see `poll`).
     pub ready: bool,
+    model: Model,
     started: Instant,
     deadline: Instant,
     lifeline: Option<PipeWriter>,
@@ -108,6 +109,7 @@ impl Shard {
             child,
             control,
             ready: false,
+            model: host.model,
             started,
             deadline: started + START_TIMEOUT,
             lifeline: Some(lifeline),
@@ -127,7 +129,10 @@ impl Shard {
             self.deadline = (now + START_TIMEOUT).min(self.started + START_LIMIT);
         }
         if now >= self.deadline {
-            return Err(io::Error::other("worker host did not start"));
+            return Err(io::Error::other(format!(
+                "{} host did not start; see lightd.log",
+                self.model.name()
+            )));
         }
         Ok(false)
     }
@@ -161,14 +166,14 @@ impl Shard {
     /// channel dropped, or the handshake failed) is killed in the host after its spawn, so the host runs no
     /// session the broker does not know.
     pub fn spawn(&self, id: &str, launch: &Prepared, argv: &[String]) -> io::Result<Receiver<io::Result<Remote>>> {
-        let (control, id) = (self.control.clone(), id.to_owned());
+        let (control, id, model) = (self.control.clone(), id.to_owned(), self.model);
         let request = json!({"op":"spawn", "session":id, "args":argv, "cwd":launch.cwd,
             "env":launch.env, "columns":launch.size.cols, "rows":launch.size.rows});
         // A rendezvous, so a result the broker never takes counts as given up on.
         let (sender, receiver) = mpsc::sync_channel(0);
         thread::Builder::new().name("light-shard-spawn".into()).spawn(move || {
             let deadline = Instant::now() + SPAWN_TIMEOUT;
-            let result = handshake(&control, &id, &request, deadline);
+            let result = handshake(&control, &id, &request, deadline, model);
             let failed = result.is_err();
             let timed_out = matches!(&result, Err(error) if error.kind() == io::ErrorKind::TimedOut);
             if sender.send(result).is_err() || failed {
@@ -190,14 +195,13 @@ impl Shard {
 }
 
 /// The spawn, wait and attach requests that start session `id`, each on its own connection, by `deadline`.
-fn handshake(control: &Path, id: &str, request: &Value, deadline: Instant) -> io::Result<Remote> {
+fn handshake(control: &Path, id: &str, request: &Value, deadline: Instant, model: Model) -> io::Result<Remote> {
     let reply = host::exchange_by(control, request, deadline)?;
     if reply["ok"] != true {
         return Err(io::Error::other(
             reply["reason"]
                 .as_str()
-                .unwrap_or("worker host refused spawn")
-                .to_owned(),
+                .map_or_else(|| format!("{} host refused spawn", model.name()), str::to_owned),
         ));
     }
     // Ask for the exit report before attaching: the host has the wait request before any input that ends the
@@ -215,7 +219,7 @@ fn handshake(control: &Path, id: &str, request: &Value, deadline: Instant) -> io
         line.push(byte[0]);
     }
     if serde_json::from_slice::<Value>(&line).map_err(io::Error::other)?["ok"] != true {
-        return Err(io::Error::other("worker host refused attach"));
+        return Err(io::Error::other(format!("{} host refused attach", model.name())));
     }
     stream.set_read_timeout(None)?;
     stream.set_nonblocking(true)?;

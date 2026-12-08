@@ -10,7 +10,7 @@ use std::{
         net::{SocketAddr, UnixStream},
     },
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, Sender, SyncSender, TryRecvError},
@@ -66,7 +66,7 @@ pub(super) struct Host {
 
 impl Host {
     pub fn resolve() -> io::Result<Self> {
-        let node = node()?;
+        let mut node = node()?;
         let model = match env::var("LIGHT_HOST_MODEL").as_deref() {
             Ok("dedicated") | Err(env::VarError::NotPresent) => Model::Dedicated,
             Ok("worker") => Model::Worker,
@@ -105,6 +105,17 @@ impl Host {
             Model::Shared => ("LIGHT_SHARED_HOST", "host/shared-host.mjs"),
         };
         let script = script(variable, default)?;
+        // Shards are launched with a scrubbed environment, so they need the real executable, not a shim.
+        // An explicit LIGHT_NODE is taken as given, and dedicated hosts run in the client's environment.
+        if model != Model::Dedicated && env::var_os("LIGHT_NODE").is_none() {
+            match executable(&node, PROBE_TIMEOUT) {
+                Ok(real) => node = real,
+                Err(error) => eprintln!(
+                    "lightd: could not resolve {} to its executable ({error}); shards will launch it directly. Set LIGHT_NODE to an absolute path if they fail to start",
+                    node.display()
+                ),
+            }
+        }
         Ok(Self {
             node,
             script,
@@ -195,6 +206,59 @@ fn script(variable: &str, default: &str) -> io::Result<PathBuf> {
             .unwrap_or_else(|| default_script(env::current_exe().and_then(fs::canonicalize).ok(), default)),
         false,
     )
+}
+
+/// How long the launcher gets to report its executable before lightd falls back to the launcher itself.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The executable behind a `node` launcher (a version-manager shim, say), as `process.execPath` reports it.
+/// Shards run with a scrubbed environment, so a launcher that needs PATH or HOME to find its real Node
+/// only works where this runs: lightd's own environment.
+fn executable(launcher: &Path, timeout: Duration) -> io::Result<PathBuf> {
+    let mut child = Command::new(launcher)
+        .args(["-p", "process.execPath"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()?;
+    let stdout = child.stdout.take().expect("piped stdout");
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let mut output = Vec::new();
+        let _ = stdout.take(4096).read_to_end(&mut output);
+        let _ = sender.send(output);
+    });
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "did not report its executable in time",
+            ));
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    if !status.success() {
+        return Err(io::Error::other(format!("exited with {status}")));
+    }
+    let output = receiver
+        .recv_timeout(Duration::from_secs(1))
+        .map_err(|_| io::Error::other("did not close its output"))?;
+    let line = String::from_utf8(output)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "reported a non-UTF-8 path"))?;
+    let line = line.strip_suffix('\n').unwrap_or(&line);
+    if line.is_empty() || line.contains(['\n', '\0']) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "did not report a single path",
+        ));
+    }
+    checked_path(Path::new(line), true)
 }
 
 fn default_script(exe: Option<PathBuf>, default: &str) -> PathBuf {
@@ -521,5 +585,52 @@ mod tests {
         );
         assert_eq!(default_script(None, "host/light-host.mjs"), checkout);
         fs::remove_dir_all(prefix).unwrap();
+    }
+
+    /// A `node` launcher that runs `body` in place of Node, in a directory of its own.
+    fn launcher(name: &str, body: &str) -> (PathBuf, PathBuf) {
+        let dir = env::temp_dir().join(format!("light-probe-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("node");
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        (dir, path)
+    }
+
+    #[test]
+    fn the_launcher_is_asked_for_its_executable() {
+        let (dir, path) = launcher("real", "echo \"$(dirname \"$0\")/real\"");
+        let real = dir.join("real");
+        fs::write(&real, "").unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o755)).unwrap();
+        let expected = real.canonicalize().unwrap();
+        assert_eq!(executable(&path, Duration::from_secs(5)).unwrap(), expected);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_unusable_probe_answer_is_rejected() {
+        for (name, body) in [
+            ("relative", "echo node"),
+            ("empty", "true"),
+            ("two-lines", "echo /bin/sh; echo /bin/sh"),
+            ("missing", "echo /nonexistent/node"),
+            ("failed", "echo /bin/sh; exit 3"),
+        ] {
+            let (dir, path) = launcher(name, body);
+            assert!(executable(&path, Duration::from_secs(5)).is_err(), "{name}");
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_launcher_that_never_exits_is_given_up_on() {
+        let (dir, path) = launcher("hang", "exec sleep 30");
+        let started = Instant::now();
+        let error = executable(&path, Duration::from_millis(200)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        fs::remove_dir_all(dir).unwrap();
     }
 }

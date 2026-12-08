@@ -885,7 +885,10 @@ impl Broker {
             };
             let remote = match receiver.try_recv() {
                 Err(TryRecvError::Empty) => continue,
-                Err(TryRecvError::Disconnected) => Err(io::Error::other("worker host did not answer")),
+                Err(TryRecvError::Disconnected) => Err(io::Error::other(format!(
+                    "{} host did not answer",
+                    self.host.model.name()
+                ))),
                 Ok(result) => result,
             };
             match remote {
@@ -1486,13 +1489,16 @@ impl Broker {
             let session = self.sessions.get_mut(&slot).unwrap();
             let Term::Shard { remote, .. } = &mut session.term else {
                 // Its shard never started, or died before the session's handshake finished.
-                let message: &[u8] = if matches!(session.term, Term::Starting { spawning: Some(_), .. }) {
-                    b"light: could not launch Pi host: worker host exited before the session started\r\n"
+                let model = self.host.model.name();
+                let message = if matches!(session.term, Term::Starting { spawning: Some(_), .. }) {
+                    format!(
+                        "light: could not launch Pi host: {model} host exited before the session started; see lightd.log\r\n"
+                    )
                 } else {
-                    b"light: could not launch Pi host: worker host did not start\r\n"
+                    format!("light: could not launch Pi host: {model} host did not start; see lightd.log\r\n")
                 };
                 if let Some(writer) = session.writer {
-                    self.output(writer, message);
+                    self.output(writer, message.as_bytes());
                 }
                 self.finish(slot, code);
                 continue;

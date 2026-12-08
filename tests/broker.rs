@@ -1605,6 +1605,43 @@ fn silent_shard_is_reported_after_the_start_timeout() {
     );
 }
 
+/// A `node` launcher on PATH that needs something else on PATH to find Node, as a version manager's shim does (#77).
+/// The shards' scrubbed environment has no PATH, so they must run the executable the launcher resolves to.
+fn shim_dir(dir: &Path) -> PathBuf {
+    let shims = dir.join("shims");
+    fs::create_dir(&shims).unwrap();
+    for (name, body) in [
+        ("node", "exec fakevm \"$@\"".to_owned()),
+        ("fakevm", format!("exec {} \"$@\"", node().display())),
+    ] {
+        let path = shims.join(name);
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    shims
+}
+
+#[test]
+fn shards_run_the_real_node_behind_a_launcher_shim() {
+    for model in ["worker", "shared"] {
+        let dir = Daemon::dir(0o700);
+        let shims = shim_dir(&dir);
+        let mut command = Daemon::command(&dir, model);
+        command
+            .env_remove("LIGHT_NODE")
+            .env("PATH", format!("{}:/usr/bin:/bin", shims.display()));
+        let daemon = Daemon::launch(dir, model, command);
+        create_waiting(&daemon).output_until(b"ready ");
+    }
+}
+
+#[test]
+fn a_shard_that_cannot_start_names_its_model_and_the_log() {
+    let silent = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/silent-shard.mjs");
+    let daemon = Daemon::start_with("shared", &[("LIGHT_SHARED_HOST", silent.to_str().unwrap())]);
+    create_waiting(&daemon).output_until(b"light: could not launch Pi host: shared host did not start; see lightd.log");
+}
+
 fn create_frame(daemon: &Daemon, argv: &[&str]) -> Value {
     json!({"op":"create", "cwd":daemon.dir.canonicalize().unwrap(), "env":{}, "argv":argv, "cols":80, "rows":24})
 }
@@ -1667,7 +1704,7 @@ fn shared_start_failing_after_its_grant_tells_the_client() {
     let grant = conn.next();
     assert_eq!(grant["op"], "grant", "{grant}");
     conn.epoch = grant["epoch"].as_u64().unwrap();
-    conn.output_until(b"light: could not launch Pi host: worker host refused attach");
+    conn.output_until(b"light: could not launch Pi host: shared host refused attach");
     assert_eq!(conn.next_control(), json!({"op":"exit", "code":1}));
     assert!(daemon.list().is_empty());
 }
