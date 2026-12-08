@@ -152,26 +152,152 @@ const compileInHost = (cache, file) =>
     ),
   );
 
-test('a file the manifest knows is neither read nor hashed, and one changed in place is (#49)', () => {
+// A manifest record is only taken for a file whose status last changed more than 2 s ago (manifest.mjs RACY_MS).
+const settle = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2200);
+// Whole seconds, so setting a time back is exact (a Date truncates the milliseconds a filesystem keeps).
+const FIXED = 1_700_000_000;
+const write = (file, source) => {
+  fs.writeFileSync(file, source);
+  fs.utimesSync(file, FIXED, FIXED);
+};
+const manifestOf = cache =>
+  path.join(
+    cache,
+    fs.readdirSync(cache).find(name => /^manifest-.*\.json$/.test(name)),
+  );
+const withDir = body => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'light-manifest-'));
   try {
-    const cache = path.join(dir, 'cache');
+    body(dir, path.join(dir, 'cache'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+};
+const VERSION = (n = 3) => `export const version: string = "1.2.${n}";\n`;
+
+test('a file the manifest knows is neither read nor hashed, and one changed in place is (#49)', () =>
+  withDir((dir, cache) => {
     const file = path.join(dir, 'version.ts');
-    fs.writeFileSync(file, 'export const version: string = "1.2.3";\n');
+    write(file, VERSION(3));
+    settle();
     assert.equal(compileInHost(cache, file).reads, 1); // a miss: transformed, and learned
-    assert.ok(fs.readdirSync(cache).some(name => /^manifest-.*\.json$/.test(name)));
     const warm = compileInHost(cache, file);
     assert.equal(warm.reads, 0);
     assert.match(warm.text, /1\.2\.3/);
 
     // Same size, same mtime (as npm's tarballs have for every file): only ctime says it changed.
-    const { atime, mtime } = fs.statSync(file);
-    fs.writeFileSync(file, 'export const version: string = "1.2.4";\n');
-    fs.utimesSync(file, atime, mtime);
+    write(file, VERSION(4));
     const changed = compileInHost(cache, file);
     assert.equal(changed.reads, 1);
     assert.match(changed.text, /1\.2\.4/);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
+  }));
+
+test('a file that changed within the last 2 s is not recorded, so a same-tick second edit is never missed', () =>
+  withDir((dir, cache) => {
+    const file = path.join(dir, 'racy.ts');
+    write(file, VERSION(3));
+    assert.equal(compileInHost(cache, file).reads, 1);
+    assert.equal(compileInHost(cache, file).reads, 1, 'not recorded while racy');
+    settle();
+    assert.equal(compileInHost(cache, file).reads, 1);
+    assert.equal(compileInHost(cache, file).reads, 0, 'recorded once it has settled');
+  }));
+
+test('a manifest that is not what the host wrote costs a re-hash, never a crash', () =>
+  withDir((dir, cache) => {
+    const file = path.join(dir, 'version.ts');
+    write(file, VERSION(3));
+    settle();
+    compileInHost(cache, file);
+    const manifest = manifestOf(cache);
+    const good = fs.readFileSync(manifest, 'utf8');
+    const [key, record] = Object.entries(JSON.parse(good))[0];
+    for (const bad of [
+      '{"torn":',
+      'null',
+      '[]',
+      '3',
+      '"text"',
+      JSON.stringify({ [key]: null }),
+      JSON.stringify({ [key]: 'text' }),
+      JSON.stringify({ [key]: [record[0]] }),
+      JSON.stringify({ [key]: [record[0], 7] }),
+      JSON.stringify({ [key]: [7, record[1]] }),
+      JSON.stringify({ [key]: [record[0], '../../escape.js'] }), // an entry outside the cache directory
+      JSON.stringify({ [key]: { 0: record[0], 1: record[1] } }),
+    ]) {
+      fs.writeFileSync(manifest, bad);
+      const out = compileInHost(cache, file);
+      assert.equal(out.reads, 1, bad);
+      assert.match(out.text, /1\.2\.3/);
+      assert.equal(compileInHost(cache, file).reads, 0, `relearned after ${bad}`);
+    }
+    // A record of a good shape for another file is untouched by all that.
+    assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(manifest, 'utf8'))), [key]);
+  }));
+
+test('a record whose entry was pruned is hashed again, and the entry written back', () =>
+  withDir((dir, cache) => {
+    const file = path.join(dir, 'version.ts');
+    write(file, VERSION(3));
+    settle();
+    compileInHost(cache, file);
+    for (const name of fs.readdirSync(cache)) if (name.endsWith('.js')) fs.rmSync(path.join(cache, name));
+    const out = compileInHost(cache, file);
+    assert.equal(out.reads, 1);
+    assert.match(out.text, /1\.2\.3/);
+    assert.equal(compileInHost(cache, file).reads, 0);
+  }));
+
+test('a file replaced by a rename of another with the same size and mtime is hashed again', () =>
+  withDir((dir, cache) => {
+    const file = path.join(dir, 'version.ts');
+    write(file, VERSION(3));
+    settle();
+    compileInHost(cache, file);
+    assert.equal(compileInHost(cache, file).reads, 0);
+    const next = path.join(dir, 'next.ts');
+    write(next, VERSION(4));
+    fs.renameSync(next, file);
+    const out = compileInHost(cache, file);
+    assert.equal(out.reads, 1);
+    assert.match(out.text, /1\.2\.4/);
+  }));
+
+test('a symlinked file follows its target: unchanged is not read, retargeted is', () =>
+  withDir((dir, cache) => {
+    const a = path.join(dir, 'a.ts');
+    const b = path.join(dir, 'b.ts');
+    const link = path.join(dir, 'link.ts');
+    write(a, VERSION(3));
+    write(b, VERSION(4));
+    fs.symlinkSync(a, link);
+    settle();
+    assert.equal(compileInHost(cache, link).reads, 1);
+    assert.equal(compileInHost(cache, link).reads, 0);
+    fs.rmSync(link);
+    fs.symlinkSync(b, link);
+    const out = compileInHost(cache, link);
+    assert.equal(out.reads, 1);
+    assert.match(out.text, /1\.2\.4/);
+  }));
+
+test('a new TRANSFORM_FORMAT reads another manifest file', () => {
+  const [one, two, again] = JSON.parse(
+    execFileSync(
+      process.execPath,
+      [
+        ...REQUIRED_NODE_FLAGS,
+        '--no-warnings',
+        '--input-type=module',
+        '-e',
+        `const { manifestPath } = await import(${JSON.stringify(new URL('../isolate/manifest.mjs', import.meta.url).href)});
+        const { TRANSFORM_FORMAT } = await import(${JSON.stringify(new URL('../isolate/transform.mjs', import.meta.url).href)});
+        console.log(JSON.stringify([manifestPath(TRANSFORM_FORMAT), manifestPath(TRANSFORM_FORMAT + 1), manifestPath()]));`,
+      ],
+      { env: { ...process.env, NODE_OPTIONS: '', LIGHT_VM_CACHE: os.tmpdir() }, encoding: 'utf8' },
+    ),
+  );
+  assert.notEqual(one, two);
+  assert.equal(one, again);
 });

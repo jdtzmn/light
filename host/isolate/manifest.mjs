@@ -7,9 +7,12 @@
 // mtime for every file, so an in-place update of a same-sized file (a version string) would keep both. ctime moves on
 // every write or replace and cannot be set back, so such a file misses and is hashed.
 //
+// A file edited within RACY_MS of its last status change is not recorded: on a filesystem with coarse timestamps a
+// second edit in the same tick would keep the signature (git's "racily clean" case), so it is hashed until it settles.
+//
 // One file per transform version (jiti and TRANSFORM_FORMAT), so a release that transforms differently never reads
 // another's entries. Hosts merge their new records into it on write (temp + rename); one that loses a race only
-// re-hashes those files next time.
+// re-hashes those files next time. Whatever the file holds is untrusted: only records of the right shape are kept.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -18,15 +21,29 @@ import { CACHE_DIR, JITI_VERSION, TOUCH_MS, TRANSFORM_FORMAT, swept } from './tr
 // Captured before the session ledger wraps timers (ledger.mjs): no session owns the flush.
 const { setTimeout } = globalThis;
 const FLUSH_MS = 500;
-const version = crypto.createHash('sha256').update(`${JITI_VERSION}\0${TRANSFORM_FORMAT}`).digest('hex').slice(0, 16);
-const MANIFEST = path.join(CACHE_DIR, `manifest-${version}.json`);
+const RACY_MS = 2000;
+export const manifestPath = (format = TRANSFORM_FORMAT) =>
+  path.join(
+    CACHE_DIR,
+    `manifest-${crypto.createHash('sha256').update(`${JITI_VERSION}\0${format}`).digest('hex').slice(0, 16)}.json`,
+  );
+const MANIFEST = manifestPath();
+
+const valid = record =>
+  Array.isArray(record) &&
+  typeof record[0] === 'string' &&
+  typeof record[1] === 'string' &&
+  record[1] === path.basename(record[1]);
 
 const read = () => {
+  let parsed;
   try {
-    return JSON.parse(fs.readFileSync(MANIFEST, 'utf8'));
+    parsed = JSON.parse(fs.readFileSync(MANIFEST, 'utf8'));
   } catch {
     return {}; // none yet, or one torn by a crash: relearned
   }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+  return Object.fromEntries(Object.entries(parsed).filter(([, record]) => valid(record)));
 };
 
 let known; // `${async}\0${file}` -> [signature, entry name]
@@ -75,10 +92,11 @@ export function signature(file) {
 // The entry path the manifest holds for this file as `signature` found it, or undefined.
 export function lookup(file, async, signature) {
   const record = load()[`${async}\0${file}`];
-  return record?.[0] === signature ? path.join(CACHE_DIR, record[1]) : undefined;
+  return record?.[0] === signature ? path.join(CACHE_DIR, path.basename(record[1])) : undefined;
 }
 
 export function record(file, async, signature, entry) {
+  if (Date.now() - Number(signature.split(':')[1]) < RACY_MS) return;
   const key = `${async}\0${file}`;
   const value = [signature, path.basename(entry)];
   if (load()[key]?.[0] === signature && known[key][1] === value[1]) return;
