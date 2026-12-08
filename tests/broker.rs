@@ -566,7 +566,20 @@ fn host_exit_propagates_and_cleans_up(model: &str) {
     );
 }
 
-fn list_status_and_nap_wake_relay_host_control(model: &str) {
+fn focus(conn: &mut Conn, focused: bool) {
+    conn.send(json!({"op":"terminal-focus", "epoch":conn.epoch, "focused":focused}));
+}
+
+fn blur_until_napped(daemon: &Daemon, conn: &mut Conn, id: &str) {
+    focus(conn, false);
+    let deadline = Instant::now() + WAIT;
+    while find(&daemon.list(), id).unwrap()["renderer"] != "napped" {
+        assert!(Instant::now() < deadline, "blur did not nap the renderer");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
+fn list_status_and_terminal_focus_relay_host_control(model: &str) {
     let daemon = Daemon::start(model);
     let (mut conn, id, pid) = daemon.create(&[], json!({}), 80, 24);
     let entry = find(&daemon.list(), &id).cloned().unwrap();
@@ -583,7 +596,7 @@ fn list_status_and_nap_wake_relay_host_control(model: &str) {
         ),
         (Some("ok"), Some("idle"), Some("stub status"))
     );
-    assert_eq!(daemon.light(&["nap", &id])["renderer"], "napped");
+    blur_until_napped(&daemon, &mut conn, &id);
     assert_eq!(find(&daemon.list(), &id).unwrap()["renderer"], "napped");
     assert_eq!(daemon.light(&["status", &id])["renderer"], "napped");
 
@@ -597,60 +610,34 @@ fn list_status_and_nap_wake_relay_host_control(model: &str) {
     );
     assert_eq!(find(&daemon.list(), &id).unwrap()["renderer"], "awake");
 
-    daemon.light(&["nap", &id]);
-    assert_eq!(daemon.light(&["wake", &id])["renderer"], "awake");
+    focus(&mut conn, true);
+    blur_until_napped(&daemon, &mut conn, &id);
+    focus(&mut conn, true);
     conn.output_until(b"[woke]");
+    assert_eq!(find(&daemon.list(), &id).unwrap()["renderer"], "awake");
 }
 
-fn terminal_blur_naps_and_focus_wakes_only_automatic_naps(model: &str) {
+fn terminal_blur_naps_and_focus_wakes(model: &str) {
     let daemon = Daemon::start(model);
-    let mut conn = daemon.connect();
-    let mut create = create_frame(&daemon, &[]);
-    create["autoNap"] = json!(true);
-    conn.send(create);
-    let grant = conn.next();
-    assert_eq!(grant["autoNap"], true);
-    conn.epoch = grant["epoch"].as_u64().unwrap();
-    let id = grant["id"].as_str().unwrap();
-    conn.output_until(b"ready ");
-    let focus = |conn: &mut Conn, focused| {
-        conn.send(json!({"op":"terminal-focus", "epoch":conn.epoch, "focused":focused}));
-    };
+    let (mut conn, id, _) = daemon.create(&[], json!({}), 80, 24);
     focus(&mut conn, false);
     focus(&mut conn, true);
     std::thread::sleep(Duration::from_millis(2100));
     assert_eq!(
-        daemon.light(&["status", id])["renderer"],
+        daemon.light(&["status", &id])["renderer"],
         "awake",
         "quick switch cancels blur"
     );
 
-    focus(&mut conn, false);
-    let deadline = Instant::now() + WAIT;
-    while find(&daemon.list(), id).unwrap()["renderer"] != "napped" {
-        assert!(Instant::now() < deadline, "blur did not nap the renderer");
-        std::thread::sleep(Duration::from_millis(30));
-    }
+    blur_until_napped(&daemon, &mut conn, &id);
     focus(&mut conn, true);
     conn.output_until(b"[woke]");
-
-    assert_eq!(daemon.light(&["nap", id])["renderer"], "napped");
-    focus(&mut conn, false);
-    focus(&mut conn, true);
-    conn.send(json!({"op":"status", "id":id}));
-    assert_eq!(
-        conn.next()["renderer"],
-        "napped",
-        "focus must not override a manual nap"
-    );
-    conn.input("first key\r");
-    assert!(conn.output_until(b"echo:first key").starts_with(b"[woke]"));
 }
 
 fn input_while_napped_is_delivered_in_order_after_wake(model: &str) {
     let daemon = Daemon::start(model);
     let (mut conn, id, _) = daemon.create(&[], json!({}), 80, 24);
-    daemon.light(&["nap", &id]);
+    blur_until_napped(&daemon, &mut conn, &id);
     for chunk in ["one\r", "tw", "o\r", "three\r"] {
         conn.input(chunk);
     }
@@ -1083,8 +1070,8 @@ all_hosts!(
     kill_quits_host_and_notifies_writer,
     kill_waits_for_a_session_that_ignores_quit,
     host_exit_propagates_and_cleans_up,
-    list_status_and_nap_wake_relay_host_control,
-    terminal_blur_naps_and_focus_wakes_only_automatic_naps,
+    list_status_and_terminal_focus_relay_host_control,
+    terminal_blur_naps_and_focus_wakes,
     input_while_napped_is_delivered_in_order_after_wake,
     client_disconnect_ends_the_session,
     light_hangup_ends_the_session,

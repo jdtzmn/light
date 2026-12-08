@@ -160,7 +160,6 @@ impl Client {
 struct AutoNap {
     focused: Option<bool>,
     due: Option<Instant>,
-    napped: bool,
 }
 
 impl AutoNap {
@@ -168,7 +167,6 @@ impl AutoNap {
         Self {
             focused: None,
             due: Some(now + NO_FOCUS_IDLE),
-            napped: false,
         }
     }
 
@@ -214,7 +212,7 @@ mod auto_nap_tests {
 }
 enum Action {
     Control,
-    Nap { automatic: bool },
+    Nap,
     Quit,
 }
 
@@ -291,7 +289,7 @@ struct Session {
     pty_closed: bool,
     /// The client is back from a suspend, so Pi should set the terminal up again once it is free to.
     redraw: bool,
-    auto_nap: Option<AutoNap>,
+    auto_nap: AutoNap,
     /// The session files Pi has open, as its host claimed them: one, or two while it switches.
     files: Vec<daemons::Held>,
     /// The grant of the client that asked to hear the start, until Pi first draws; a regrant never hears of it.
@@ -306,22 +304,21 @@ impl Session {
             && !self
                 .work
                 .as_ref()
-                .is_some_and(|work| matches!(work.action, Action::Nap { .. }))
+                .is_some_and(|work| matches!(work.action, Action::Nap))
     }
 
     fn update_auto_nap(&mut self) {
         if self.work.is_some() || self.writer.is_none() || self.starting() {
             return;
         }
-        let Some(auto) = self.auto_nap.as_mut() else { return };
-        if self.report.renderer == "napped" && auto.napped && auto.focused == Some(true) {
-            auto.napped = false;
+        let auto = &mut self.auto_nap;
+        if self.report.renderer == "napped" && auto.focused == Some(true) {
             let _ = self.start(None, Action::Control, "wake");
         } else if self.report.renderer != "napped" && self.input.is_empty() {
             let now = Instant::now();
             if auto.due.is_some_and(|due| now >= due) {
                 auto.due = Some(now + AUTO_NAP_RETRY);
-                let _ = self.start(None, Action::Nap { automatic: true }, "auto-nap");
+                let _ = self.start(None, Action::Nap, "nap");
             }
         }
     }
@@ -873,8 +870,6 @@ impl Broker {
                 Ok(())
             }
             "status" => self.control(client, &frame, "status"),
-            "nap" => self.control(client, &frame, "nap"),
-            "wake" => self.control(client, &frame, "wake"),
             "focus" => self.control(client, &frame, "focus"),
             "kill" => self.kill(client, &frame),
             "reload" if !self.stopping => self.reload(client, &frame),
@@ -907,7 +902,6 @@ impl Broker {
     fn create(&mut self, client: ClientId, frame: Value) -> Result<(), String> {
         self.available(client)?;
         let progress = frame["progress"] == true;
-        let auto_nap = frame["autoNap"] == true;
         let launch: Launch = serde_json::from_value(frame).map_err(|_| "invalid launch request")?;
         let number =
             daemons::number(self.socket.parent()).map_err(|error| format!("could not number the session: {error}"))?;
@@ -946,7 +940,7 @@ impl Broker {
                 redraw: false,
                 files: Vec::new(),
                 progress: None,
-                auto_nap: auto_nap.then(|| AutoNap::new(Instant::now())),
+                auto_nap: AutoNap::new(Instant::now()),
             },
         );
         let epoch = self.grant(client, slot);
@@ -1206,7 +1200,7 @@ impl Broker {
         let session = self.sessions.get_mut(&slot).unwrap();
         session.writer = Some(Writer { client, epoch });
         self.clients.get_mut(&client).unwrap().attachment = Some((slot, epoch));
-        let reply = json!({"op":"grant","id":session.id,"epoch":epoch,"hostPid":session.pid(),"autoNap":session.auto_nap.is_some()});
+        let reply = json!({"op":"grant","id":session.id,"epoch":epoch,"hostPid":session.pid()});
         self.send(client, reply);
         epoch
     }
@@ -1241,22 +1235,10 @@ impl Broker {
         }
         if op == "redraw" {
             session.redraw = true;
-            if let Some(auto) = &mut session.auto_nap {
-                auto.focus(true, Instant::now());
-            }
+            session.auto_nap.focus(true, Instant::now());
         } else if op == "terminal-focus" {
             let focused = frame["focused"].as_bool().ok_or("expected terminal focus state")?;
-            let auto = session.auto_nap.as_mut().ok_or("terminal focus was not negotiated")?;
-            if auto.focused != Some(focused)
-                && !focused
-                && frame["fullscreen"] == true
-                && session.report.renderer == "awake"
-                && session.input.len() <= INPUT_LIMIT - 3
-            {
-                // Pi's fullscreen TUI uses blur to cancel mouse and selection gestures.
-                session.input.extend(b"\x1b[O");
-            }
-            auto.focus(focused, Instant::now());
+            session.auto_nap.focus(focused, Instant::now());
         } else if op == "resize" {
             session.resize(size(frame)?).map_err(|_| "could not resize PTY")?;
         } else {
@@ -1270,10 +1252,8 @@ impl Broker {
                 self.release(slot);
                 return Err("input queue exceeded; session ended".into());
             }
-            if !decoded.is_empty()
-                && let Some(auto) = &mut session.auto_nap
-            {
-                auto.activity(Instant::now());
+            if !decoded.is_empty() {
+                session.auto_nap.activity(Instant::now());
             }
             session.input.extend(decoded);
             if session.report.renderer == "napped" && session.work.is_none() {
@@ -1301,18 +1281,11 @@ impl Broker {
             self.send(client, info);
             return Ok(());
         }
-        let action = if op == "nap" {
-            Action::Nap { automatic: false }
-        } else {
-            Action::Control
-        };
         session
-            .start(Some(client), action, op)
+            .start(Some(client), Action::Control, op)
             .map_err(|error| error.to_string())?;
-        if matches!(op, "wake" | "focus")
-            && let Some(auto) = &mut session.auto_nap
-        {
-            auto.activity(Instant::now());
+        if op == "focus" {
+            session.auto_nap.activity(Instant::now());
         }
         Ok(())
     }
@@ -1583,18 +1556,8 @@ impl Broker {
             }
             Err(_) => Err("Pi host control unavailable or timed out".to_string()),
         };
-        if let Ok(report) = &report
-            && report.ok
-            && let Some(auto) = &mut session.auto_nap
-        {
-            if let Action::Nap { automatic } = work.action {
-                auto.napped = automatic;
-            } else if report.renderer == "awake" {
-                auto.napped = false;
-            }
-        }
         // Input typed into a napped host while other work was in flight still needs its wake.
-        if (work.client.is_some() || matches!(work.action, Action::Nap { .. }))
+        if (work.client.is_some() || matches!(work.action, Action::Nap))
             && session.report.renderer == "napped"
             && !session.input.is_empty()
             && session.quit.is_none()
@@ -1607,7 +1570,7 @@ impl Broker {
                 self.error(id, report.reason.as_deref().unwrap_or("Pi host refused operation"));
             }
             Err(error) => self.error(id, error),
-            Ok(_) if matches!(work.action, Action::Control | Action::Nap { .. }) => {
+            Ok(_) if matches!(work.action, Action::Control | Action::Nap) => {
                 let info = session.info("ok");
                 self.send(id, info);
             }

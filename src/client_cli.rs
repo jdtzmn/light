@@ -5,7 +5,7 @@ use light::broker::PI_VALUE_FLAGS;
 use std::ffi::{OsStr, OsString};
 
 /// Light's verbs; any other first argument belongs to Pi.
-const VERBS: [&str; 6] = ["ls", "kill", "nap", "wake", "status", "reload"];
+const VERBS: [&str; 4] = ["ls", "kill", "status", "reload"];
 /// Verbs gone with detaching (#88), still reserved so that `light attach` does not start a session with that prompt.
 const REMOVED: [&str; 2] = ["attach", "detach"];
 /// Pi's own subcommands, which never start an interactive session.
@@ -60,10 +60,6 @@ pub(super) enum Verb {
     },
     /// Quit a session (forced after 5 s)
     Kill { session: String },
-    /// Drop a session's renderer; the agent keeps running
-    Nap { session: String },
-    /// Rebuild a napped session's renderer
-    Wake { session: String },
     /// Print one session's status as JSON
     Status { session: String },
     /// Apply host.* config changes to the running lightd, for the sessions and hosts it starts next
@@ -218,6 +214,8 @@ mod tests {
 
     #[test]
     fn after_a_separator_pi_decides() {
+        // Without verbs of their own, nap and wake are just prompts for Pi.
+        assert_eq!(route_of(&["nap", "1"]), Route::New(os(&["nap", "1"])));
         assert_eq!(route_of(&["--", "attach"]), Route::New(os(&["attach"])));
         assert_eq!(route_of(&["--", "--help"]), Route::Pi(os(&["--help"])));
         assert_eq!(route_of(&["--", "-v"]), Route::Pi(os(&["-v"])));
@@ -263,15 +261,7 @@ mod tests {
         assert_eq!(route_of(&["--version"]), Route::Version);
         assert_eq!(route_of(&["-v"]), Route::Version);
         let help = help();
-        for text in [
-            "ls",
-            "kill",
-            "nap",
-            "wake",
-            "status",
-            "as long as its terminal",
-            "light -- --help",
-        ] {
+        for text in ["ls", "kill", "status", "as long as its terminal", "light -- --help"] {
             assert!(help.contains(text), "help lacks {text:?}:\n{help}");
         }
         for text in ["attach", "detach", "Ctrl-\\"] {
@@ -292,7 +282,7 @@ mod tests {
                 session: "fixer".into()
             })
         );
-        for args in [&["kill"][..], &["ls", "extra"], &["nap", "--bogus", "1"]] {
+        for args in [&["kill"][..], &["ls", "extra"], &["status"]] {
             assert!(route(os(args), true).is_err(), "{args:?}");
         }
     }

@@ -244,9 +244,7 @@ export class HostController {
         case 'redraw':
           this.resume();
           return this.status();
-        case 'nap':
-          return this.nap();
-        case 'auto-nap': {
+        case 'nap': {
           if (this.renderer !== 'awake') return this.nap();
           const { ui, editor } = this.mode;
           if (

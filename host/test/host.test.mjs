@@ -47,7 +47,7 @@ for (const profile of ['fullscreen', 'regular']) {
   });
 }
 
-test('auto-nap while streaming, then wake shows the completed answer', { timeout: 30000 }, async t => {
+test('nap while streaming, then wake shows the completed answer', { timeout: 30000 }, async t => {
   const sandbox = createSandbox();
   t.after(() => sandbox.dispose());
   const slot = sandbox.session('stream');
@@ -56,7 +56,7 @@ test('auto-nap while streaming, then wake shows the completed answer', { timeout
   await live.tty.waitForScreen('first chunk', screen => has(screen, 'A-chunk1'));
   assert.equal((await live.request('status')).activity, 'working');
 
-  const napped = await live.request('auto-nap');
+  const napped = await live.request('nap');
   assert.deepEqual([napped.ok, napped.renderer, napped.activity], [true, 'napped', 'working']);
   await silentWhile(live, async () => {
     slot.release('A');
@@ -124,8 +124,8 @@ test('a dialog raised while napped is held and shown on wake', { timeout: 30000 
     screen => has(screen, 'FIXTURE-QUESTION') && has(screen, 'FIXTURE-WIDGET'),
   );
   assert.deepEqual([views('view-create'), views('view-dispose')], [2, 1]);
-  const deferred = await live.request('auto-nap');
-  assert.deepEqual([deferred.ok, deferred.renderer], [false, 'awake'], 'an active dialog defers auto-nap');
+  const deferred = await live.request('nap');
+  assert.deepEqual([deferred.ok, deferred.renderer], [false, 'awake'], 'an active dialog defers nap');
   live.tty.write('held-answer');
   await live.tty.waitForScreen('typed answer', screen => has(screen, 'held-answer'));
   live.tty.write('\r');

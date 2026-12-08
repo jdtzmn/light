@@ -99,7 +99,7 @@ export default function setup() {
           state.renderer = 'awake';
           say(`[redraw ${++state.redraws}] ${size()}${state.notice ? ` notice=${state.notice}` : ''}`);
           state.notice = undefined;
-        } else if (op === 'nap' || op === 'auto-nap') {
+        } else if (op === 'nap') {
           state.renderer = 'napped';
         } else if (op === 'wake') {
           state.renderer = 'awake';

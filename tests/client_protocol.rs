@@ -293,7 +293,7 @@ fn code(output: Output, expected: i32) {
 #[test]
 fn list_and_every_control_keep_broker_json() {
     let broker = Broker::fixture();
-    for op in ["list", "status", "kill", "nap", "wake"] {
+    for op in ["list", "status", "kill"] {
         let (args, request, reply) = if op == "list" {
             (
                 vec!["ls", "--json"],
@@ -399,11 +399,11 @@ fn admin_requests_reach_any_wire_version_and_report_refusal_oversize_or_broker_e
         code(output, 1);
         assert!(wire::read_frame(&mut socket).unwrap().is_none());
     }
-    let client = Client::spawn(&mut broker.client(&["nap", "slot-A"]));
+    let client = Client::spawn(&mut broker.client(&["status", "slot-A"]));
     let (mut socket, _) = broker.request();
-    send(&mut socket, json!({"op":"error", "message":"nap unsupported"}));
+    send(&mut socket, json!({"op":"error", "message":"status unsupported"}));
     let output = client.finish();
-    assert!(String::from_utf8_lossy(&output.stderr).contains("nap unsupported"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("status unsupported"));
     assert!(output.stdout.is_empty());
     code(output, 1);
 }
@@ -498,7 +498,11 @@ fn new_keeps_argv_and_bytes_sizes_and_id_notification_separate() {
     socket.write_all(&frame[2..7]).unwrap();
     socket.write_all(&frame[7..]).unwrap();
     // Like Node's raw mode, the client keeps ONLCR so a bare \n starts a new line.
-    assert_eq!(pty.output_through(b"screen>\r\n\xff"), b"screen>\r\n\xff");
+    assert_eq!(
+        pty.output_through(b"screen>\r\n\xff"),
+        b"\x1b[?1004hscreen>\r\n\xff",
+        "focus reports are asked for once, before Pi's output"
+    );
     send(&mut socket, json!({"op":"exit", "code":17}));
     code(client.finish(), 17);
     pty.assert_restored(saved);
@@ -515,11 +519,8 @@ fn focus_reporting_survives_renderer_stop_without_losing_input() {
     let mut pty = Pty::open();
     let client = pty.spawn(&mut broker.client(&[]), None);
     let (mut socket, request) = broker.request();
-    assert_eq!(request["autoNap"], true);
-    send(
-        &mut socket,
-        json!({"op":"grant", "id":"slot-A", "epoch":42, "autoNap":true}),
-    );
+    assert_eq!(request["op"], "create");
+    grant(&mut socket);
     pty.output_through(b"\x1b[?1004h");
 
     // The host's terminal cleanup may be split across output frames.
@@ -538,10 +539,20 @@ fn focus_reporting_survives_renderer_stop_without_losing_input() {
     );
 
     pty.master.write_all(b"\x1b[Ox\x1b[I").unwrap();
-    let focus = |focused| json!({"op":"terminal-focus", "epoch":42, "focused":focused, "fullscreen":false});
+    let focus = |focused| json!({"op":"terminal-focus", "epoch":42, "focused":focused});
     assert_eq!(receive(&mut socket), focus(false));
     assert_eq!(receive(&mut socket), json!({"op":"input", "epoch":42, "data":"eA=="}));
     assert_eq!(receive(&mut socket), focus(true));
+
+    // Once Pi itself asks for focus reports, they reach it as well as Light.
+    output(&mut socket, b"\x1b[?1004h");
+    pty.output_through(b"\x1b[?1004h");
+    pty.master.write_all(b"\x1b[O").unwrap();
+    assert_eq!(receive(&mut socket), focus(false));
+    assert_eq!(
+        receive(&mut socket),
+        json!({"op":"input", "epoch":42, "data":STANDARD.encode(b"\x1b[O")})
+    );
     send(&mut socket, json!({"op":"exit", "code":0}));
     code(client.finish(), 0);
 }

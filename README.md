@@ -82,8 +82,6 @@ SESSION       FOLDER                   MODEL      STATE  ACTIVITY  AGE
 | `light [pi args]` | Start a Pi session in the current directory, in this terminal |
 | `light ls [--json]` | List sessions as a table, or as JSON |
 | `light status SESSION` | One session's status as JSON |
-| `light nap SESSION` | Drop the session's renderer. The agent keeps running |
-| `light wake SESSION` | Rebuild the renderer |
 | `light kill SESSION` | Quit the session (forced after 5 s) |
 | `light -- [pi args]` | The same as `light [pi args]`, with every argument going to Pi, even `ls` or `--help` |
 
@@ -96,7 +94,7 @@ error rather than a name or folder.
 Light automatically drops the renderer after the terminal has been unfocused for two seconds, then rebuilds it on
 focus or keyboard input. Until Light receives a focus report, 15 minutes without terminal input triggers a nap
 instead. A known-focused terminal stays awake. Light defers auto-nap while a dialog or external editor has the
-terminal; the agent can keep working while the renderer naps. Focus alone does not wake a manual `light nap`.
+terminal; the agent can keep working while the renderer naps.
 
 Pi's commands (`install`, `remove`, `uninstall`, `update`, `list`, `config`, `auth`, `mcp`), its non-interactive
 modes (`-p`, `--mode json|rpc`, `--export`, `--list-models`) and any run whose stdin or stdout is not a terminal

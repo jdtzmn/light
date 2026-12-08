@@ -410,14 +410,10 @@ class Cohort:
         return rows[slot["id"]].get("renderer")
 
     def nap_wake(self, slot):
-        response = self.light("nap", slot["id"])
-        if response.get("op") != "ok":
-            raise RuntimeError(f"light nap rejected: {response!r}")
+        self.send(slot, "\x1b[O", literal=True)
         self.wait_for(lambda: self.renderer(slot) == "napped", f"{slot['name']} to nap")
         started = CLOCK()
-        response = self.light("wake", slot["id"])
-        if response.get("op") != "ok":
-            raise RuntimeError(f"light wake rejected: {response!r}")
+        self.send(slot, "\x1b[I", literal=True)
         self.wait_for(lambda: self.renderer(slot) == "awake", f"{slot['name']} to wake")
         return ms(CLOCK() - started)
 

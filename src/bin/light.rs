@@ -89,8 +89,6 @@ fn run() -> io::Result<u8> {
         }
         Route::Verb(Verb::Reload) => return reload(),
         Route::Verb(Verb::Kill { session }) => ("kill", session),
-        Route::Verb(Verb::Nap { session }) => ("nap", session),
-        Route::Verb(Verb::Wake { session }) => ("wake", session),
         Route::Verb(Verb::Status { session }) => ("status", session),
     };
     print_json(&control(op, &session)?)
@@ -328,7 +326,7 @@ fn new(mut request: Value, config: &Config) -> io::Result<u8> {
         fd.write_all(format!("{id}\n").as_bytes())?;
     }
     spinner.step("Loading Pi…".into());
-    client_terminal::run(tty, size, socket, epoch, spinner, grant["autoNap"] == true)
+    client_terminal::run(tty, size, socket, epoch, spinner)
 }
 
 fn launch(args: Vec<OsString>) -> io::Result<Value> {

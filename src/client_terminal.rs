@@ -206,7 +206,6 @@ pub(super) fn run(
     socket: UnixStream,
     epoch: u64,
     spinner: Spinner<TtyWriter>,
-    auto_nap: bool,
 ) -> io::Result<u8> {
     install_signals()?;
     socket.set_nonblocking(true)?;
@@ -221,7 +220,7 @@ pub(super) fn run(
             epoch,
             frame_started: None,
             spinner: Some(spinner),
-            input: auto_nap.then(Decoder::default),
+            input: Decoder::default(),
             input_deadline: None,
         }
         .run()
@@ -251,7 +250,7 @@ struct Relay<'a> {
     frame_started: Option<Instant>,
     /// Shown until Pi's first output.
     spinner: Option<Spinner<TtyWriter>>,
-    input: Option<Decoder>,
+    input: Decoder,
     input_deadline: Option<Instant>,
 }
 
@@ -261,6 +260,8 @@ struct Relay<'a> {
 struct AlternateScreen {
     on: Option<u16>,
     focus_disabled: bool,
+    /// Pi itself asked for focus reports, so they reach it as well as Light.
+    pi_focus: bool,
     escape: bool,
     /// The parameter and intermediate bytes of the control sequence being read.
     sequence: Option<Vec<u8>>,
@@ -293,6 +294,7 @@ impl AlternateScreen {
                             }
                             if dec_modes(modes).any(|mode| mode == 1004) {
                                 self.focus_disabled = byte == b'l';
+                                self.pi_focus = byte == b'h';
                             }
                         }
                         self.sequence = None;
@@ -394,10 +396,8 @@ impl Relay<'_> {
     }
 
     fn enable_focus(&mut self) -> io::Result<()> {
-        if self.input.is_some() {
-            write_until(self.tty, ENABLE_FOCUS, IO_TIMEOUT, true)?;
-            self.screen.focus_disabled = false;
-        }
+        write_until(self.tty, ENABLE_FOCUS, IO_TIMEOUT, true)?;
+        self.screen.focus_disabled = false;
         Ok(())
     }
 
@@ -406,17 +406,17 @@ impl Relay<'_> {
     }
 
     fn terminal_input(&mut self, bytes: &[u8]) -> io::Result<()> {
-        let Some(decoder) = self.input.as_mut() else {
-            return self.send_input(bytes);
-        };
-        let events = decoder.feed(bytes);
-        self.input_deadline = decoder.pending().then(|| Instant::now() + INPUT_PREFIX_WAIT);
+        let events = self.input.feed(bytes);
+        self.input_deadline = self.input.pending().then(|| Instant::now() + INPUT_PREFIX_WAIT);
         for event in events {
             match event {
                 Input::Bytes(bytes) => self.send_input(&bytes)?,
-                Input::Focus(focused) => self.send(json!({
-                    "op":"terminal-focus", "epoch":self.epoch, "focused":focused, "fullscreen":self.screen.on.is_some()
-                }))?,
+                Input::Focus(focused) => {
+                    self.send(json!({"op":"terminal-focus", "epoch":self.epoch, "focused":focused}))?;
+                    if self.screen.pi_focus {
+                        self.send_input(if focused { b"\x1b[I" } else { b"\x1b[O" })?;
+                    }
+                }
             }
         }
         Ok(())
@@ -488,7 +488,7 @@ impl Read for Relay<'_> {
             }
             if self.input_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                 self.input_deadline = None;
-                let bytes = self.input.as_mut().unwrap().flush();
+                let bytes = self.input.flush();
                 self.send_input(&bytes)?;
             }
             if fds[0].revents != 0 {
