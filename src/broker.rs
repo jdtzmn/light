@@ -1818,7 +1818,8 @@ impl Broker {
     }
 
     fn finish(&mut self, slot: SessionId, code: i32) {
-        if self.relocate(slot) {
+        // One that ended by itself while its move was pending stays ended.
+        if matches!(&self.sessions[&slot].term, Term::Shard { remote, .. } if remote.left) && self.relocate(slot) {
             return;
         }
         let mut session = self.sessions.remove(&slot).unwrap();

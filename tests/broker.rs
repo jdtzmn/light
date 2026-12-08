@@ -2359,12 +2359,73 @@ fn shared_session_moves_to_its_own_process_when_its_host_asks() {
     assert_eq!((entry["hostPid"].as_u64(), entry["moved"].as_str()), (Some(pid), Some(message)));
     assert_eq!(find(&sessions, &kept_id).unwrap()["hostPid"].as_u64(), Some(shard));
     kept.input("still\r");
-    kept.output_until(b"echo:still");
+    // The message is the moved session's alone.
+    let output = kept.output_until(b"echo:still");
+    assert!(!String::from_utf8_lossy(&output).contains("moved"));
 
     // It ends as any dedicated session does.
     moved.input("exit 4\r");
     assert_eq!(moved.next_control(), json!({"op":"exit", "code":4}));
     assert!(alive(shard));
+}
+
+/// A kill while a move is pending wins: the session ends rather than reopening in its own process.
+#[test]
+fn shared_kill_during_a_move_ends_the_session() {
+    let daemon = Daemon::start("shared");
+    let (mut conn, id, shard) = daemon.create(&[], json!({"STUB_IGNORE_QUIT":"1"}), 80, 24);
+    conn.input("remember\r");
+    conn.output_until(b"echo:remember");
+    conn.input("move testing\r");
+    // lightd has taken the move, and asked the session to quit in the shard.
+    conn.output_until(b"quit ignored");
+    let reply = daemon.request(json!({"op":"kill", "id":id}));
+    assert_eq!(reply["op"], "ok", "{reply}");
+    assert_eq!(conn.next_control(), json!({"op":"exit", "code":1}));
+    assert!(daemon.list().is_empty());
+    assert!(alive(shard));
+}
+
+/// A session that ends by itself before lightd quits it for its move stays ended, with its own exit code.
+#[test]
+fn shared_session_that_ends_during_its_move_stays_ended() {
+    let daemon = Daemon::start("shared");
+    let (mut conn, _, shard) = daemon.create(&[], json!({}), 80, 24);
+    conn.input("remember\r");
+    conn.output_until(b"echo:remember");
+    conn.input("move-exit 4\r");
+    assert_eq!(conn.next_control(), json!({"op":"exit", "code":4}));
+    assert!(daemon.list().is_empty());
+    assert!(alive(shard));
+}
+
+/// A session whose shard dies while its move is pending still moves; its neighbour relaunches as after any crash.
+#[test]
+fn shared_session_whose_shard_dies_during_its_move_still_moves() {
+    let daemon = Daemon::start("shared");
+    let (mut moving, moving_id, shard) = daemon.create(&[], json!({"STUB_IGNORE_QUIT":"1"}), 80, 24);
+    let (mut kept, kept_id, other) = daemon.create(&[], json!({}), 80, 24);
+    assert_eq!(other, shard);
+    moving.input("remember\r");
+    moving.output_until(b"echo:remember");
+    kept.input("kept\r");
+    kept.output_until(b"echo:kept");
+    moving.input("move testing\r");
+    moving.output_until(b"quit ignored");
+
+    unsafe { libc::kill(shard as libc::pid_t, libc::SIGKILL) };
+
+    let pid = grant_of(&mut moving, &moving_id);
+    assert!(pid != shard && alive(pid));
+    // Its dedicated host resumes it from its session file.
+    moving.output_until(br#"argv=["--session","#);
+    let message = "light moved this session to its own process: testing";
+    assert_eq!(find(&daemon.list(), &moving_id).unwrap()["moved"].as_str(), Some(message));
+    let relaunched = grant_of(&mut kept, &kept_id);
+    assert!(relaunched != shard && relaunched != pid);
+    let output = kept.output_until(br#"history ["kept"]"#);
+    assert!(!String::from_utf8_lossy(&output).contains("moved"));
+    assert_eq!(find(&daemon.list(), &kept_id).unwrap()["moved"], Value::Null);
 }
 
 /// A shared shard reads no kill while a stall holds it, so a forced quit cuts the stall off (host/stall-watch.mjs). One

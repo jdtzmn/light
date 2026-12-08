@@ -331,8 +331,8 @@ fn handshake(control: &Path, id: &str, request: &Value, deadline: Instant, model
                     (Some(session), Ok(args)) => Event::Relaunch(session.into(), args),
                     _ => continue,
                 },
-                (_, Some(code)) => Event::Exit(code as i32),
-                _ => Event::Exit(1),
+                (_, Some(code)) => Event::Exit(code as i32, value["moved"] == true),
+                _ => Event::Exit(1, false),
             };
             if sender.send(event).is_err() {
                 break;
@@ -347,6 +347,7 @@ fn handshake(control: &Path, id: &str, request: &Value, deadline: Instant, model
         claims: Vec::new(),
         moving: None,
         exit: None,
+        left: false,
     })
 }
 
@@ -371,7 +372,8 @@ enum Event {
     Relaunch(PathBuf, Vec<String>),
     Claim(host::Claim),
     Move(String),
-    Exit(i32),
+    /// The exit code, and whether the session ended for the move it asked for.
+    Exit(i32, bool),
 }
 
 /// One session in a shard: its terminal connection and what its host reported about it.
@@ -386,6 +388,8 @@ pub(super) struct Remote {
     /// Why the host asks to move the session to its own process (host/harm.mjs), until taken.
     moving: Option<String>,
     exit: Option<i32>,
+    /// It ended for the move it asked for (lightd ended it, or a cut-off did), not by itself.
+    pub left: bool,
 }
 
 impl Remote {
@@ -396,7 +400,7 @@ impl Remote {
                 Ok(Event::Relaunch(session, args)) => self.relaunch = Some((session, args)),
                 Ok(Event::Claim(claim)) => self.claims.push(claim),
                 Ok(Event::Move(message)) => self.moving = Some(message),
-                Ok(Event::Exit(code)) => self.exit = Some(code),
+                Ok(Event::Exit(code, left)) => (self.exit, self.left) = (Some(code), left),
                 // A lost wait means the shard died; its sessions are relaunched, not exited.
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
             }

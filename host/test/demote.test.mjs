@@ -89,7 +89,7 @@ test('demotion: a stall that lasts STUCK_MS is cut off and the session moves', {
   const b = await start('b');
   const a = await start('a');
   await typeAndSubmit(a, '/spin sync');
-  assert.deepEqual(await a.waitForExit({ ms: 20000 }), { ok: true, exitCode: 1 });
+  assert.deepEqual(await a.waitForExit({ ms: 20000 }), { ok: true, exitCode: 1, moved: true });
   assert.match(a.moves[0], /^light moved this session to its own process: \S*spin\.mjs was stuck for 1 s/);
   assert.match(host.stderr(), /cut off session a, stuck in extension \S*spin\.mjs/);
   assert.deepEqual(b.moves, []);

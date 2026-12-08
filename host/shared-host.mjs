@@ -310,16 +310,20 @@ const BOUNDARY_POLL_MS = 1000;
 function demote(state, message) {
   if (state.moving) return;
   state.moving = message;
+  const due = () => state.ended || (state.handle && (state.handle.boundary?.() ?? true));
+  if (due()) return move(state, message);
   const timer = setInterval(() => {
-    if (state.ended || (state.handle && (state.handle.boundary?.() ?? true))) {
-      clearInterval(timer);
-      move(state, message);
-    }
+    if (!due()) return;
+    clearInterval(timer);
+    move(state, message);
   }, BOUNDARY_POLL_MS);
   timer.unref();
 }
+// Once it has asked, the session's end is the move's if lightd ends it (quit or kill) or a cut-off does, and its exit
+// report says so: one that ends by itself before then stays ended.
 function move(state, message) {
   if (state.ended) return;
+  state.announced = true;
   hostLog(`session ${state.id}: ${message}`);
   for (const socket of state.waiters) socket.write(`${JSON.stringify({ move: { message } })}\n`);
 }
@@ -472,7 +476,10 @@ function cutOff(state, { extension, at }, queueRan, auto) {
     `cut off session ${state.id}, stuck in ${extension ? `extension ${extension}` : 'Pi'}${at ? ` at ${at}` : ''}`,
   );
   // Nobody asked to end it: it moves, as one that keeps freezing the others would.
-  if (auto) move(state, stuck(extension));
+  if (auto) {
+    move(state, stuck(extension));
+    state.leaving = state.announced;
+  }
   if (!state.ended) kill(state);
   if (queueRan) return;
   for (const id of closing) close(id);
@@ -674,7 +681,8 @@ function finish(state, code) {
     // Before the exit report, so lightd knows not to place the next session here by the time it hears of this one.
     retireIfDue();
     state.client?.end();
-    for (const socket of state.waiters) socket.end(`${JSON.stringify({ ok: true, exitCode: code })}\n`);
+    const report = { ok: true, exitCode: code, ...(state.leaving && { moved: true }) };
+    for (const socket of state.waiters) socket.end(`${JSON.stringify(report)}\n`);
     state.resolveDone(code);
   });
 }
@@ -703,6 +711,7 @@ async function handle(request, socket) {
     };
   const state = sessions.get(request.session);
   if (!state) return { ok: false, renderer: 'exited', activity: 'idle', reason: 'unknown session' };
+  if (state.announced && (request.op === 'quit' || request.op === 'kill')) state.leaving = true;
   switch (request.op) {
     case 'attach':
       socket.write(`${JSON.stringify({ ok: true })}\n`);

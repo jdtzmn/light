@@ -421,20 +421,32 @@ if (models.includes('shared'))
   test('shared: a session stuck in its extension moves to its own process and carries on', async t => {
     const spin = join(repo, 'host/test/fixtures/spin.mjs');
     const w = world(t, 'shared', { LIGHT_TEST_STUCK_MS: '2000' });
+    const neighbour = w.light([]);
+    await say(neighbour, 'Ten');
     const tty = w.light(['--extension', spin]);
     await say(tty, 'Eleven');
-    const [{ id, hostPid }] = await w.list();
+    const [{ hostPid: shard }, { id, hostPid }] = await w.list();
+    assert.equal(hostPid, shard);
     await typeAndSubmit(tty, '/spin sync');
     await shows(tty, 'light moved this session to its own process: ');
     // The notice names the extension's full path, so it wraps.
     await shows(tty, 'stuck for 2 s, so its turn was stopped');
     await shows(tty, 'Eleven-complete');
-    const [moved] = await w.list();
+    const [kept, moved] = await w.list();
     assert.equal(moved.id, id);
     assert.notEqual(moved.hostPid, hostPid);
     assert.match(moved.moved, /spin\.mjs was stuck for 2 s/);
+    // The neighbour stays in the shard and is told nothing.
+    assert.equal(kept.hostPid, shard);
+    assert.ok(!kept.moved);
+    await say(neighbour, 'Thirteen');
+    assert.ok(!neighbour.screen().rows.some(row => row.includes('moved')));
     await say(tty, 'Twelve');
     await quit(tty);
-    const [file] = w.files();
-    assert.deepEqual(prompts(file), ['fixture fast Eleven', 'fixture fast Twelve']);
+    await quit(neighbour);
+    const files = w.files().map(prompts);
+    assert.deepEqual(files.sort(), [
+      ['fixture fast Eleven', 'fixture fast Twelve'],
+      ['fixture fast Ten', 'fixture fast Thirteen'],
+    ]);
   });
