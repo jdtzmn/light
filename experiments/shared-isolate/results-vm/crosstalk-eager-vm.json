@@ -297,9 +297,9 @@
   "C": 43
  },
  "extensions": [
-  "/Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/experiments/shared-isolate/fixture-provider.mjs",
-  "/Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/experiments/shared-isolate/probe-extension.mjs",
-  "/Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/experiments/shared-isolate/probe-count.ts",
+  "<WT>/experiments/shared-isolate/fixture-provider.mjs",
+  "<WT>/experiments/shared-isolate/probe-extension.mjs",
+  "<WT>/experiments/shared-isolate/probe-count.ts",
   "builtin:llama.cpp",
   "builtin:codemode",
   "builtin:tool-search",
@@ -1585,11 +1585,11 @@
   },
   "loader": {
    "sharedImports": {
-    "/Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/host/node_modules/@earendil-works/pi-tui/dist/index.js": 258,
-    "/Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/host/node_modules/typebox/build/index.mjs": 153,
-    "/Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/host/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/pi-ai-extension-view.js": 60,
-    "/Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/host/node_modules/@earendil-works/pi-coding-agent/dist/index.js": 258,
-    "/Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/host/node_modules/typebox/build/value/index.mjs": 9
+    "<WT>/host/node_modules/@earendil-works/pi-tui/dist/index.js": 258,
+    "<WT>/host/node_modules/typebox/build/index.mjs": 153,
+    "<WT>/host/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/pi-ai-extension-view.js": 60,
+    "<WT>/host/node_modules/@earendil-works/pi-coding-agent/dist/index.js": 258,
+    "<WT>/host/node_modules/typebox/build/value/index.mjs": 9
    },
    "unsupported": [],
    "cjsDynamicImports": 0,

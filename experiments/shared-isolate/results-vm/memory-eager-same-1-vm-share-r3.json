@@ -159,11 +159,11 @@
   },
   "loader": {
    "sharedImports": {
-    "/Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/host/node_modules/@earendil-works/pi-tui/dist/index.js": 86,
-    "/Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/host/node_modules/typebox/build/index.mjs": 51,
-    "/Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/host/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/pi-ai-extension-view.js": 20,
-    "/Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/host/node_modules/@earendil-works/pi-coding-agent/dist/index.js": 86,
-    "/Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/host/node_modules/typebox/build/value/index.mjs": 3,
+    "<WT>/host/node_modules/@earendil-works/pi-tui/dist/index.js": 86,
+    "<WT>/host/node_modules/typebox/build/index.mjs": 51,
+    "<WT>/host/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/pi-ai-extension-view.js": 20,
+    "<WT>/host/node_modules/@earendil-works/pi-coding-agent/dist/index.js": 86,
+    "<WT>/host/node_modules/typebox/build/value/index.mjs": 3,
     "/private/tmp/shared-isolate-ext/npm/node_modules/@modelcontextprotocol/sdk/dist/esm/server/mcp.js": 1,
     "/private/tmp/shared-isolate-ext/npm/node_modules/@modelcontextprotocol/sdk/dist/esm/types.js": 1,
     "/private/tmp/shared-isolate-ext/npm/node_modules/zod/index.js": 1,
@@ -354,7 +354,7 @@
       "session": "unattributed",
       "source": "node/harness",
       "detail": "message",
-      "frame": "at process.<computed> (file:///Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/experiments/shared-isolate/instrument.mjs:146:5) | at emitter.<computed> [as on] (file:///Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/experiments/shared-isolate/ledger.mjs:121:25) | at pr"
+      "frame": "at process.<computed> (file://<WT>/experiments/shared-isolate/instrument.mjs:146:5) | at emitter.<computed> [as on] (file://<WT>/experiments/shared-isolate/ledger.mjs:121:25) | at pr"
      }
     ]
    },
@@ -970,7 +970,7 @@
       "session": "unattributed",
       "source": "node/harness",
       "detail": "message",
-      "frame": "at process.<computed> (file:///Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/experiments/shared-isolate/instrument.mjs:146:5) | at emitter.<computed> [as once] (file:///Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/experiments/shared-isolate/ledger.mjs:121:25) | at "
+      "frame": "at process.<computed> (file://<WT>/experiments/shared-isolate/instrument.mjs:146:5) | at emitter.<computed> [as once] (file://<WT>/experiments/shared-isolate/ledger.mjs:121:25) | at "
      }
     ]
    }

@@ -2,7 +2,7 @@
 
 This run repeats the [2026-12-01 parity harness](parity-2026-12-01.md) against `LIGHT_HOST_MODEL=shared`. Under that model, many Pi sessions run in one Node process and thread (`host/shared-host.mjs` + `host/shared-session.mjs`). AsyncLocalStorage routes each call to its session, and each session gets its own extension modules from `installExtensionIsolation` (`host/isolate/`). The scenarios, profiles and assertions are the same as before. Stock Pi is still the reference.
 
-- Pi 1.7.0, Node 24.16.0 (`/Users/jacob/.asdf/installs/nodejs/24.16.0/bin` first on `PATH`), fixture provider `tests/fixtures/provider.mjs`, synthetic `HOME`, 100x28 terminal
+- Pi 1.7.0, Node 24.16.0 (`/path/to/node-bin` first on `PATH`), fixture provider `tests/fixtures/provider.mjs`, synthetic `HOME`, 100x28 terminal
 - The light adapter passes `LIGHT_HOST_MODEL` through to `lightd` (`tests/harness/adapters.mjs:38`). A process sample in every round found exactly one child of `lightd`: `node --experimental-vm-modules --experimental-import-meta-resolve … host/shared-host.mjs`.
 - The machine was heavily loaded throughout the runs (load average 12–29, with an antivirus scan above 100% CPU). This matters for the cold-start gap below.
 

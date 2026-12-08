@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-export const NODE = '/Users/jacob/.asdf/installs/nodejs/24.16.0/bin/node';
+export const NODE = process.env.LIGHT_NODE ?? process.execPath;
 export const CLONE = '/tmp/shared-isolate-ext';
 export const RUNS = process.env.SHARED_ISOLATE_RUNS ?? '/tmp/shared-isolate-runs';
 const REAL_AGENT = path.join(os.homedir(), '.pi/agent');

@@ -87,9 +87,8 @@ async function footprints(pids) {
 const normalize = cmd => cmd
   .replace(/\/tmp\/light-children-[^/\s]+\/[^/\s]+\/[^/\s]+/g, '<SBX>')
   .replace(/\/private\/tmp\/shared-isolate-ext/g, '<CLONE>').replace(/\/tmp\/shared-isolate-ext/g, '<CLONE>')
-  .replace(/\/Users\/jacob\/Documents\/GitHub\/light\/\.port\/trees\/pi-server-build/g, '<WT>')
-  .replace(/\/Users\/jacob\/\.asdf\/installs\/nodejs\/[\d.]+\/bin\//g, '')
-  .replace(/\/Users\/jacob/g, '~')
+  .replace(new RegExp(`${os.homedir()}/\\.asdf/installs/nodejs/[\\d.]+/bin/`, 'g'), '')
+  .replace(new RegExp(os.homedir(), 'g'), '~')
   .replace(/\s+/g, ' ').trim().slice(0, 170);
 
 const OWNERS = [

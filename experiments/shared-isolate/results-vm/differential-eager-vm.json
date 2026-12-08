@@ -1238,11 +1238,11 @@
   },
   "loader": {
    "sharedImports": {
-    "/Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/host/node_modules/@earendil-works/pi-tui/dist/index.js": 170,
-    "/Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/host/node_modules/typebox/build/index.mjs": 102,
-    "/Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/host/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/pi-ai-extension-view.js": 40,
-    "/Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/host/node_modules/@earendil-works/pi-coding-agent/dist/index.js": 172,
-    "/Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/host/node_modules/typebox/build/value/index.mjs": 6
+    "<WT>/host/node_modules/@earendil-works/pi-tui/dist/index.js": 170,
+    "<WT>/host/node_modules/typebox/build/index.mjs": 102,
+    "<WT>/host/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/pi-ai-extension-view.js": 40,
+    "<WT>/host/node_modules/@earendil-works/pi-coding-agent/dist/index.js": 172,
+    "<WT>/host/node_modules/typebox/build/value/index.mjs": 6
    },
    "unsupported": [],
    "cjsDynamicImports": 0,

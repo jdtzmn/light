@@ -334,7 +334,7 @@
       "session": "unattributed",
       "source": "node/harness",
       "detail": "message",
-      "frame": "at process.<computed> [as on] (file:///Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/experiments/shared-isolate/instrument.mjs:146:5) | at process.once (node:events:652:8) | at process.<computed> [as once] (file:///Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/exper"
+      "frame": "at process.<computed> [as on] (file://<WT>/experiments/shared-isolate/instrument.mjs:146:5) | at process.once (node:events:652:8) | at process.<computed> [as once] (file://<WT>/exper"
      }
     ]
    },
@@ -1354,7 +1354,7 @@
       "session": "unattributed",
       "source": "node/harness",
       "detail": "message",
-      "frame": "at process.<computed> [as once] (file:///Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/experiments/shared-isolate/instrument.mjs:146:5) | at file:///Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/experiments/shared-isolate/run.mjs:294:13 | at new Promise (<anonymous>"
+      "frame": "at process.<computed> [as once] (file://<WT>/experiments/shared-isolate/instrument.mjs:146:5) | at file://<WT>/experiments/shared-isolate/run.mjs:294:13 | at new Promise (<anonymous>"
      }
     ]
    },

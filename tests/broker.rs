@@ -15,15 +15,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const WAIT: Duration = Duration::from_secs(10);
-const PINNED_NODE: &str = "/Users/jacob/.asdf/installs/nodejs/24.16.0/bin/node";
 static SEQUENCE: AtomicUsize = AtomicUsize::new(0);
 
 fn node() -> PathBuf {
     if let Some(node) = std::env::var_os("LIGHT_NODE") {
         return node.into();
-    }
-    if Path::new(PINNED_NODE).exists() {
-        return PINNED_NODE.into();
     }
     std::env::split_paths(&std::env::var_os("PATH").unwrap())
         .map(|dir| dir.join("node"))

@@ -264,8 +264,8 @@
   "C": 42
  },
  "extensions": [
-  "/Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/experiments/shared-isolate/fixture-provider.mjs",
-  "/Users/jacob/Documents/GitHub/light/.port/trees/pi-server-build/experiments/shared-isolate/probe-extension.mjs",
+  "<WT>/experiments/shared-isolate/fixture-provider.mjs",
+  "<WT>/experiments/shared-isolate/probe-extension.mjs",
   "/tmp/shared-isolate-runs/crosstalk-eager/home/.pi/agent/extensions/agent-progress.ts",
   "/tmp/shared-isolate-runs/crosstalk-eager/home/.pi/agent/extensions/bili-claude-route.ts",
   "/tmp/shared-isolate-runs/crosstalk-eager/home/.pi/agent/extensions/herdr-agent-state.ts",
