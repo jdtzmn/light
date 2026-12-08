@@ -221,6 +221,8 @@ struct Session {
     work: Option<Work>,
     quit: Option<Quit>,
     pty_closed: bool,
+    /// The client is back from a suspend, so Pi should set the terminal up again once it is free to.
+    redraw: bool,
     /// The session files Pi has open, as its host claimed them: one, or two while it switches.
     files: Vec<PathBuf>,
     /// The grant of the client that asked to hear the start, until Pi first draws; another attachment (or a
@@ -692,7 +694,7 @@ impl Broker {
             }
             "attach" if !self.stopping => self.attach(client, &frame),
             "create" | "attach" => Err("broker is shutting down".into()),
-            "input" | "resize" => self.terminal(client, op, &frame),
+            "input" | "resize" | "redraw" => self.terminal(client, op, &frame),
             "detach" => self.detach(client, &frame),
             "list" => {
                 let sessions: Vec<_> = self
@@ -789,6 +791,7 @@ impl Broker {
                 work: None,
                 quit: None,
                 pty_closed: false,
+                redraw: false,
                 files: Vec::new(),
                 progress: None,
             },
@@ -1060,7 +1063,9 @@ impl Broker {
         if session.pty_closed || session.quit.is_some() {
             return Err("session is closing".into());
         }
-        if op == "resize" {
+        if op == "redraw" {
+            session.redraw = true;
+        } else if op == "resize" {
             session.resize(size(frame)?).map_err(|_| "could not resize PTY")?;
         } else {
             let data = frame["data"].as_str().ok_or("expected base64 input")?;
@@ -1271,6 +1276,9 @@ impl Broker {
                     quit.requested = true;
                     let _ = session.start(None, Action::Quit, "quit");
                 }
+            } else if session.redraw && session.work.is_none() && !session.starting() {
+                session.redraw = false;
+                let _ = session.start(None, Action::Control, "redraw");
             }
             match session.exit_code() {
                 Ok(Some(code)) => {

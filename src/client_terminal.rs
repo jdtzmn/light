@@ -16,10 +16,13 @@ const RESET: &[u8] = b"\x1b[<16u\x1b[=0;1u\x1b[>4;0m\x1b[?2004;1000;1002;1003;10
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 static STOP: AtomicI32 = AtomicI32::new(0);
 static RESIZE: AtomicBool = AtomicBool::new(true);
+static SUSPEND: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn signal(signum: libc::c_int) {
     if signum == libc::SIGWINCH {
         RESIZE.store(true, Relaxed);
+    } else if matches!(signum, libc::SIGTSTP | libc::SIGTTIN | libc::SIGTTOU) {
+        SUSPEND.store(true, Relaxed);
     } else {
         let _ = STOP.compare_exchange(0, signum, Relaxed, Relaxed);
     }
@@ -134,11 +137,7 @@ impl Terminal {
         let fd = self.0.as_raw_fd();
         let mut saved: libc::termios = unsafe { std::mem::zeroed() };
         checked(unsafe { libc::tcgetattr(fd, &mut saved) })?;
-        let mut raw = saved;
-        unsafe { libc::cfmakeraw(&mut raw) };
-        // As in Node's raw mode, which Pi expects: a bare newline still returns the cursor to column 0.
-        raw.c_oflag = saved.c_oflag | libc::OPOST | libc::ONLCR;
-        set_termios(fd, &raw)?;
+        set_termios(fd, &raw_mode(&saved))?;
         Ok(Raw {
             tty: &mut self.0,
             saved,
@@ -155,15 +154,28 @@ struct Raw<'a> {
 
 impl Drop for Raw<'_> {
     fn drop(&mut self) {
-        let fd = self.tty.as_raw_fd();
-        // Discard unread input from the old attachment without waiting for terminal output to drain.
-        unsafe { libc::tcflush(fd, libc::TCIFLUSH) };
-        let _ = set_termios(fd, &self.saved);
-        let group = unsafe { libc::tcgetpgrp(fd) };
-        if group < 0 || group == unsafe { libc::getpgrp() } {
-            let _ = write_until(self.tty, &self.screen.reset(), Duration::from_millis(150), false);
-        }
+        restore(self.tty, &self.saved, &mut self.screen);
     }
+}
+
+fn raw_mode(saved: &libc::termios) -> libc::termios {
+    let mut raw = *saved;
+    unsafe { libc::cfmakeraw(&mut raw) };
+    // As in Node's raw mode, which Pi expects: a bare newline still returns the cursor to column 0.
+    raw.c_oflag = saved.c_oflag | libc::OPOST | libc::ONLCR;
+    raw
+}
+
+fn restore(tty: &mut File, saved: &libc::termios, screen: &mut AlternateScreen) {
+    let fd = tty.as_raw_fd();
+    // Discard unread input without waiting for terminal output to drain.
+    unsafe { libc::tcflush(fd, libc::TCIFLUSH) };
+    let _ = set_termios(fd, saved);
+    let group = unsafe { libc::tcgetpgrp(fd) };
+    if group < 0 || group == unsafe { libc::getpgrp() } {
+        let _ = write_until(tty, &screen.reset(), Duration::from_millis(150), false);
+    }
+    *screen = AlternateScreen::default();
 }
 
 fn set_termios(fd: RawFd, mode: &libc::termios) -> io::Result<()> {
@@ -199,6 +211,7 @@ pub(super) fn run(
         Relay {
             socket,
             tty: raw.tty,
+            saved: raw.saved,
             screen: &mut raw.screen,
             size,
             epoch,
@@ -211,11 +224,6 @@ pub(super) fn run(
     };
     match STOP.load(Relaxed) {
         0 => result,
-        libc::SIGTSTP | libc::SIGTTIN | libc::SIGTTOU => {
-            // V1 cannot fence stale terminal replies after resume. Suspend detached.
-            checked(unsafe { libc::raise(libc::SIGSTOP) })?;
-            Ok(0)
-        }
         signum => Ok((128 + signum) as u8),
     }
 }
@@ -231,6 +239,8 @@ pub(super) fn interrupted() -> Option<u8> {
 struct Relay<'a> {
     socket: UnixStream,
     tty: &'a mut File,
+    /// The terminal's mode before raw mode, which a suspend restores.
+    saved: libc::termios,
     screen: &'a mut AlternateScreen,
     size: Size,
     epoch: u64,
@@ -412,6 +422,30 @@ impl Relay<'_> {
     fn send(&mut self, frame: serde_json::Value) -> io::Result<()> {
         write_until(&mut self.socket, &wire::encode(&frame)?, IO_TIMEOUT, true)
     }
+
+    fn resize(&mut self) -> io::Result<()> {
+        let mut size: libc::winsize = unsafe { std::mem::zeroed() };
+        checked(unsafe { libc::ioctl(self.tty.as_raw_fd(), libc::TIOCGWINSZ, &mut size) })?;
+        let next = (size.ws_col, size.ws_row);
+        if next.0 != 0 && next.1 != 0 && next != self.size {
+            self.send(json!({"op":"resize", "epoch":self.epoch, "cols":next.0, "rows":next.1}))?;
+            self.size = next;
+            if let Some(spinner) = self.spinner.as_mut() {
+                spinner.resize(next.0);
+            }
+        }
+        Ok(())
+    }
+
+    /// Job control: give the shell the terminal back and stop, keeping the session. Once continued, take the
+    /// terminal again and have Pi set it up anew, at its current size.
+    fn suspend(&mut self) -> io::Result<()> {
+        restore(self.tty, &self.saved, self.screen);
+        checked(unsafe { libc::raise(libc::SIGSTOP) })?;
+        set_termios(self.tty.as_raw_fd(), &raw_mode(&self.saved))?;
+        self.resize()?;
+        self.send(json!({"op":"redraw", "epoch":self.epoch}))
+    }
 }
 
 impl Read for Relay<'_> {
@@ -424,17 +458,11 @@ impl Read for Relay<'_> {
             {
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "incomplete broker frame"));
             }
+            if SUSPEND.swap(false, Relaxed) {
+                self.suspend()?;
+            }
             if RESIZE.swap(false, Relaxed) {
-                let mut size: libc::winsize = unsafe { std::mem::zeroed() };
-                checked(unsafe { libc::ioctl(self.tty.as_raw_fd(), libc::TIOCGWINSZ, &mut size) })?;
-                let next = (size.ws_col, size.ws_row);
-                if next.0 != 0 && next.1 != 0 && next != self.size {
-                    self.send(json!({"op":"resize", "epoch":self.epoch, "cols":next.0, "rows":next.1}))?;
-                    self.size = next;
-                    if let Some(spinner) = self.spinner.as_mut() {
-                        spinner.resize(next.0);
-                    }
-                }
+                self.resize()?;
             }
             if let Some(spinner) = self.spinner.as_mut() {
                 spinner.tick(Instant::now());
@@ -457,7 +485,8 @@ impl Read for Relay<'_> {
                             self.detaching = true;
                         }
                     }
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                    // Interrupted: read in the background, whose SIGTTIN asks for a suspend.
+                    Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {}
                     Err(e) if e.raw_os_error() == Some(libc::EIO) && fds[1].revents & libc::POLLHUP != 0 => {
                         return Err(io::Error::new(io::ErrorKind::NotConnected, "terminal hung up"));
                     }

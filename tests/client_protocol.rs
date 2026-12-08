@@ -611,20 +611,41 @@ fn detach_key_detaches_and_restores() {
 }
 
 #[test]
-fn suspend_restores_and_disconnects_before_stopping() {
+fn suspend_restores_the_terminal_and_keeps_the_session() {
     let broker = Broker::fixture();
-    let pty = Pty::open();
+    let mut pty = Pty::open();
     let saved = pty.mode();
-    let client = pty.spawn(&mut broker.client(&["attach", "slot-A"]), None);
+    let client = pty.spawn(&mut broker.client(&[]), None);
     let (mut socket, _) = broker.request();
     grant(&mut socket);
+    let screen = b"\x1b[?1049hscreen";
+    send(
+        &mut socket,
+        json!({"op":"output", "epoch":42, "data":STANDARD.encode(screen)}),
+    );
+    pty.output_through(screen);
     pty.raw();
     assert_eq!(unsafe { libc::kill(client.pid(), libc::SIGTSTP) }, 0);
-    assert!(wire::read_frame(&mut socket).unwrap().is_none());
     let mut status = 0;
     until(|| unsafe { libc::waitpid(client.pid(), &mut status, libc::WUNTRACED | libc::WNOHANG) } == client.pid());
     assert!(libc::WIFSTOPPED(status));
     pty.assert_restored(saved);
+    // The shell gets its screen back.
+    pty.output_through(b"\x1b[?7;25h\x1b[?1049l");
+
+    // Continued at another size: raw again, and Pi resized and asked to set the terminal up anew.
+    pty.resize(90, 30);
     assert_eq!(unsafe { libc::kill(client.pid(), libc::SIGCONT) }, 0);
+    assert_eq!(
+        receive(&mut socket),
+        json!({"op":"resize", "epoch":42, "cols":90, "rows":30})
+    );
+    assert_eq!(receive(&mut socket), json!({"op":"redraw", "epoch":42}));
+    pty.raw();
+    pty.master.write_all(b"hi").unwrap();
+    let frame = receive(&mut socket);
+    assert_eq!(STANDARD.decode(frame["data"].as_str().unwrap()).unwrap(), b"hi");
+    send(&mut socket, json!({"op":"exit", "code":0}));
     code(client.finish(), 0);
+    pty.assert_restored(saved);
 }

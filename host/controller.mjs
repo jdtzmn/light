@@ -165,8 +165,8 @@ export class HostController {
     }
   }
 
-  // A new client's terminal has default modes (the previous client reset its own), so set them up again.
-  reattach() {
+  // A client back from a suspend reset its terminal's modes for the shell, so set them up again.
+  resume() {
     if (this.renderer !== 'awake') return;
     this.mode.ui.stop({ preserveScreen: true });
     this.startTerminal();
@@ -242,7 +242,7 @@ export class HostController {
         case 'status':
           return this.status();
         case 'redraw':
-          this.reattach();
+          this.resume();
           return this.status();
         case 'nap':
           return this.nap();

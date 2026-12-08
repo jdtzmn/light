@@ -741,6 +741,20 @@ fn opening_a_session_open_elsewhere_is_refused(model: &str) {
     assert_ne!(second, id);
 }
 
+/// A client back from a suspend resends its size, then has the host set its terminal up anew.
+fn a_resumed_client_has_the_host_redraw(model: &str) {
+    let daemon = Daemon::start(model);
+    let (mut conn, id, _) = daemon.create(&[], json!({}), 80, 24);
+    conn.input("ready\r");
+    conn.output_until(b"echo:ready");
+    conn.send(json!({"op":"resize", "epoch":conn.epoch, "cols":90, "rows":30}));
+    conn.send(json!({"op":"redraw", "epoch":conn.epoch}));
+    conn.output_until(b"[redraw 1] size 90x30");
+    conn.input("still\r");
+    conn.output_until(b"echo:still");
+    assert!(find(&daemon.list(), &id).is_some());
+}
+
 fn switching_to_a_session_open_elsewhere_is_refused(model: &str) {
     let daemon = Daemon::start(model);
     let (first, second) = (daemon.dir.join("first.jsonl"), daemon.dir.join("second.jsonl"));
@@ -893,6 +907,7 @@ all_hosts!(
     lightd_exits_after_its_last_session,
     light_starts_lightd_and_numbering_restarts_with_it,
     opening_a_session_open_elsewhere_is_refused,
+    a_resumed_client_has_the_host_redraw,
     switching_to_a_session_open_elsewhere_is_refused,
     a_session_holds_the_file_it_switches_to_until_it_settles,
     a_session_file_is_matched_through_symlinks,
