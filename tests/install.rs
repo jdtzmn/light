@@ -61,8 +61,14 @@ impl Scratch {
         let host = root.join("share/light").join(release).join("host");
         fs::create_dir_all(&host).unwrap();
         fs::create_dir_all(root.join("bin")).unwrap();
-        fs::copy(env!("CARGO_BIN_EXE_light"), root.join("bin/light")).unwrap();
-        fs::copy(env!("CARGO_BIN_EXE_lightd"), root.join("bin/lightd")).unwrap();
+        // Copied by cp, not here: a test forking meanwhile would inherit our write descriptor, and on Linux exec'ing
+        // the copy then fails with "Text file busy".
+        let copied = Command::new("cp")
+            .args([env!("CARGO_BIN_EXE_light"), env!("CARGO_BIN_EXE_lightd")])
+            .arg(root.join("bin"))
+            .status()
+            .unwrap();
+        assert!(copied.success());
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
         for (script, stub) in HOSTS {
             fs::write(host.join(script), format!("await import({:?});\n", fixtures.join(stub))).unwrap();
