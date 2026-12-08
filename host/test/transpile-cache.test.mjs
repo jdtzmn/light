@@ -58,16 +58,24 @@ const inHost = (env, body) =>
     { env: { ...process.env, NODE_OPTIONS: '', ...env }, encoding: 'utf8' },
   );
 
-test('without LIGHT_VM_CACHE the cache is a private per-user directory, not /tmp', () => {
+const assertPrivateDefault = home => {
+  const expected =
+    process.platform === 'darwin'
+      ? path.join(home, 'Library/Caches/light/vm-cache')
+      : path.join(home, 'xdg/light/vm-cache');
+  assert.equal(fs.statSync(expected).mode & 0o777, 0o700);
+};
+
+test('without an absolute LIGHT_VM_CACHE the cache is a private per-user directory, not /tmp', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'light-home-'));
   try {
     const env = { HOME: home, XDG_CACHE_HOME: path.join(home, 'xdg') };
-    inHost({ ...env, LIGHT_VM_CACHE: undefined }, '');
-    const expected =
-      process.platform === 'darwin'
-        ? path.join(home, 'Library/Caches/light/vm-cache')
-        : path.join(home, 'xdg/light/vm-cache');
-    assert.equal(fs.statSync(expected).mode & 0o777, 0o700);
+    for (const explicit of [undefined, '', 'relative/cache']) {
+      fs.rmSync(path.join(home, 'xdg'), { recursive: true, force: true });
+      fs.rmSync(path.join(home, 'Library'), { recursive: true, force: true });
+      inHost({ ...env, LIGHT_VM_CACHE: explicit }, '');
+      assertPrivateDefault(home);
+    }
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }
@@ -97,6 +105,23 @@ test('entries unused for 30 days are pruned, used ones are refreshed, the sweep 
     const old = age('old.js', 20);
     inHost({ LIGHT_VM_CACHE: dir }, `console.log(t.cacheHit(${JSON.stringify(old)}))`);
     assert.ok(Date.now() - fs.statSync(old).mtimeMs < day * 1000);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a new TRANSFORM_FORMAT misses every older entry, the same format hits', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'light-format-'));
+  try {
+    const keys = JSON.parse(
+      inHost(
+        { LIGHT_VM_CACHE: dir },
+        `const key = (file, format) => t.cachePath(file, 'export {}', true, format);
+        console.log(JSON.stringify([key('/x/a.ts'), key('/y/a.ts', t.TRANSFORM_FORMAT), key('/x/a.ts', t.TRANSFORM_FORMAT + 1)]));`,
+      ),
+    );
+    assert.equal(keys[0], keys[1]);
+    assert.notEqual(keys[0], keys[2]);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

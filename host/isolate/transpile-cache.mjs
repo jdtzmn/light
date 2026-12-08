@@ -18,7 +18,7 @@ import { pathToFileURL } from 'node:url';
 import vm from 'node:vm';
 import { MessageChannel, Worker, receiveMessageOnPort } from 'node:worker_threads';
 import { NAMES } from './session-globals.mjs';
-import { TS, cacheHit, cachePath, transformToCache } from './transform.mjs';
+import { TS, cacheHit, cachePath, readHit, transformToCache } from './transform.mjs';
 
 // jiti's hasESMSyntax (dist/jiti.cjs): decides whether a .js file without type:module needs the transform.
 const ESM_SYNTAX =
@@ -267,7 +267,8 @@ const stackHere = caller => {
 
 function transform(file, source, async) {
   const cached = cachePath(file, source, async);
-  if (cacheHit(cached)) return fs.readFileSync(cached, 'utf8');
+  const hit = readHit(cached);
+  if (hit !== undefined) return hit;
   if (failures < MAX_FAILURES) {
     // The child reads the file again; should it have changed since, the reply names the entry for what it read.
     const written = entry(file, transformOutOfProcess({ file, async }), stackHere(transform));

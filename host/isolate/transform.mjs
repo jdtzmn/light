@@ -23,7 +23,8 @@ const defaultCacheDir = () =>
       : (process.env.XDG_CACHE_HOME ?? path.join(os.homedir(), '.cache')),
     'light/vm-cache',
   );
-const CACHE_DIR = process.env.LIGHT_VM_CACHE ?? defaultCacheDir();
+// An empty or relative LIGHT_VM_CACHE counts as unset, as in lightd (src/lib.rs vm_cache_dir).
+const CACHE_DIR = path.isAbsolute(process.env.LIGHT_VM_CACHE ?? '') ? process.env.LIGHT_VM_CACHE : defaultCacheDir();
 fs.mkdirSync(CACHE_DIR, { recursive: true, mode: 0o700 });
 // Nothing else evicts entries, and every extension or Pi update leaves its old ones behind: an entry unused for
 // PRUNE_MS goes. A hit refreshes its mtime (cacheHit), at most once per TOUCH_MS, so a used entry stays and a read costs
@@ -73,15 +74,28 @@ export function cacheHit(entry) {
   return true;
 }
 
+// Bump when Light's own transform changes (options, post-processing) without a jiti bump: the cache outlives releases.
+export const TRANSFORM_FORMAT = 1;
+
+// The code of `entry` if the cache holds it, else undefined: another host's prune may remove it after the stat.
+export function readHit(entry) {
+  if (!cacheHit(entry)) return;
+  try {
+    return fs.readFileSync(entry, 'utf8');
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+}
+
 // Where the transform of this exact source lives in the cache. Keyed by content, so a reinstall or upgrade with
 // unchanged files starts warm. The transform reads the path for TypeScript (by extension), names the file's basename
 // in its inline source map, and inlines import.meta.url/dirname/filename as literals, so those sources keep the whole
 // path.
-export function cachePath(file, source, async) {
+export function cachePath(file, source, async, format = TRANSFORM_FORMAT) {
   const where = source.includes('import.meta') ? file : path.basename(file);
   const key = crypto
     .createHash('sha256')
-    .update(`jiti-babel ${JITI_VERSION}\0${async}\0${where}\0${source}`)
+    .update(`jiti-babel ${JITI_VERSION}\0${format}\0${async}\0${where}\0${source}`)
     .digest('hex');
   return path.join(CACHE_DIR, `${key}.js`);
 }
