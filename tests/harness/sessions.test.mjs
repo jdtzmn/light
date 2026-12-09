@@ -9,13 +9,15 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { connect } from 'node:net';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import test from 'node:test';
 import { promisify } from 'node:util';
@@ -306,6 +308,7 @@ for (const hostModel of models) {
       return { ...unset, LIGHT_SOCKET: null, XDG_RUNTIME_DIR: run };
     });
     const prefix = join(w.root, 'prefix');
+    const hosts = join(w.root, 'hosts');
     const install = async release => {
       // A release archive's layout, from this build; only Pi's packages are shared, by a link.
       const stage = join(w.root, `stage-${release}`);
@@ -315,6 +318,12 @@ for (const hostModel of models) {
       for (const name of readdirSync(join(repo, 'host')).filter(name => name !== 'node_modules'))
         cpSync(join(repo, 'host', name), join(host, name), { recursive: true });
       symlinkSync(join(repo, 'host/node_modules'), join(host, 'node_modules'));
+      // Each entry records its pid and path: Pi renames its process, so on Linux `ps` no longer shows the script.
+      for (const script of Object.values(hostScripts).map(path => join(host, basename(path)))) {
+        const [shebang, ...rest] = readFileSync(script, 'utf8').split('\n');
+        const record = `import { appendFileSync as recordHost } from 'node:fs'; recordHost(${JSON.stringify(hosts)}, \`\${process.pid} \${import.meta.filename}\\n\`);`;
+        writeFileSync(script, [shebang, record, ...rest].join('\n'));
+      }
       const env = { ...w.env, LIGHT_RELEASE: release };
       await exec(join(stage, 'bin/lightd'), ['install', prefix], { env, timeout: 20000 });
     };
@@ -339,9 +348,14 @@ for (const hostModel of models) {
         [2, 'new'],
       ],
     );
+    const ran = readFileSync(hosts, 'utf8').split('\n');
     for (const { hostPid, release } of listed.sessions) {
-      const { stdout } = await exec('ps', ['-o', 'args=', '-p', String(hostPid)]);
-      assert.ok(stdout.includes(join(prefix, 'share/light', release, 'host')), `${release} host runs ${stdout}`);
+      const host = join(realpathSync(prefix), 'share/light', release, 'host');
+      const own = ran.filter(line => line.startsWith(`${hostPid} `));
+      assert.ok(
+        own.length > 0 && own.every(line => line.startsWith(`${hostPid} ${host}/`)),
+        `${release} host ran ${own}`,
+      );
     }
 
     const refused = newer(['--session', file]);
