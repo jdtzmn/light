@@ -27,7 +27,7 @@ use std::{
 /// loads Pi (host/start-progress.mjs), which a cold first start of a new install needs well over this for.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 /// Shortens START_TIMEOUT, in milliseconds, so tests of a hung or slow start need not wait it out.
-const START_TIMEOUT_VAR: &str = "LIGHT_START_TIMEOUT_MS";
+const START_TIMEOUT_VAR: &str = "LIGHT_TEST_START_TIMEOUT_MS";
 /// However steadily it reports progress, a host that does not listen within this is reported.
 const START_LIMIT: Duration = Duration::from_secs(120);
 /// How long a session's spawn may wait on a running shard: a shared host answers between other sessions' work,

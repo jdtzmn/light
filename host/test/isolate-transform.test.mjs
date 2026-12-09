@@ -18,7 +18,7 @@ const env = (cacheDir, imports) => ({
   ...process.env,
   NODE_OPTIONS: '',
   LIGHT_VM_CACHE: cacheDir,
-  LIGHT_TRANSFORM_IDLE_MS: '1000', // the probe waits for the transform process to exit on this
+  LIGHT_TEST_TRANSFORM_IDLE_MS: '1000', // the probe waits for the transform process to exit on this
   PROBE_IMPORT: imports ? '1' : '',
 });
 

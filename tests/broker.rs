@@ -1729,7 +1729,7 @@ fn shard_reporting_progress_may_start_slower_than_the_start_timeout() {
         "shared",
         &[
             ("LIGHT_SHARED_HOST", cold.to_str().unwrap()),
-            ("LIGHT_START_TIMEOUT_MS", "2000"),
+            ("LIGHT_TEST_START_TIMEOUT_MS", "2000"),
         ],
     );
     // The spare shard reports its session program's loads for 4 s, twice the start timeout, then listens.
@@ -1744,7 +1744,7 @@ fn silent_shard_is_reported_after_the_start_timeout() {
         "worker",
         &[
             ("LIGHT_WORKER_HOST", silent.to_str().unwrap()),
-            ("LIGHT_START_TIMEOUT_MS", "2000"),
+            ("LIGHT_TEST_START_TIMEOUT_MS", "2000"),
         ],
     );
     let started = Instant::now();
@@ -1796,7 +1796,7 @@ fn a_shard_that_cannot_start_names_its_model_and_the_log() {
         "shared",
         &[
             ("LIGHT_SHARED_HOST", silent.to_str().unwrap()),
-            ("LIGHT_START_TIMEOUT_MS", "1000"),
+            ("LIGHT_TEST_START_TIMEOUT_MS", "1000"),
         ],
     );
     create_waiting(&daemon).output_until(b"light: could not launch Pi host: shared host did not start; see lightd.log");
