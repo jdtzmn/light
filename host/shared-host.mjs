@@ -29,7 +29,7 @@ const current = () => als.getStore();
 // Each session kills only its own bash commands; like extension isolation, it must be in place before Pi loads.
 const detachedChildren = installDetachedChildren(current);
 // Each session keeps the API providers its extensions register, through another's /reload.
-const apiProviders = installApiProviders(() => current()?.id);
+const apiProviders = installApiProviders(() => (current()?.id === undefined ? undefined : current()));
 // Extension isolation hooks Pi's unbundled extension loader, so it must be installed before anything imports Pi.
 const isolation = await installExtensionIsolation({
   sessionOf: () => current()?.id,
@@ -41,7 +41,7 @@ const { killTrackedDetachedChildren } = await import(patchFileUrl(PATCHES.tracke
 process.on('exit', () => als.exit(killTrackedDetachedChildren));
 // pi-ai registers its builtin API providers as it loads; loaded here, outside every session, they are the host's, which
 // each session's registry starts from.
-await import(patchFileUrl(PATCHES.apiProviderRegistry));
+await apiProviders.load();
 
 // LIGHT_SHARED_SESSION swaps in another per-session program (the broker tests' stub).
 const entry = process.env.LIGHT_SHARED_SESSION
@@ -419,7 +419,7 @@ function finish(state, code) {
     als.run(state, () => state.handle?.end?.());
   } catch {}
   detachedChildren.close(state);
-  apiProviders.close(state.id);
+  apiProviders.close(state);
   void Promise.resolve()
     .then(() => isolation.closeSession(state.id))
     .catch(() => {});

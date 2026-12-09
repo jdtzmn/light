@@ -35,17 +35,20 @@ test("shared: a session's /reload keeps the API providers another session regist
 
   await typeAndSubmit(a.tty, '/api-register a');
   await typeAndSubmit(b.tty, '/api-register b');
-  assert.deepEqual(await apis(a), ['light-test-a']);
-  assert.deepEqual(await apis(b), ['light-test-b']);
+  const before = await apis(a);
+  assert.deepEqual(before.test, ['light-test-a']);
+  assert.ok(before.builtins.includes('anthropic-messages'), `no builtins: ${before.builtins}`);
+  assert.deepEqual((await apis(b)).test, ['light-test-b']);
 
-  // Stock Pi's /reload resets the registry to pi-ai's builtins: b's own provider goes, a's stays.
+  // Stock Pi's /reload resets the registry to new instances of pi-ai's builtins: b's own provider goes; a keeps its
+  // own and its builtins, the very instances it had.
   await typeAndSubmit(b.tty, '/reload');
   await eventually('b reloaded', () => readFileSync(join(b.control, 'loads'), 'utf8') === 'load\nload\n' || undefined, {
     ms: 15000,
   });
   await b.tty.waitForScreen('b reloaded', screen => !has(screen, 'Reloading keybindings'), { ms: 15000 });
-  assert.deepEqual(await apis(b), []);
-  assert.deepEqual(await apis(a), ['light-test-a']);
+  assert.deepEqual(await apis(b), { test: [], builtins: before.builtins, sameBuiltin: false });
+  assert.deepEqual(await apis(a), { ...before, sameBuiltin: true });
   await typeAndSubmit(a.tty, 'fixture fast A1');
   await a.tty.waitForScreen('a answers', screen => has(screen, 'A1-complete'));
 });
