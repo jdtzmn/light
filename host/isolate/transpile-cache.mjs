@@ -98,7 +98,8 @@ export function formatOf(file) {
 // down. Any other failure (cannot start, exits) transforms that file in the host; after MAX_FAILURES failures in a
 // row the host transforms everything itself, as before #41. A relay worker that dies fails every request it holds,
 // as one failure.
-const IDLE_MS = 5000;
+// LIGHT_TRANSFORM_IDLE_MS shortens it for tests that wait for the relay to stop.
+const IDLE_MS = Number(process.env.LIGHT_TRANSFORM_IDLE_MS) || 5000;
 // pi-native.js (7 MB, billion-context) takes ~10 s on a loaded machine; allow 12 times that before giving up.
 const TRANSFORM_TIMEOUT_MS = 120_000;
 // A require() gives up on a relay that has not taken its request by then: one that cannot start, for instance.
