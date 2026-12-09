@@ -5,6 +5,7 @@
 //   name         what the patch changes, named in errors
 //   owner        the module that relies on it, named in errors
 //   file         path under Pi's dist/, or a directory ending in '/': the one .js file under it that holds head
+//   package      another package whose entry's directory `file` is under (default: Pi's dist/)
 //   head         text that occurs exactly once in the file, where preimage starts (default: preimage itself)
 //   preimage     the exact text replaced
 //   replacement  what replaces it
@@ -16,6 +17,9 @@ import fs from 'node:fs';
 import { registerHooks } from 'node:module';
 
 const EXTENSION_IMPORTER = 'host/isolate/extension-importer.mjs';
+const API_PROVIDERS = 'host/api-providers.mjs';
+const PI_AI = '@earendil-works/pi-ai';
+const SESSION_MAP = 'globalThis[Symbol.for("light.sessionMap")]()';
 
 const LOADER_HEAD = 'async function loadExtensionModule(extensionPath, cacheToken) {\n';
 const LOADER_PREIMAGE = `async function loadExtensionModule(extensionPath, cacheToken) {
@@ -161,6 +165,25 @@ function useExtensionCacheCwd(cwd) {
       SHELL_PREIMAGE.slice(SHELL_HEAD.length),
     policy: 'fail',
   },
+  // pi-ai's registry of API providers, and of its builtin ones, become per-session maps (host/api-providers.mjs).
+  apiProviderRegistry: {
+    name: 'apiProviderRegistry',
+    owner: API_PROVIDERS,
+    package: PI_AI,
+    file: 'compat.js',
+    preimage: 'const apiProviderRegistry = new Map();\n',
+    replacement: `const apiProviderRegistry = ${SESSION_MAP};\n`,
+    policy: 'fail',
+  },
+  builtinApiProviderInstances: {
+    name: 'builtinApiProviderInstances',
+    owner: API_PROVIDERS,
+    package: PI_AI,
+    file: 'compat.js',
+    preimage: 'const builtinApiProviderInstances = new Map();\n',
+    replacement: `const builtinApiProviderInstances = ${SESSION_MAP};\n`,
+    policy: 'fail',
+  },
 };
 
 // Pi's dist/ directory: the package's "import" entry (the only condition it exports) lives there.
@@ -169,6 +192,9 @@ export function piDistUrl() {
 }
 
 export function patchFileUrl(patch, dist = piDistUrl()) {
+  // shortcut: resolves the package from the host, which finds the one copy npm hoists for Pi; resolve it from Pi's
+  // own files if a lockfile ever nests a second copy.
+  if (patch.package) dist = new URL('./', import.meta.resolve(patch.package));
   return new URL(patch.file, dist).href;
 }
 
