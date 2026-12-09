@@ -893,6 +893,21 @@ fn reload_with_a_bad_config_fails_before_connecting() {
 }
 
 #[test]
+fn reload_says_when_the_spare_host_did_not_start() {
+    let broker = Broker::fixture();
+    let (_, output) = reload_against(
+        &broker,
+        &[],
+        json!({"op":"reload", "changed":{}, "left":{}, "spare":"spare host did not start: out of memory"}),
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "lightd: warning: spare host did not start: out of memory; see lightd.log\n"
+    );
+    code(output, 0);
+}
+
+#[test]
 fn reload_against_a_lightd_that_predates_it_says_to_restart() {
     let broker = Broker::fixture();
     let (_, output) = reload_against(&broker, &[], json!({"op":"error", "message":"unknown light operation"}));

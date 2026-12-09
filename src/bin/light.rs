@@ -171,6 +171,9 @@ fn reload_lines(reply: &Value) -> Vec<String> {
             "lightd: host.workerHeapMb {from} → {to} (applies to new worker hosts)"
         ));
     }
+    if let Some(warning) = reply["spare"].as_str() {
+        lines.push(format!("lightd: warning: {warning}; see lightd.log"));
+    }
     lines
 }
 

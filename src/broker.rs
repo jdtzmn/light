@@ -438,7 +438,7 @@ pub fn run() -> io::Result<()> {
         fail_when: std::env::var_os("LIGHT_TEST_FAIL_WHEN_EXISTS").map(PathBuf::from),
     };
     if broker.host.model == Model::Shared {
-        broker.start_spare();
+        let _ = broker.start_spare();
     }
     broker.event_loop()
 }
@@ -929,8 +929,9 @@ impl Broker {
         for shard in idle {
             self.shards.remove(&shard);
         }
-        if model == Model::Shared && !self.shards.values().any(|shard| shard.model() == Model::Shared) {
-            self.start_spare();
+        let mut spare = Ok(());
+        if model == Model::Shared && self.live_shared().next().is_none() {
+            spare = self.start_spare();
         }
         let mut left = serde_json::Map::new();
         for session in self.sessions.values().filter(|session| session.host_model != model) {
@@ -940,9 +941,17 @@ impl Broker {
         self.send(
             client,
             json!({"op":"reload","changed":changed,"left":left,"model":model.name(),
-                "sessionsPerHost":per_shard,"workerHeapMb":heap_mb}),
+                "sessionsPerHost":per_shard,"workerHeapMb":heap_mb,
+                "spare":spare.err().map(|error| format!("spare host did not start: {error}"))}),
         );
         Ok(())
+    }
+
+    /// The shared shards that still take sessions; a retiring one is on its way out and is not a spare.
+    fn live_shared(&self) -> impl Iterator<Item = &Shard> {
+        self.shards
+            .values()
+            .filter(|shard| shard.model() == Model::Shared && !shard.retiring())
     }
 
     fn load(&self, shard: ShardId) -> usize {
@@ -995,14 +1004,13 @@ impl Broker {
 
     /// Starts a shard ahead of demand, so the first session skips the shared host's load time. Without
     /// it, shards start on demand.
-    fn start_spare(&mut self) {
+    fn start_spare(&mut self) -> io::Result<()> {
         let shard = self.next_id();
-        match Shard::start(&self.host, self.runtime.0.join(format!("w{shard:x}"))) {
-            Ok(spare) => {
-                self.shards.insert(shard, spare);
-            }
-            Err(error) => eprintln!("lightd: spare shard did not start: {error}"),
-        }
+        let spare = Shard::start(&self.host, self.runtime.0.join(format!("w{shard:x}"))).inspect_err(|error| {
+            eprintln!("lightd: spare shard did not start: {error}");
+        })?;
+        self.shards.insert(shard, spare);
+        Ok(())
     }
 
     /// Spawns the sessions waiting on shards that have started listening, and connects those whose spawn
@@ -1453,15 +1461,11 @@ impl Broker {
                     && self
                         .shards
                         .get(&shard)
-                        .is_some_and(|shard| shard.model() == Model::Shared)
-                    && self
-                        .shards
-                        .values()
-                        .filter(|shard| shard.model() == Model::Shared)
-                        .count()
-                        == 1;
+                        .is_some_and(|shard| shard.model() == Model::Shared && !shard.retiring())
+                    && self.live_shared().count() == 1;
                 if self.load(shard) == 0 && !spare {
                     self.shards.remove(&shard);
+                    self.replace_spare();
                 }
             }
         }
@@ -1478,12 +1482,15 @@ impl Broker {
         for shard in &retired {
             self.shards.remove(shard);
         }
-        if !retired.is_empty()
-            && self.host.model == Model::Shared
-            && !self.shards.values().any(|shard| shard.model() == Model::Shared)
-            && !self.stopping
-        {
-            self.start_spare();
+        if !retired.is_empty() {
+            self.replace_spare();
+        }
+    }
+
+    /// The shared model has a shard ready for the next session: starts one when none that takes sessions is left.
+    fn replace_spare(&mut self) {
+        if self.host.model == Model::Shared && self.live_shared().next().is_none() && !self.stopping {
+            let _ = self.start_spare();
         }
     }
 

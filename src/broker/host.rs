@@ -102,7 +102,21 @@ impl Host {
                     )
                 })?,
         };
-        let heap_mb = env::var("LIGHT_WORKER_HEAP_MB").ok().and_then(|mb| mb.parse().ok());
+        let heap_mb = match env::var("LIGHT_WORKER_HEAP_MB") {
+            Err(env::VarError::NotPresent) => None,
+            value => Some(
+                value
+                    .ok()
+                    .and_then(|value| value.parse().ok())
+                    .filter(|&mb| mb > 0)
+                    .ok_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "LIGHT_WORKER_HEAP_MB must be a positive count",
+                        )
+                    })?,
+            ),
+        };
         // Before the scripts are found: an install waits for this, or this for the install.
         let release = hold_release()?;
         let mut host = Self::new(model, per_shard, heap_mb)?;
