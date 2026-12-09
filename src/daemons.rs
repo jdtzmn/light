@@ -5,8 +5,8 @@ use crate::install::flock;
 use crate::wire;
 use serde_json::{Value, json};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Seek, Write};
-use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
+use std::io::{self, Read, Seek};
+use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -16,6 +16,9 @@ use std::time::Duration;
 pub const ADMIN_OPS: [&str; 3] = ["list", "status", "kill"];
 /// How long a `light` waits on a lightd's connection before giving up on it.
 pub const TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a starting lightd waits on each other lightd's sessions. One starting beside it answers only once its
+/// own wait is over, so one slower than this counts as running.
+const STARTING: Duration = Duration::from_millis(300);
 
 /// lightd's log, beside its socket.
 pub fn log(socket: &Path) -> PathBuf {
@@ -74,8 +77,8 @@ pub fn ask(stream: &mut UnixStream, request: &Value) -> io::Result<Value> {
 
 /// Says the admin hello, or else this release's, to the lightd at `path`, returning the connection and the lightd's
 /// release, which those from before releases had sockets of their own do not name.
-pub fn hello(path: &Path, admin: bool) -> io::Result<(UnixStream, Option<String>)> {
-    let mut stream = connect(path, TIMEOUT)?;
+pub fn hello(path: &Path, admin: bool, timeout: Duration) -> io::Result<(UnixStream, Option<String>)> {
+    let mut stream = connect(path, timeout)?;
     let hello = ask(
         &mut stream,
         &json!({"op":"hello", "version":wire::VERSION, "admin":admin}),
@@ -90,8 +93,8 @@ pub fn hello(path: &Path, admin: bool) -> io::Result<(UnixStream, Option<String>
 }
 
 /// The sessions of the lightd at `path`, each named by an ID, and its release.
-pub fn list(path: &Path) -> io::Result<(Option<String>, Vec<Value>)> {
-    let (mut stream, release) = hello(path, true)?;
+pub fn list(path: &Path, timeout: Duration) -> io::Result<(Option<String>, Vec<Value>)> {
+    let (mut stream, release) = hello(path, true, timeout)?;
     let reply = ask(&mut stream, &json!({"op":"list"}))?;
     if reply["op"] == "error" {
         return Err(io::Error::other(format!("broker error: {}", reply["message"])));
@@ -131,10 +134,9 @@ impl Counter {
         Ok(text.trim().parse().unwrap_or(0))
     }
 
+    /// Overwrites the number in place, never truncating, so a lightd killed mid-write cannot leave the file empty.
     fn write(&mut self, number: u64) -> io::Result<()> {
-        self.0.set_len(0)?;
-        self.0.rewind()?;
-        self.0.write_all(format!("{number}\n").as_bytes())
+        self.0.write_all_at(format!("{number:020}\n").as_bytes(), 0)
     }
 }
 
@@ -157,7 +159,7 @@ pub fn numbered(dir: &Path) -> io::Result<u64> {
 pub fn renumber(own: &Path) -> io::Result<()> {
     let (mut running, mut highest) = (false, 0);
     for path in siblings(own) {
-        match list(&path) {
+        match list(&path, STARTING) {
             Ok((_, sessions)) => {
                 running = true;
                 highest = sessions
@@ -238,6 +240,22 @@ mod tests {
             name,
             cwd: Path::new(cwd),
         }
+    }
+
+    #[test]
+    fn the_counter_overwrites_its_number_in_place() {
+        let dir = std::env::temp_dir().join(format!("light-counter-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        // Written by an earlier build, without the padding.
+        fs::write(dir.join("numbers"), "41\n").unwrap();
+        assert_eq!(number(&dir).unwrap(), 42);
+        assert_eq!(
+            fs::read_to_string(dir.join("numbers")).unwrap(),
+            format!("{:020}\n", 42)
+        );
+        Counter::open(&dir).unwrap().write(0).unwrap();
+        assert_eq!(numbered(&dir).unwrap(), 0);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

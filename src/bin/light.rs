@@ -106,13 +106,25 @@ struct Daemon {
     sessions: Vec<Value>,
 }
 
-/// Every lightd in the socket's directory, ours first. One gone since its socket was made is skipped; one that fails
-/// to answer is reported and skipped, unless it is ours.
+/// Every lightd in the socket's directory, ours first, asked all at once so one that hangs delays the rest by its
+/// timeout at most. One gone since its socket was made is skipped; one that fails to answer is reported and skipped,
+/// unless it is ours.
 fn daemons() -> io::Result<Vec<Daemon>> {
     let own = socket_path()?;
+    let sockets: Vec<PathBuf> = std::iter::once(own.clone()).chain(daemons::siblings(&own)).collect();
+    let listed: Vec<_> = std::thread::scope(|scope| {
+        let asked: Vec<_> = sockets
+            .iter()
+            .map(|socket| scope.spawn(|| daemons::list(socket, daemons::TIMEOUT)))
+            .collect();
+        asked
+            .into_iter()
+            .map(|thread| thread.join().expect("list thread"))
+            .collect()
+    });
     let mut daemons = Vec::new();
-    for socket in std::iter::once(own.clone()).chain(daemons::siblings(&own)) {
-        let (release, mut sessions) = match daemons::list(&socket) {
+    for (socket, listed) in sockets.into_iter().zip(listed) {
+        let (release, mut sessions) = match listed {
             Ok(listed) => listed,
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) if socket == own => return Err(error),
@@ -163,7 +175,7 @@ fn control(op: &str, reference: &str) -> io::Result<Value> {
 fn send(path: &Path, admin: bool, request: &Value) -> io::Result<Value> {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        let (mut socket, _) = daemons::hello(path, admin)?;
+        let (mut socket, _) = daemons::hello(path, admin, daemons::TIMEOUT)?;
         if request["op"] == "kill" {
             socket.set_read_timeout(Some(KILL_TIMEOUT))?;
         }

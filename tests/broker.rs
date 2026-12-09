@@ -1,6 +1,6 @@
 // End-to-end tests: a real lightd on a private temp socket, hosting tests/fixtures/stub-host.mjs.
 use base64::{Engine, engine::general_purpose::STANDARD};
-use light::wire;
+use light::{daemons, wire};
 use serde_json::{Value, json};
 use std::fs::{self, DirBuilder, File};
 use std::io::{Read, Write};
@@ -186,6 +186,8 @@ impl Daemon {
             guest: true,
         };
         until("lightd socket", || UnixStream::connect(daemon.socket()).is_ok());
+        // A connection succeeds from the backlog before lightd serves; its hello reply says it does.
+        daemon.connect();
         daemon
     }
 
@@ -2600,6 +2602,35 @@ fn sessions_of_a_legacy_lightd_are_listed_and_numbered_past() {
     let table = new.light_text(&["ls"]);
     assert!(table.lines().nth(1).unwrap().ends_with("legacy"), "{table}");
     assert_eq!(new.light(&["status", "4"])["id"], "legacy-1");
+    pty.type_keys(b"exit 0\r");
+    assert!(finish(client).status.success());
+}
+
+#[test]
+fn lightds_beside_that_never_answer_hold_up_start_and_ls_by_one_timeout_at_most() {
+    let new = Daemon::absent("dedicated");
+    // Connections to these succeed from the backlog and then hear nothing, as from a lightd that is itself starting.
+    let _hung = ["light-0.8.sock", "light-0.9.sock"].map(|name| private_listener(&new.dir.join(name)));
+    let started = Instant::now();
+    let mut pty = Pty::open();
+    let client = pty.spawn(&new, &[], None);
+    pty.wait_for("ready size 77x22");
+    assert!(
+        started.elapsed() < daemons::TIMEOUT,
+        "start took {:?}",
+        started.elapsed()
+    );
+    let started = Instant::now();
+    let output = new.light_output(&["ls"]);
+    // Asked one after another, they would take twice the timeout.
+    assert!(
+        started.elapsed() < daemons::TIMEOUT * 8 / 5,
+        "ls took {:?}",
+        started.elapsed()
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(stderr.matches("light: skipped").count(), 2, "{stderr}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout).lines().count(), 2);
     pty.type_keys(b"exit 0\r");
     assert!(finish(client).status.success());
 }
