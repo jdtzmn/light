@@ -1,6 +1,6 @@
-// stub-shared-session.mjs after 12 s of loading a module a second: longer than lightd's 10 s start timeout
-// (src/broker/shard.rs), but the host reports each load (host/start-progress.mjs).
-for (let i = 0; i < 12; i++) {
+// stub-shared-session.mjs after 4 s of loading a module a second: longer than the 2 s start timeout the test sets
+// (LIGHT_START_TIMEOUT_MS, src/broker/shard.rs), but the host reports each load (host/start-progress.mjs).
+for (let i = 0; i < 4; i++) {
   await new Promise(resolve => setTimeout(resolve, 1000));
   await import(`data:text/javascript,export default ${i}`);
 }

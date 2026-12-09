@@ -26,6 +26,8 @@ use std::{
 /// A starting host that reports nothing for this long is taken as hung. The shared host reports progress while it
 /// loads Pi (host/start-progress.mjs), which a cold first start of a new install needs well over this for.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
+/// Shortens START_TIMEOUT, in milliseconds, so tests of a hung or slow start need not wait it out.
+const START_TIMEOUT_VAR: &str = "LIGHT_START_TIMEOUT_MS";
 /// However steadily it reports progress, a host that does not listen within this is reported.
 const START_LIMIT: Duration = Duration::from_secs(120);
 /// How long a session's spawn may wait on a running shard: a shared host answers between other sessions' work,
@@ -45,6 +47,8 @@ pub(super) struct Shard {
     pub ready: bool,
     model: Model,
     started: Instant,
+    /// How long it may report nothing before it is taken as hung.
+    timeout: Duration,
     deadline: Instant,
     lifeline: Option<PipeWriter>,
     /// A message per line the host writes to stdout while it starts.
@@ -121,6 +125,10 @@ impl Shard {
                 }
             })?;
         let started = Instant::now();
+        let timeout = std::env::var(START_TIMEOUT_VAR)
+            .ok()
+            .and_then(|millis| millis.parse().ok())
+            .map_or(START_TIMEOUT, Duration::from_millis);
         Ok(Self {
             child,
             reaped: false,
@@ -128,14 +136,15 @@ impl Shard {
             ready: false,
             model: host.model,
             started,
-            deadline: started + START_TIMEOUT,
+            timeout,
+            deadline: started + timeout,
             lifeline: Some(lifeline),
             progress,
             retiring,
         })
     }
 
-    /// Whether the shard listens yet; an error once it has reported no progress for START_TIMEOUT, or not
+    /// Whether the shard listens yet; an error once it has reported no progress for its start timeout, or not
     /// listened within START_LIMIT.
     pub fn poll(&mut self) -> io::Result<bool> {
         if self.ready || UnixStream::connect(&self.control).is_ok() {
@@ -144,7 +153,7 @@ impl Shard {
         }
         let now = Instant::now();
         if self.progress.try_iter().count() > 0 {
-            self.deadline = (now + START_TIMEOUT).min(self.started + START_LIMIT);
+            self.deadline = (now + self.timeout).min(self.started + START_LIMIT);
         }
         if now >= self.deadline {
             return Err(io::Error::other(format!(
