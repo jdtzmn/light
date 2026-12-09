@@ -144,10 +144,32 @@ for `light ls`, `kill`, `nap`, or `wake`.
 
 One `lightd` serves every project and terminal, and it starts with the settings of whichever `light` started it.
 That makes every `host.*` key a user-wide setting, so a project file cannot set them: `light` warns and ignores
-them there. Put them in your user file or the environment. A running `lightd` keeps its settings until it exits, so
-when you start a session, `light` warns if the running daemon's host model or sessions per shard differ from what
-your configuration asks for. (`host.workerHeapMb` is not reported by the daemon, so it is not compared.) Light
-does not cap how many sessions one `lightd` holds, so there is no such key.
+them there. Put them in your user file or the environment. A running `lightd` keeps its settings until it exits or
+you reload them, so when you start a session, `light` warns if the running daemon's host model or sessions per shard
+differ from what your configuration asks for. (`host.workerHeapMb` is not reported by the daemon, so it is not
+compared.) Light does not cap how many sessions one `lightd` holds, so there is no such key.
+
+### Reloading
+
+`light reload` reads the configuration the way a new session does (environment, then the user file) and sends the
+`host.*` values to the running `lightd`, which uses them for what it starts next, without ending any session:
+
+- New sessions are placed with the new `host.model` and `host.sessionsPerShard`, and new shards start with the new
+  `host.workerHeapMb`.
+- Running sessions stay on the hosts they have, and those hosts exit as their sessions end, as they always have. A new
+  session never joins a host of the old model, and `light ls` shows each session's own host model.
+- A session whose shard crashes is relaunched with the settings in force now.
+
+```console
+$ light reload
+lightd: host.model shared → dedicated (applies to new sessions; 12 sessions stay on shared hosts)
+```
+
+It prints `lightd: settings unchanged` when nothing differs, and `lightd is not running; nothing to reload` (without
+starting one) when there is no daemon. A mistake in the configuration fails the command and leaves `lightd`'s
+settings as they were. Reload replaces all three settings with what a launch from this terminal would start, so a
+setting you removed returns to its default, even one a hand-run `lightd` took from its own environment. It does not
+move running sessions, and nothing reloads on its own when a file changes.
 
 A mistake in a key Light knows (invalid JSON, a value of the wrong type, `host.model` set to something else, a
 count of 0) stops `light` before anything starts, with the file and key in the message. A key Light does not know

@@ -57,6 +57,15 @@ const SETTINGS: &[Setting] = &[
     },
 ];
 
+/// What lightd's hosts are started with: the resolved `host.*` settings.
+#[derive(Debug, PartialEq)]
+pub struct DaemonSettings {
+    pub model: String,
+    pub sessions_per_host: u64,
+    /// None leaves the host's own default.
+    pub worker_heap_mb: Option<u64>,
+}
+
 #[derive(Debug, Default)]
 pub struct Config {
     /// Values from the files, by variable name, as the variable would hold them.
@@ -91,6 +100,44 @@ impl Config {
             .iter()
             .filter(|(var, _)| env::var_os(var).is_none())
             .map(|(var, value)| (*var, value.as_str()))
+    }
+
+    /// The daemon-wide settings a `lightd` started now would run with, as `light reload` sends them. An
+    /// environment variable's mistake is an error here as in the files, since lightd would refuse it too.
+    pub fn daemon(&self) -> io::Result<DaemonSettings> {
+        let invalid = |setting: &Setting| {
+            let kind = setting.kind;
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{} must be {}", setting.var, kind.expected()),
+            )
+        };
+        let value = |key: &str| {
+            let setting = SETTINGS.iter().find(|setting| setting.key == key).unwrap();
+            self.get(setting.var).map(|text| (setting, text))
+        };
+        let model = match value("model") {
+            Some((setting, text)) => MODELS
+                .contains(&text.as_str())
+                .then_some(text)
+                .ok_or_else(|| invalid(setting))?,
+            None => "dedicated".into(),
+        };
+        let count = |key: &str| {
+            value(key)
+                .map(|(setting, text)| {
+                    text.parse::<u64>()
+                        .ok()
+                        .filter(|&count| count > 0)
+                        .ok_or_else(|| invalid(setting))
+                })
+                .transpose()
+        };
+        Ok(DaemonSettings {
+            sessions_per_host: count("sessionsPerShard")?.unwrap_or(default_sessions_per_host(&model) as u64),
+            worker_heap_mb: count("workerHeapMb")?,
+            model,
+        })
     }
 
     fn merge(&mut self, path: &Path, project: bool) -> io::Result<()> {
@@ -211,6 +258,28 @@ mod tests {
         assert_eq!(config.vars["LIGHT_SESSIONS_PER_HOST"], "7");
         assert_eq!(config.vars["LIGHT_WORKER_HEAP_MB"], "512");
         assert!(config.warnings.is_empty());
+    }
+
+    #[test]
+    fn daemon_settings_are_the_resolved_ones_with_defaults() {
+        let config = files(r#"{"host":{"model":"worker","workerHeapMb":512}}"#, "{}").unwrap();
+        assert_eq!(
+            config.daemon().unwrap(),
+            DaemonSettings {
+                model: "worker".into(),
+                sessions_per_host: 5,
+                worker_heap_mb: Some(512)
+            }
+        );
+        let config = files("{}", "{}").unwrap();
+        assert_eq!(
+            config.daemon().unwrap(),
+            DaemonSettings {
+                model: "dedicated".into(),
+                sessions_per_host: 5,
+                worker_heap_mb: None
+            }
+        );
     }
 
     #[test]
