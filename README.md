@@ -25,7 +25,7 @@ unchanged, and parity tests compare it cell by cell against plain `pi`.
 
 ## Install
 
-Light needs Node 24.8 or newer at runtime, on `PATH` or set in `LIGHT_NODE`. Node 24 (24.16.0) is the tested baseline; CI also runs the tests on Node 26 on Linux.
+Light needs Node 24.8 or newer at runtime, on `PATH` or set in `LIGHT_NODE`. Node 24 (24.16.0) is the tested baseline; CI runs the tests on Linux for every PR, and on macOS and Node 26 (Linux) in a nightly run and on PRs labelled `macos`.
 
 **From a release** (macOS arm64/x86_64, Linux x86_64/arm64), installed into `~/.local` (override with `PREFIX`):
 

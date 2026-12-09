@@ -2,20 +2,31 @@ name: CI
 
 on:
   pull_request:
+    # labeled: the `macos` label adds the macOS job to a PR.
+    types: [opened, synchronize, reopened, labeled]
   push:
     branches: [main]
+  schedule:
+    - cron: "17 7 * * *"
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # The nightly run must not queue behind, or replace, a main push run. Adding an unrelated label runs nothing, so it
+  # gets its own group instead of cancelling the PR's run in progress.
+  group: >-
+    ci-${{ github.event_name == 'schedule' && 'nightly'
+    || (github.event.action == 'labeled' && github.event.label.name != 'macos') && github.run_id
+    || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   lint:
+    # Only the `macos` label is worth a run; other labels skip lint, and with it the test job.
+    if: github.event.action != 'labeled' || github.event.label.name == 'macos'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -30,6 +41,8 @@ jobs:
       - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
       - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # shellcheck is preinstalled on the Ubuntu image; go install verifies these against the Go checksum database.
       - run: |
           go install mvdan.cc/sh/v3/cmd/shfmt@v3.15.0
@@ -40,19 +53,25 @@ jobs:
       - run: python3 -m unittest discover -s benchmarks
 
   test:
+    # Lint is ~1 min; a red lint does not buy the test matrix.
+    needs: lint
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, ubuntu-24.04]
-        node: [24.16.0]
-        include:
-          # Homebrew's current node; Linux only to keep macOS minutes down.
-          - os: ubuntu-24.04
-            node: 26
+        # Linux every time (PRs and main pushes: cargo, host and real-Pi session tests).
+        # macOS minutes cost 10x, so macOS runs nightly and on PRs labelled `macos`, not on every push.
+        # The nightly run adds Homebrew's current node, Linux only.
+        include: >-
+          ${{ fromJSON(
+          github.event_name == 'schedule'
+          && '[{"os":"macos-15","node":"24.16.0"},{"os":"ubuntu-24.04","node":"24.16.0"},{"os":"ubuntu-24.04","node":"26"}]'
+          || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'macos'))
+          && '[{"os":"macos-15","node":"24.16.0"},{"os":"ubuntu-24.04","node":"24.16.0"}]'
+          || '[{"os":"ubuntu-24.04","node":"24.16.0"}]') }}
     name: test (${{ matrix.os }}, node ${{ matrix.node }})
     runs-on: ${{ matrix.os }}
     # A hung test should fail fast rather than run to GitHub's six-hour default.
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -64,6 +83,8 @@ jobs:
             tests/harness/package-lock.json
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # The host tests and the Rust tests' stub provider import Pi from tests/harness/node_modules.
       - run: npm ci
         working-directory: tests/harness
