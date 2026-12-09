@@ -35,22 +35,32 @@ jobs:
           name: dist-${{ matrix.os }}
           path: dist/*.tar.gz*
           if-no-files-found: error
-      # The latest release but this one, which the test upgrades from while a session runs on it.
+      # The highest release before this one, which the test upgrades from while a session runs on it; none, or none
+      # built for this target, skips the upgrade.
       - name: Download the previous release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
-          previous=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --json tagName \
-            --jq "[.[].tagName | select(. != \"v$version\")][0]")
+          previous=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 1000 --json tagName \
+            --jq '.[].tagName' | node scripts/previous-release.mjs "$version")
           archive=$(basename dist/*.tar.gz .tar.gz)
           target=${archive#"light-$version-"}
-          gh release download "$previous" --repo "$GITHUB_REPOSITORY" --dir previous \
-            --pattern "light-${previous#v}-$target.tar.gz*"
-          cd previous && shasum -a 256 -c ./*.sha256
+          name="light-${previous#v}-$target.tar.gz"
+          mkdir previous
+          if [ -z "$previous" ]; then
+            echo "::notice::No release before $version: the archive test skips the upgrade"
+          elif ! gh release view "$previous" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' |
+            grep -qxF "$name"; then
+            echo "::notice::$previous has no $name: the archive test skips the upgrade"
+          else
+            gh release download "$previous" --repo "$GITHUB_REPOSITORY" --dir previous --pattern "$name*"
+            (cd previous && shasum -a 256 -c ./*.sha256)
+          fi
       - name: Test the archive end to end
         run: |
           npm ci --prefix tests/harness
+          shopt -s nullglob
           node tests/real-extensions/packaged.mjs dist/*.tar.gz previous/*.tar.gz
 
   release:
