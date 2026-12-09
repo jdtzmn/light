@@ -20,7 +20,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { connect } from 'node:net';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { model, provider } from '../fixtures/provider.mjs';
@@ -126,13 +126,13 @@ function sandbox(prefix, root, env) {
   const run = join(root, 'run');
   const tmp = join(root, 'tmp');
   for (const path of [agent, project, control, run, tmp]) mkdirSync(path, { recursive: true, mode: 0o700 });
-  // Records the host script of each session that loads it, a line each: the one place the host's own arguments
-  // still show.
+  // Records the host script of each session that loads it, a line each, with the label `open` gave the session: the
+  // one place the host's own arguments still show.
   const probe = join(root, 'probe.mjs');
   const argv = join(root, 'argv.jsonl');
   writeFileSync(
     probe,
-    `import { appendFileSync } from 'node:fs';\nexport default () => appendFileSync(${JSON.stringify(argv)}, JSON.stringify(process.argv) + '\\n');\n`,
+    `import { appendFileSync } from 'node:fs';\nexport default () => appendFileSync(${JSON.stringify(argv)}, JSON.stringify([process.env.PROBE_LABEL, process.argv[1]]) + '\\n');\n`,
   );
   writeFileSync(
     join(agent, 'settings.json'),
@@ -164,14 +164,17 @@ function sandbox(prefix, root, env) {
     project,
     run,
     tmp,
-    // The host script of each session, in the order they started.
+    // The host script of each session, by its label.
     hosts: () =>
-      readFileSync(argv, 'utf8')
-        .trim()
-        .split('\n')
-        .map(line => JSON.parse(line)[1]),
+      Object.fromEntries(
+        readFileSync(argv, 'utf8')
+          .trim()
+          .split('\n')
+          .map(line => JSON.parse(line)),
+      ),
     cli: async (...args) => (await exec(light, args, { env, cwd: project, timeout: 20000 })).stdout,
-    open: () => terminal(light, [], { cwd: project, env }),
+    // A session labelled `label`, which its host passes on to Pi; `extra` adds to the environment.
+    open: (label, extra = {}) => terminal(light, [], { cwd: project, env: { ...env, ...extra, PROBE_LABEL: label } }),
   };
 }
 
@@ -188,7 +191,7 @@ async function session(prefix, root, hostModel) {
     LIGHT_SOCKET: join(run, `light-${release}.sock`),
     ...(hostModel === 'dedicated' ? {} : { LIGHT_HOST_MODEL: hostModel }),
   });
-  const tty = open();
+  const tty = open('session');
   try {
     await timed(`${hostModel}: lightd and Pi start`, () => shows(tty, 'FIXTURE-READY'));
     await timed(`${hostModel}: fixture turn`, () => turn(tty, 'Packaged'));
@@ -199,7 +202,7 @@ async function session(prefix, root, hostModel) {
     assert.equal(sessions[0].model, hostModel);
 
     // The dedicated host's script, or the Pi CLI that the shared host gives each session as its argv.
-    const [host] = hosts();
+    const host = hosts().session;
     assert.ok(
       host.startsWith(join(prefix, 'share/light', release, 'host/')),
       `the host comes from the prefix: ${host}`,
@@ -287,24 +290,28 @@ async function upgrade(previous, root) {
   const run = join(root, 'run');
   // No LIGHT_SOCKET: each release's light finds its own socket, and this one the other's, in XDG_RUNTIME_DIR.
   const { hosts, cli, open } = sandbox(prefix, root, { XDG_RUNTIME_DIR: run });
+  // The previous release's light is also pinned to its socket there, so even one that ignored XDG_RUNTIME_DIR could
+  // not reach the user's own lightd; this release's `light`, which does the listing and killing, sees only `run`.
+  const pinned = join(run, 'light', old === 'host' ? 'light.sock' : `light-${old}.sock`);
   const ttys = [];
   try {
-    const before = open();
+    const before = open('before', { LIGHT_SOCKET: pinned });
     ttys.push(before);
     await timed('upgrade: the previous release starts a session', () => shows(before, 'FIXTURE-READY'));
     await turn(before, 'Before');
+    assert.ok(existsSync(pinned), `the previous release's lightd listens at ${pinned}`);
 
     assert.equal(await timed('upgrade: install this release', () => install(archive, root, prefix)), release);
     assert.ok(existsSync(host(old)), `the running release keeps its host files: ${readdirSync(share)}`);
-    const after = open();
+    const after = open('after');
     ttys.push(after);
     await timed('upgrade: this release starts a session beside it', () => shows(after, 'FIXTURE-READY'));
     await turn(after, 'After');
     await turn(before, 'During');
 
-    const [first, second] = hosts();
-    assert.ok(first.startsWith(`${host(old)}/`), `the previous release's session runs its host: ${first}`);
-    assert.ok(second.startsWith(`${host(release)}/`), `this release's session runs its host: ${second}`);
+    const { before: first, after: second } = hosts();
+    assert.ok(first?.startsWith(`${host(old)}/`), `the previous release's session runs its host: ${first}`);
+    assert.ok(second?.startsWith(`${host(release)}/`), `this release's session runs its host: ${second}`);
     const { sessions } = JSON.parse(await cli('ls', '--json'));
     assert.deepEqual(
       sessions.map(session => [session.number, session.release]),
@@ -371,7 +378,13 @@ try {
     return prefix;
   });
   for (const hostModel of ['dedicated', 'shared']) await session(prefix, join(root, hostModel), hostModel);
-  if (process.argv[3]) await upgrade(resolve(process.argv[3]), join(root, 'upgrade'));
+  if (process.argv[3]) {
+    const previous = resolve(process.argv[3]);
+    await upgrade(previous, join(root, 'upgrade')).catch(error => {
+      error.message = `upgrading from ${basename(previous)}: ${error.message}`;
+      throw error;
+    });
+  }
   log('passed');
 } finally {
   await timed('cleanup', async () => {
