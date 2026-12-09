@@ -96,7 +96,8 @@ fn legacy_daemon_running(bin: &Path) -> bool {
         argv0.file_name().is_some_and(|base| *base == *name)
             && argv0
                 .parent()
-                .is_none_or(|dir| !dir.is_absolute() || fs::canonicalize(dir).is_ok_and(|dir| dir == bin))
+                // One that cannot be resolved may be this prefix's, so it counts.
+                .is_none_or(|dir| !dir.is_absolute() || fs::canonicalize(dir).ok().is_none_or(|dir| dir == bin))
     };
     // Not pgrep: on macOS it never matches its own ancestors, and an install can run under a lightd. Not
     // `comm`: Linux truncates it to 15 bytes. argv[0] may hold spaces, so any space-ended prefix of the command

@@ -363,6 +363,8 @@ enum Legacy {
     Installing,
     /// Run by name from PATH.
     ByName,
+    /// Run from a bin since removed, which cannot be told from this prefix's.
+    Removed,
 }
 
 /// Whether the flat share/light/host of releases before versioned directories survives an install beside `legacy`.
@@ -371,7 +373,7 @@ fn legacy(scratch: &Scratch, legacy: Legacy) -> bool {
     fs::create_dir_all(&flat).unwrap();
     fs::write(flat.join("light-host.mjs"), "").unwrap();
     let bin = match legacy {
-        Legacy::Elsewhere | Legacy::ByName => scratch.0.join("elsewhere/bin"),
+        Legacy::Elsewhere | Legacy::ByName | Legacy::Removed => scratch.0.join("elsewhere/bin"),
         _ => scratch.prefix().join("bin"),
     };
     fs::create_dir_all(&bin).unwrap();
@@ -403,6 +405,9 @@ fn legacy(scratch: &Scratch, legacy: Legacy) -> bool {
                 .stdin(Stdio::piped())
                 .spawn();
             running = Some(child.unwrap());
+            if let Legacy::Removed = legacy {
+                fs::remove_dir_all(&bin).unwrap();
+            }
             scratch.install_with("1.0", &scratch.daemon_name()).0
         }
     };
@@ -430,6 +435,10 @@ fn an_upgrade_from_the_flat_layout_removes_it_once_no_lightd_of_the_prefix_runs(
     assert!(
         legacy(&Scratch::new(), Legacy::ByName),
         "kept for a lightd run from PATH, maybe this prefix's"
+    );
+    assert!(
+        legacy(&Scratch::new(), Legacy::Removed),
+        "kept for a lightd whose bin cannot be resolved"
     );
 }
 
