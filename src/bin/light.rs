@@ -198,8 +198,10 @@ fn opens_a_saved_session(arg: &str) -> bool {
 /// lightds from before releases shared session-file claims (#94) neither take part in them nor are checked by them.
 fn warn_of_unchecked_lightds() {
     let Ok(own) = socket_path() else { return };
-    for socket in daemons::siblings(&own) {
-        if let Ok((None, _)) = daemons::list(&socket, daemons::TIMEOUT) {
+    let siblings = daemons::siblings(&own);
+    let listed = daemons::each(&siblings, |socket| daemons::list(socket, daemons::TIMEOUT));
+    for (socket, listed) in siblings.iter().zip(listed) {
+        if let Ok((None, _)) = listed {
             eprintln!(
                 "light: the lightd at {} is from an older Light release; a session file open there can be opened here too",
                 socket.display()
@@ -220,16 +222,7 @@ struct Daemon {
 fn daemons() -> io::Result<Vec<Daemon>> {
     let own = socket_path()?;
     let sockets: Vec<PathBuf> = std::iter::once(own.clone()).chain(daemons::siblings(&own)).collect();
-    let listed: Vec<_> = std::thread::scope(|scope| {
-        let asked: Vec<_> = sockets
-            .iter()
-            .map(|socket| scope.spawn(|| daemons::list(socket, daemons::TIMEOUT)))
-            .collect();
-        asked
-            .into_iter()
-            .map(|thread| thread.join().expect("list thread"))
-            .collect()
-    });
+    let listed = daemons::each(&sockets, |socket| daemons::list(socket, daemons::TIMEOUT));
     let mut daemons = Vec::new();
     for (socket, listed) in sockets.into_iter().zip(listed) {
         let (release, mut sessions) = match listed {

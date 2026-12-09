@@ -9,7 +9,7 @@ use std::io::{self, Read, Seek};
 use std::os::unix::fs::{DirBuilderExt, FileExt, FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// What a lightd serves after an admin hello (`{"op":"hello","version":N,"admin":true}`), whatever version N is.
 /// Frozen across releases: later ones may add ops and fields, never change these. Its hello reply carries `release`.
@@ -19,6 +19,10 @@ pub const TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a starting lightd waits on each other lightd's sessions. One starting beside it answers only once its
 /// own wait is over, so one slower than this counts as running.
 const STARTING: Duration = Duration::from_millis(300);
+/// How long a lightd waits on the others to name the session that has a session file open: well inside the host's
+/// wait for its claim (CLAIM_TIMEOUT in host/session-claim.mjs), however many of them hang. A claim none answers is
+/// refused while the file stays held.
+const OWNER_BUDGET: Duration = Duration::from_secs(3);
 
 /// lightd's log, beside its socket.
 pub fn log(socket: &Path) -> PathBuf {
@@ -193,6 +197,17 @@ impl Drop for Held {
     }
 }
 
+/// Where a session file is, however it was spelled: resolved, or its directory resolved when Pi has not created it
+/// yet. Frozen across releases with `claim`, which names claim files by it.
+pub fn canonical(file: &Path) -> PathBuf {
+    file.canonicalize().unwrap_or_else(|_| {
+        file.parent()
+            .and_then(|parent| parent.canonicalize().ok())
+            .zip(file.file_name())
+            .map_or_else(|| file.to_owned(), |(parent, name)| parent.join(name))
+    })
+}
+
 /// The claim file for `file`, a canonical path, in `<socket directory>/claims`: the FNV-1a 128-bit hash of its
 /// bytes, in hex. Frozen across releases, as the claims of every release's lightd must meet there.
 pub fn claim(own: &Path, file: &Path) -> PathBuf {
@@ -251,13 +266,34 @@ fn lock(path: &Path) -> io::Result<Option<File>> {
     }
 }
 
-/// The session that has `file` open in another lightd beside the one at `own`, as `(number, id)`.
+/// The session that has `file` open in another lightd beside the one at `own`, as `(number, id)`. The lightds are
+/// asked at once and given OWNER_BUDGET between them; one that has not answered by then names nobody.
 pub fn owner(own: &Path, file: &Path) -> Option<(u64, String)> {
-    siblings(own).iter().find_map(|path| {
-        let (mut stream, _) = hello(path, true, TIMEOUT).ok()?;
+    let deadline = Instant::now() + OWNER_BUDGET;
+    each(&siblings(own), |path| {
+        let (mut stream, _) = hello(path, true, OWNER_BUDGET).ok()?;
+        let left = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|left| !left.is_zero())?;
+        stream.set_read_timeout(Some(left)).ok()?;
+        stream.set_write_timeout(Some(left)).ok()?;
         let reply = ask(&mut stream, &json!({"op":"owner","file":file})).ok()?;
         let owner = &reply["owner"];
         Some((owner["number"].as_u64()?, owner["id"].as_str()?.to_string()))
+    })
+    .into_iter()
+    .flatten()
+    .next()
+}
+
+/// `ask` of each of `paths` at once, so one that hangs holds up the rest by its own timeout at most; in their order.
+pub fn each<T: Send>(paths: &[PathBuf], ask: impl Fn(&Path) -> T + Sync) -> Vec<T> {
+    std::thread::scope(|scope| {
+        let asked: Vec<_> = paths.iter().map(|path| scope.spawn(|| ask(path))).collect();
+        asked
+            .into_iter()
+            .map(|thread| thread.join().expect("asking thread"))
+            .collect()
     })
 }
 
@@ -316,6 +352,7 @@ pub fn resolve(reference: &str, sessions: &[Named], taken: impl Fn(u64) -> bool)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::ffi::OsStrExt;
 
     #[test]
     fn a_held_session_file_is_refused_until_dropped() {
@@ -340,6 +377,39 @@ mod tests {
             number,
             name,
             cwd: Path::new(cwd),
+        }
+    }
+
+    /// Every release's lightd must name a session file's claim file alike, or two of them could both write it.
+    #[test]
+    fn claim_files_are_named_alike_in_every_release() {
+        let dir = std::env::temp_dir().join(format!("light-claims-{}", std::process::id()));
+        fs::create_dir_all(dir.join("real")).unwrap();
+        std::os::unix::fs::symlink("real", dir.join("link")).unwrap();
+        fs::write(dir.join("real/open.jsonl"), "").unwrap();
+        let real = dir.canonicalize().unwrap().join("real");
+        // Resolved through links, and by its directory before Pi has made it.
+        assert_eq!(canonical(&dir.join("link/open.jsonl")), real.join("open.jsonl"));
+        assert_eq!(canonical(&dir.join("link/./new.jsonl")), real.join("new.jsonl"));
+        assert_eq!(
+            canonical(Path::new("/no/such/dir/x.jsonl")),
+            Path::new("/no/such/dir/x.jsonl")
+        );
+        fs::remove_dir_all(&dir).unwrap();
+
+        // FNV-1a 128 of the path's bytes, e.g. "a" is d228cb696f1a8caf78912b704e4a8964.
+        let own = Path::new("/run/light/light-1.0.sock");
+        let named = |file: &[u8]| claim(own, Path::new(std::ffi::OsStr::from_bytes(file)));
+        for (file, name) in [
+            (&b"a"[..], "d228cb696f1a8caf78912b704e4a8964"),
+            (
+                b"/Users/me/.pi/agent/sessions/--Users-me-src--/2026-12-09T05-00-00-000Z_0b5c.jsonl",
+                "be3c4ce440429333adaa37dab643e57e",
+            ),
+            ("\u{e9}/sess.jsonl".as_bytes(), "18d56c21f143a4657097b14f5cebe908"),
+            (b"/tmp/a\xffb.jsonl", "389a13df8fd7a77cb41c4b14426b4de2"),
+        ] {
+            assert_eq!(named(file), Path::new("/run/light/claims").join(name));
         }
     }
 

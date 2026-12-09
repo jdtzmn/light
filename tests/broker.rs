@@ -2607,7 +2607,9 @@ fn a_failing_test_leaves_nothing_running() {
         dir = daemon.dir.clone();
         let pty = Pty::open();
         let light = Path::new(env!("CARGO_BIN_EXE_light"));
-        client = Some(pty.spawn_light(light, &daemon, &[], None, &[("STUB_HANG_ON_QUIT", "1")]));
+        let hang = daemon.dir.join("quit");
+        let hang = [("STUB_HANG_ON_QUIT", hang.to_str().unwrap())];
+        client = Some(pty.spawn_light(light, &daemon, &[], None, &hang));
         pty.wait_for("ready size 77x22");
         started = mentioning(&daemon.dir);
         let lightd = daemon.pid().unwrap() as u64;
@@ -2630,14 +2632,16 @@ fn a_stopping_lightd_keeps_its_session_files_until_its_hosts_exit() {
     let file = file.to_str().unwrap();
     // The shared host hangs at the quit, so it misses the kill after the quit deadline too, and only a second stop
     // ends it.
-    let (_on_old, _, _) = old.create(&["--session", file], json!({"STUB_HANG_ON_QUIT":"1"}), 80, 24);
+    let quit = new.dir.join("quit");
+    let (_on_old, _, _) = old.create(&["--session", file], json!({"STUB_HANG_ON_QUIT":quit}), 80, 24);
     let pid = old.child.as_ref().unwrap().id() as libc::pid_t;
     unsafe { libc::kill(pid, libc::SIGTERM) };
-    until("the older lightd stopping", || {
-        let mut conn = old.connect();
-        conn.send(json!({"op":"create", "cwd":old.dir, "env":{}, "argv":[], "cols":80, "rows":24}));
-        conn.next() == json!({"op":"error", "message":wire::STOPPING})
-    });
+    // lightd asks its sessions to quit once it is stopping.
+    until("the older lightd stopping", || quit.exists());
+    assert_eq!(
+        old.request(json!({"op":"create", "cwd":old.dir, "env":{}, "argv":[], "cols":80, "rows":24})),
+        json!({"op":"error", "message":wire::STOPPING})
+    );
     // Nor does `light` open a session there: it tries until lightd should have exited, then says why it could not.
     let output = finish(Pty::open().spawn(&old, &["--session", file], None));
     assert_eq!(output.status.code(), Some(1));
@@ -2654,6 +2658,24 @@ fn a_stopping_lightd_keeps_its_session_files_until_its_hosts_exit() {
     old.child.take().unwrap().wait().unwrap();
     resuming.input(&format!("claim {file}\r"));
     resuming.output_until(b"verdict none");
+}
+
+/// The host waits 15 s for a claim's verdict and then writes anyway, so lightds beside that never answer must not
+/// hold the verdict up that long, however many there are.
+#[test]
+fn a_claim_the_lightds_beside_never_answer_is_refused_in_good_time() {
+    let daemon = Daemon::start("dedicated");
+    let _hung = ["light-0.8.sock", "light-0.9.sock"].map(|name| private_listener(&daemon.dir.join(name)));
+    let file = daemon.dir.join("open.jsonl");
+    fs::write(&file, "").unwrap();
+    // Held by another lightd, which neither of these names.
+    let _held = daemons::hold(&daemon.dir.join("light-0.7.sock"), daemons::canonical(&file)).unwrap();
+    let (mut conn, _, _) = daemon.create(&[], json!({}), 80, 24);
+    let started = Instant::now();
+    conn.input(&format!("claim {}\r", file.display()));
+    conn.output_until(b"verdict unnamed");
+    // Asked one after another, they would take twice the 5 s a light waits on a lightd.
+    assert!(started.elapsed() < Duration::from_secs(6), "{:?}", started.elapsed());
 }
 
 #[test]

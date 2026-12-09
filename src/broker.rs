@@ -1368,7 +1368,7 @@ impl Broker {
     /// is told which one; if it opened it as it started, its client is refused and it ends (its host exits on hearing
     /// the owner). Another lightd's session is found by asking the lightds beside this one, off the event loop.
     fn claim(&mut self, slot: SessionId, claim: Claim, ask: bool) {
-        let file = canonical(&claim.file);
+        let file = daemons::canonical(&claim.file);
         if let Some(owner) = self.holder(&file, Some(slot)) {
             return self.refuse_claim(slot, claim, Some(owner));
         }
@@ -1418,7 +1418,12 @@ impl Broker {
     fn holder(&self, file: &Path, except: Option<SessionId>) -> Option<(u64, String)> {
         self.sessions
             .iter()
-            .find(|&(&other, session)| Some(other) != except && session.files.iter().any(|held| held.file == file))
+            .find(|&(&other, session)| {
+                Some(other) != except
+                    // A dedicated host whose terminal closed writes no more, though its files go only later this tick.
+                    && !(session.pty_closed && matches!(session.term, Term::Pty { .. }))
+                    && session.files.iter().any(|held| held.file == file)
+            })
             .map(|(_, session)| (session.number, session.id.clone()))
     }
 
@@ -1634,17 +1639,6 @@ fn launch_error(error: &io::Error) -> String {
     } else {
         format!("could not launch Pi host: {error}")
     }
-}
-
-/// Where a session file is, however it was spelled: resolved, or its directory resolved when Pi has not created it
-/// yet.
-fn canonical(file: &Path) -> PathBuf {
-    file.canonicalize().unwrap_or_else(|_| {
-        file.parent()
-            .and_then(|parent| parent.canonicalize().ok())
-            .zip(file.file_name())
-            .map_or_else(|| file.to_owned(), |(parent, name)| parent.join(name))
-    })
 }
 
 /// Pi's session display name, from the last `--name NAME` or `-n NAME` before any `--`.
