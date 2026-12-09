@@ -30,7 +30,7 @@ test('the same file at two paths is transformed once, unless it reads import.met
       env: { ...process.env, NODE_OPTIONS: '', LIGHT_VM_CACHE: cache },
     });
     const entries = fs.readdirSync(cache).map(name => fs.readFileSync(path.join(cache, name), 'utf8'));
-    assert.equal(entries.filter(code => code.includes('42')).length, 1);
+    assert.equal(entries.filter(code => code.includes('exports.answer')).length, 1);
     // import.meta.url is inlined as each file's own URL.
     const metas = entries.filter(code => code.includes('where'));
     assert.equal(metas.length, 2);
