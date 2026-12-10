@@ -48,8 +48,8 @@ test('demotion: a session that froze others past the limit moves once nothing is
   const { host, start } = await setup(t, { LIGHT_TEST_HARM_LIMIT: '1' });
   const b = await start('b');
   const a = await start('a');
-  await typeAndSubmit(a, '/spin sync 1500');
-  // Something typed is not a turn boundary: it would be lost.
+  await typeAndSubmit(a, '/spin typed 1500');
+  // Something typed is not a turn boundary: it would be lost. The stall starts once it is in the editor.
   a.write('draft');
   await a.waitForScreen('draft typed', screen => has(screen, 'draft'));
   await eventually('stall logged', () => /event loop blocked .* in session a/.test(host.stderr()));

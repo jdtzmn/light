@@ -1,10 +1,10 @@
 // Test extension: `/spin <how> [ms]` holds the event loop (a minute by default), as a stuck extension would, from the
 // handler itself (sync), a microtask, a tick, a timer, an immediate, a process listener (which the host wraps), or the
-// continuation of an await; submitting `spin-input` holds it from an input handler, and `confirm-input` waits there on
-// a confirm dialog. `/spin returning` spins in a timer until the host's cut hook has run, then returns, unless the
-// termination the hook sent lands first; `/spin swallow` spins in a timer, making a call after the hook's first answer,
-// which takes the termination that answer sent; `/spin report` (in any session) shows whether `returning` returned and
-// how often the hook ran.
+// continuation of an await, or a timer once something is typed (`typed`); submitting `spin-input` holds it from an
+// input handler, and `confirm-input` waits there on a confirm dialog. `/spin returning` spins in a timer until the
+// host's cut hook has run, then returns, unless the termination the hook sent lands first; `/spin swallow` spins in a
+// timer, making a call after the hook's first answer, which takes the termination that answer sent; `/spin report` (in
+// any session) shows whether `returning` returned and how often the hook ran.
 // LIGHT_TEST_SPIN_HOOK=1 also keeps an async_hooks hook enabled, as some tracing libraries do, and
 // LIGHT_TEST_SPIN_HOLD_TURN=1 never lets a turn end.
 import { createHook } from 'node:async_hooks';
@@ -42,6 +42,11 @@ export default function spinner(pi) {
       if (how === 'microtask') return queueMicrotask(spin);
       if (how === 'tick') return process.nextTick(spin);
       if (how === 'timer') return void setTimeout(spin, 10);
+      // Once something is typed in the editor, so the stall ends with a draft there.
+      if (how === 'typed') {
+        const wait = () => (ctx.ui.getEditorText() ? spin() : setTimeout(wait, 10));
+        return void wait();
+      }
       if (how === 'immediate') return void setImmediate(spin);
       // Through the host's own wrapper of a process listener.
       if (how === 'listener') {
