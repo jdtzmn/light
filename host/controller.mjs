@@ -154,8 +154,7 @@ export class HostController {
     if (this.renderer === 'awake') return this.status();
     if (this.renderer !== 'napped') return this.refuse('renderer is starting');
     // The view is about to be rebuilt, so there is nothing left to free.
-    this.cancelCollect?.();
-    this.cancelCollect = undefined;
+    this.cancelCollection();
     // handleEvent kept the live assistant message and its tool rows while napped; keep them.
     const live = mode.streamingComponent ? [...mode.pendingTools] : [];
     // Pi's rebuildChatFromMessages, with launch notices first: the transcript spaces itself from them as at launch.
@@ -177,6 +176,12 @@ export class HostController {
     this.showNotices();
     this.redraw();
     return this.status();
+  }
+
+  // Withdraw the collection a nap asked for: a wake rebuilds the view, and a closed session has none to free.
+  cancelCollection() {
+    this.cancelCollect?.();
+    this.cancelCollect = undefined;
   }
 
   // Terminal setup as Pi's switchTuiMode restarts it: alternate screen, keyboard protocol, paste, progress.

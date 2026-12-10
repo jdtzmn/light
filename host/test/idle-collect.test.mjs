@@ -78,3 +78,28 @@ test('one collection covers every session napped before it, and a wake spares on
   await settle(250);
   assert.equal(collected, 2);
 });
+
+test('requests do not pile up: a closed session withdraws its own, and a busy shard holds one per napped session', async () => {
+  let collected = 0;
+  const shard = new IdleCollector({ collect: () => collected++, idleMs: 40 });
+  const hosts = [controller(shard), controller(shard)];
+  for (const host of hosts) await host.nap();
+  assert.equal(shard.owners.size, 2);
+  // A nap of a napped session asks for nothing more.
+  for (const host of hosts) await host.nap();
+  assert.equal(shard.owners.size, 2);
+  // A session that closes while napped.
+  hosts[0].cancelCollection();
+  assert.equal(shard.owners.size, 1);
+  hosts[0].cancelCollection();
+  assert.equal(shard.owners.size, 1);
+  // A shard that is never idle never collects, and keeps nothing but the one request.
+  const busy = setInterval(() => shard.touch(), 10);
+  await settle(250);
+  clearInterval(busy);
+  assert.equal(collected, 0);
+  assert.equal(shard.owners.size, 1);
+  await settle(150);
+  assert.equal(collected, 1);
+  assert.equal(shard.owners.size, 0);
+});

@@ -708,6 +708,7 @@ function finish(state, code) {
   if (state.ended) return;
   state.ended = true;
   guarded(() => {
+    state.controller?.cancelCollection();
     sessions.delete(state.id);
     for (const [event, , wrapper] of state.listeners) removeListener.call(process, event, wrapper);
     state.listeners = [];
