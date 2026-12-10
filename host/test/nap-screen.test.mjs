@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { HostController, LEAVE_ALT_SCREEN, SHOW_CURSOR } from '../controller.mjs';
@@ -35,11 +35,15 @@ function napping(mode, writes = stopWrites) {
 }
 
 test('Pi still writes the two sequences nap holds back when it stops', () => {
-  const bundle = fileURLToPath(
+  const chunks = fileURLToPath(
     new URL('../node_modules/@earendil-works/pi-coding-agent/dist/bundle/chunks/', import.meta.url),
   );
-  const source = readFileSync(`${bundle}chunk-V7D5E4XS.js`, 'utf8');
-  // Pi's own constants, and the fullscreen stop that writes both after leaving the renderer.
+  // Chunk names change with the Pi version, so look through all of them.
+  const source = readdirSync(chunks)
+    .map(name => readFileSync(`${chunks}${name}`, 'utf8'))
+    .find(text => text.includes('afterTerminalStop(options){'));
+  assert.ok(source, 'Pi has no afterTerminalStop');
+  // Pi's own constant, and the fullscreen stop that writes both after leaving the renderer.
   assert.ok(source.includes('EXIT_ALT_SCREEN="\\x1B[?1049l"'));
   assert.ok(
     source.includes(
