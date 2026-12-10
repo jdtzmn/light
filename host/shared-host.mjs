@@ -313,7 +313,15 @@ const BOUNDARY_POLL_MS = 1000;
 function demote(state, message) {
   if (state.moving) return;
   state.moving = message;
-  const due = () => state.ended || (state.handle && (state.handle.boundary?.() ?? true));
+  const due = () => {
+    try {
+      return state.ended || (state.handle && (state.handle.boundary?.() ?? true));
+    } catch (error) {
+      // Its state cannot be read, and may never be: moved now rather than polled for its life.
+      hostLog(`session ${state.id}: its turn boundary could not be checked (${error?.message ?? error})`);
+      return true;
+    }
+  };
   if (due()) return move(state, message);
   const timer = setInterval(() => {
     if (!due()) return;
@@ -329,6 +337,7 @@ function move(state, message, restart = false) {
   state.announced = true;
   hostLog(`session ${state.id}: ${message}`);
   const line = `${JSON.stringify({ move: { message, ...(restart && { restart }) } })}\n`;
+  if (state.waiters.size === 0) return state.unsent.push(line);
   for (const socket of state.waiters) socket.write(line);
 }
 
@@ -642,9 +651,10 @@ function attach(state, socket) {
   for (const data of state.pending) socket.write(data);
   state.pending = [];
   state.pendingBytes = 0;
-  // Keystrokes are delivered inside the session's store: pi-tui's input handlers run in the push.
+  // Keystrokes are delivered inside the session's store: pi-tui's input handlers run in the push. None once its move
+  // is announced: a prompt submitted then would start a turn that lightd's quit aborts.
   socket.on('data', data => {
-    if (!state.ended && !state.cutting) als.run(state, () => state.stdin.push(data));
+    if (!state.ended && !state.cutting && !state.announced) als.run(state, () => state.stdin.push(data));
   });
   socket.on('close', () => {
     if (state.client === socket) state.client = undefined;

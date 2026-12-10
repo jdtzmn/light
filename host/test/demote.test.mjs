@@ -73,6 +73,11 @@ test('demotion: a session that froze others past the limit moves once nothing is
   assert.match(host.stderr(), /session a: light moved this session to its own process/);
   assert.deepEqual(b.moves, []);
   assert.equal((await b.request('status')).ok, true);
+  // Once the move is announced, a prompt submitted before lightd quits the session does not start a turn there.
+  const before = a.slot.events().length;
+  a.write('fixture fast after\r');
+  await sleep(2000);
+  assert.deepEqual(a.slot.events().slice(before), []);
 });
 
 test('demotion: a stall that lasts STUCK_MS is cut off and the session moves', { timeout: 120000 }, async t => {
