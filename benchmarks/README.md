@@ -19,12 +19,12 @@ macOS only: memory is macOS `phys_footprint` from `/usr/bin/footprint`. You need
 ```sh
 export PATH="$HOME/.asdf/installs/nodejs/24.16.0/bin:$PATH"  # or pass --node /path/to/node
 cargo build --release                                         # target/release/{light,lightd}
-(cd host && npm ci)                                           # Pi 1.7.0, pinned
+(cd host && npm ci)                                           # Pi 1.9.0, pinned
 (cd tests/harness && npm ci)                                  # the fixture provider imports pi-ai from here
 (cd benchmarks/extensions && npm ci)                          # the public extension set (~1.3 GB)
 ```
 
-The runner refuses to start unless Pi is 1.7.0 and Node is v24.16.0, so results stay comparable.
+The runner refuses to start unless Pi is 1.9.0 and Node is v24.16.0, so results stay comparable.
 
 ## What a run does
 

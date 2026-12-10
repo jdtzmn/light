@@ -1,4 +1,4 @@
-// Real Pi 1.7.0 through `light` and stock `pi` in one throwaway HOME: hosted sessions live where stock Pi
+// Real Pi 1.9.0 through `light` and stock `pi` in one throwaway HOME: hosted sessions live where stock Pi
 // keeps them, so -c, -r and --session see both, and one session file never has two hosted writers (#43).
 // Needs target/debug/light and lightd (cargo build); LIGHT_TEST_MODELS picks the host models.
 import assert from 'node:assert/strict';
