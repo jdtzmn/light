@@ -9,7 +9,7 @@ earlier agents that ran out of quota mid-task. Reuse it where it is right; rewri
 
 Run many stock Pi 1.7.0 TUI sessions behind one small Rust broker so a user can detach/reattach terminals and
 idle sessions "nap" (drop renderer memory) while staying behaviourally identical to running `pi` directly.
-The default host is **one dedicated Pi Node process per session, on its own PTY, owned by the broker**.
+The default host is **a shared Node process holding up to 10 Pi sessions, each isolated by an AsyncLocalStorage store and its own extension module state, owned by the broker**. One dedicated Pi Node process per session, on its own PTY, is the opt-in alternative (`LIGHT_HOST_MODEL=dedicated`).
 
 ## Fixed facts
 
@@ -67,7 +67,7 @@ The default host is **one dedicated Pi Node process per session, on its own PTY,
 
 ## Broker → host contract
 
-`LIGHT_HOST_MODEL` picks the host: `dedicated` (default), `worker` or `shared`. With real extensions the worker host saves no memory per session (docs/benchmarks/host-bakeoff-extensions-2026-12-01.md).
+`LIGHT_HOST_MODEL` picks the host: `shared` (default), `dedicated` or `worker`. Unset means `shared`; `host.model` in the user config file sets the same. With real extensions the worker host saves no memory per session (docs/benchmarks/host-bakeoff-extensions-2026-12-01.md).
 
 **Worker.** The broker runs a pool of shards, `$LIGHT_NODE $LIGHT_WORKER_HOST(=host/worker-host.mjs)`, each
 holding at most `LIGHT_SESSIONS_PER_HOST` (default 5) sessions as Node workers. A new shard starts when every shard is

@@ -189,7 +189,8 @@ async function session(prefix, root, hostModel) {
   const run = join(root, 'run');
   const { env, project, tmp, hosts, cli, open } = sandbox(prefix, root, {
     LIGHT_SOCKET: join(run, `light-${release}.sock`),
-    ...(hostModel === 'dedicated' ? {} : { LIGHT_HOST_MODEL: hostModel }),
+    // Shared is the default, so its run leaves the model unset and proves that.
+    ...(hostModel === 'shared' ? {} : { LIGHT_HOST_MODEL: hostModel }),
   });
   const tty = open('session');
   try {

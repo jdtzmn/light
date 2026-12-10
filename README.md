@@ -12,16 +12,17 @@ unchanged, and parity tests compare it cell by cell against plain `pi`.
 
 ```
   light ──┐                    ┌── Pi session ┐
-  light ──┼── lightd (broker) ─┼── Pi session ├── one process each (dedicated, default)
-  light ──┘    unix socket     └── Pi session ┘   or many in one Node process (shared, experimental)
+  light ──┼── lightd (broker) ─┼── Pi session ├── many in one Node process (shared, default)
+  light ──┘    unix socket     └── Pi session ┘   or one process each (dedicated, opt-in)
 ```
 
 ## Why
 
 - **It's just Pi.** Pi 1.7.0 runs with your own extensions and settings. Light only adds the plumbing around it.
-- **Less memory per agent** *(in progress)*. A stock `pi` process costs about 225 MiB with real extensions. Light's
-  shared host runs many sessions in one Node isolate and gives each one private extension state, at about
-  35 MiB of footprint per extra session. [Numbers below.](#memory)
+- **Less memory per agent.** A stock `pi` process costs about 225 MiB with real extensions. Light's default shared
+  host runs many sessions in one Node isolate and gives each one private extension state, at about 35 MiB of
+  footprint per extra session. It shares a thread between sessions, so it has [costs](#host-models); `dedicated`
+  hosts give each session its own process instead. [Numbers below.](#memory)
 
 ## Install
 
@@ -70,9 +71,9 @@ file a Light session has open. `light ls` with two sessions looks like this:
 
 ```console
 $ light ls
-SESSION       FOLDER                   MODEL      STATE  ACTIVITY  AGE
-1 alpha-work  …ate/tmp/l28/proj/alpha  dedicated  awake  unknown   21s
-2             …vate/tmp/l28/proj/beta  dedicated  awake  unknown   9s
+SESSION       FOLDER                   MODEL   STATE  ACTIVITY  AGE
+1 alpha-work  …ate/tmp/l28/proj/alpha  shared  awake  unknown   21s
+2             …vate/tmp/l28/proj/beta  shared  awake  unknown   9s
 ```
 
 ## Commands
@@ -154,7 +155,7 @@ for `light ls` or `kill`.
 
 | Key | Type | Default | Environment variable |
 |---|---|---|---|
-| `host.model` | `dedicated`, `worker` or `shared` | `dedicated` | `LIGHT_HOST_MODEL` |
+| `host.model` | `dedicated`, `worker` or `shared` | `shared` | `LIGHT_HOST_MODEL` |
 | `host.sessionsPerShard` | positive integer | 5 (`worker`), 10 (`shared`) | `LIGHT_SESSIONS_PER_HOST` |
 | `host.workerHeapMb` | positive integer | 2048 | `LIGHT_WORKER_HEAP_MB` |
 | `nap.enabled` | `true` or `false` | `true` | `LIGHT_NAP_ENABLED` |
@@ -189,7 +190,7 @@ session:
 
 ```console
 $ light reload
-lightd: host.model shared → dedicated (applies to new sessions; 12 sessions stay on shared hosts)
+lightd: host.model dedicated → shared (applies to new sessions; 12 sessions stay on dedicated hosts)
 ```
 
 It prints `lightd: settings unchanged` when nothing differs, and `lightd is not running; nothing to reload` (without
@@ -211,7 +212,7 @@ when `lightd` fails to start.
 |---|---|---|
 | `LIGHT_SOCKET` | `$XDG_RUNTIME_DIR/light/light-<release>.sock`, else `/tmp/light-<uid>/light-<release>.sock` | Broker socket, one per release. It must sit in a private (0700) directory. `light` also reaches the `lightd`s of the other `*.sock` files beside it |
 | `LIGHT_NODE` | `node` on `PATH` | `lightd`: absolute path to the Node binary for hosts, used as given. `light` runs Pi directly with it too. Unset, worker and shared shards run the executable the `node` on `PATH` reports as `process.execPath`, so a version-manager shim works |
-| `LIGHT_HOST_MODEL` | `dedicated` | `lightd`: `dedicated`, `worker`, or `shared` (see below). Also `host.model` |
+| `LIGHT_HOST_MODEL` | `shared` | `lightd`: `dedicated`, `worker`, or `shared` (see below). Also `host.model` |
 | `LIGHT_SESSIONS_PER_HOST` | 5 (`worker`), 10 (`shared`) | `lightd`: sessions per shard process. Also `host.sessionsPerShard` |
 | `LIGHT_NAP_ENABLED`, `LIGHT_NAP_BLUR_MS`, `LIGHT_NAP_IDLE_MS` | `true`, 2000, 900000 | `lightd`: auto-nap on or off (`true`, `false`, `1`, `0`) and its two waits in milliseconds. Also `nap.*` |
 | `LIGHT_PI_HOST`, `LIGHT_WORKER_HOST`, `LIGHT_SHARED_HOST` | `host/*.mjs` in the build checkout | `lightd`: host script for each model. `light` runs Pi directly through `LIGHT_PI_HOST` |
@@ -224,17 +225,58 @@ its first session has come and gone.
 
 | Model | What it is | Status |
 |---|---|---|
-| `dedicated` | One Pi process per session on its own PTY | **Default.** Passes parity: 11/11 behaviour, 10/10 screens |
+| `shared` | Many sessions in one Node isolate, each with its own extension module state | **Default.** Passes parity: 11/11 behaviour, 10/10 screens ([parity-shared](docs/benchmarks/parity-shared-2026-12-02.md)); 0 failures with real extensions that stock Pi passes ([real-extensions-shared](docs/benchmarks/real-extensions-shared-2026-12-02.md)) |
+| `dedicated` | One Pi process per session on its own PTY | Opt-in. Passes parity: 11/11 behaviour, 10/10 screens. The closest to stock `pi` |
 | `worker` | One Node worker thread per session, several per process | Passes parity, but saves nothing with real extensions |
-| `shared` | Many sessions in one Node isolate, each with its own extension module state | **Experimental.** Parity testing in progress |
+
+The shared host is the default because it costs a fraction of a process per extra session (see [Memory](#memory)).
+What you give up for that:
+
+- **One JS thread per shard.** Up to 10 sessions share a Node process, so an extension that blocks the event loop
+  (`spawnSync`, large synchronous file I/O, a CPU loop) freezes the other sessions in its shard until it stops.
+  `light ls --json` and `light status` show which session is `blocked`, and `lightd-<release>.log` names the
+  extension. A session that keeps doing this moves to its own process (see above).
+  Even without a stall, a neighbour that starts or wakes holds the thread briefly. Known limitation
+  ([#127](https://github.com/jdtzmn/light/issues/127)): typing in one session can pause for up to ~160 ms (p99) while
+  another session wakes, which happens on every focus change because of auto-nap. In a 10-session, 10-extension run
+  the p99 was 106 ms while another session started and 161 ms while one woke, against 44 ms and 25 ms on `dedicated`
+  hosts. A fix is planned for the next beta.
+- **Extensions that patch Pi's shared objects or process-wide state.** Light gives each session its own module
+  instances, `process.env`, `process.cwd()` and stdio, but state that is process-wide by nature is not private:
+  chalk's color level, the theme and `process.title` ([#11](https://github.com/jdtzmn/light/issues/11)), and
+  `/dev/tty` and process-group signals ([#24](https://github.com/jdtzmn/light/issues/24)). A synchronous lock
+  one extension takes can wait on another session in its shard ([#67](https://github.com/jdtzmn/light/issues/67)).
+- **Terminal capabilities are per shard.** Pi's terminal library keeps the keyboard protocol, cell size and image
+  support of one terminal for every session in a shard. This matters only when sessions of one shard are attached from
+  different terminal apps, for example Ghostty and Terminal.app ([#130](https://github.com/jdtzmn/light/issues/130)).
+- **Slower starts.** `lightd` starts one idle shard with itself (the spare) so the first session does not wait for
+  it, and that Node process costs memory until `lightd` exits. A shard's first extension load with an empty transform
+  cache took about 31 s and 3–5 s once warm (measured before #109 and #101), and a shard that starts because the others are full pays
+  it too ([#23](https://github.com/jdtzmn/light/issues/23)). Opening many sessions at once is
+  throughput-limited, and the 8th–10th session of a shard can start 2–4x slower than the 2nd–7th
+  ([#99](https://github.com/jdtzmn/light/issues/99)).
+- **A crash takes the shard's sessions with it.** If a shard's Node process dies, every session in it is interrupted.
+  Those with a session file are relaunched from it in a new shard; the rest end. A dedicated host's crash affects one
+  session.
+
+To use `dedicated` hosts instead, set `host.model` in `~/.config/light/config.json`:
+
+```json
+{ "host": { "model": "dedicated" } }
+```
+
+or set `LIGHT_HOST_MODEL=dedicated` in the environment of the `light` that starts `lightd`. A running `lightd` keeps
+its model until it exits, or until `light reload`, which applies to new sessions only; `light` warns when the
+model it wants differs from the running `lightd`'s. Upgrading from a release that ran `dedicated` hosts by default
+shows that warning until the old `lightd` exits (it exits after its last session).
 
 ## Memory
 
 ![Memory with N Pi sessions open: stock Pi, Light dedicated and Light shared](https://github.com/jdtzmn/light/raw/benchmarks/memory.svg)
 
 Every session loads the same 20 public Pi extensions, and memory is the macOS physical footprint of the whole
-process tree, including the child processes extensions spawn. Stock Pi and Light's default `dedicated` host run one
-Pi process per session, so they grow at about the same rate. The `shared` host runs every session in one Node
+process tree, including the child processes extensions spawn. Stock Pi and Light's `dedicated` host run one
+Pi process per session, so they grow at about the same rate. The default `shared` host runs every session in one Node
 process and gives each session its own extension instances, so each extra session costs a fraction of a process.
 Child processes that extensions start cost the same with or without Light.
 
@@ -275,7 +317,7 @@ module that relies on it, then bump both pins together.
 
 ## Further reading
 
-- [Current plan](docs/plans/pi-server-plan-2026-12-02.md): the shared host, its gates for becoming the default, and open risks
+- [Current plan](docs/plans/pi-server-plan-2026-12-02.md): the shared host, the gates it had to meet to become the default, and open risks
 - [Implementation plan](docs/plans/pi-server-implementation.md): boundaries, the terminal protocol, and the nap contract
 - [Benchmarks](docs/benchmarks/): host bake-offs, parity, and shared-isolate experiments
 

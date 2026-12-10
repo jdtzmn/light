@@ -14,7 +14,7 @@ use client_progress::Spinner;
 use client_terminal::TtyWriter;
 use light::{
     broker::{QUIT_TIMEOUT, pi_command},
-    config::{Config, default_sessions_per_host},
+    config::{Config, DEFAULT_MODEL, default_sessions_per_host},
     daemons, socket_path, wire,
 };
 use serde_json::{Map, Value, json};
@@ -425,7 +425,7 @@ fn create(request: &Value, spinner: &mut Spinner<TtyWriter>, config: &Config) ->
 
 /// How the running lightd differs from what this `light` would have started, as phrases for a warning.
 fn hello_differences(hello: &Value, config: &Config) -> Vec<String> {
-    let wanted = config.get("LIGHT_HOST_MODEL").unwrap_or_else(|| "dedicated".into());
+    let wanted = config.get("LIGHT_HOST_MODEL").unwrap_or_else(|| DEFAULT_MODEL.into());
     let mut differences = Vec::new();
     let running = hello["model"].as_str();
     if let Some(running) = running.filter(|&running| running != wanted) {

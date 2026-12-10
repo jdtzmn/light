@@ -938,7 +938,7 @@ fn reload_with_no_defaults_asks_for_the_defaults_and_reports_no_change() {
     let (request, output) = reload_against(&broker, &[], json!({"op":"reload", "changed":{}, "left":{}}));
     assert_eq!(
         request,
-        json!({"op":"reload", "model":"dedicated", "sessionsPerHost":5, "workerHeapMb":null,
+        json!({"op":"reload", "model":"shared", "sessionsPerHost":10, "workerHeapMb":null,
             "nap":{"enabled":true, "afterBlurMs":2000, "afterIdleMs":900_000}})
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout), "lightd: settings unchanged\n");

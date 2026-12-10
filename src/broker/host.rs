@@ -82,7 +82,7 @@ pub(super) struct Host {
 impl Host {
     pub fn resolve() -> io::Result<Self> {
         let model = match env::var("LIGHT_HOST_MODEL") {
-            Err(env::VarError::NotPresent) => Some(Model::Dedicated),
+            Err(env::VarError::NotPresent) => Model::parse(crate::config::DEFAULT_MODEL),
             value => value.ok().and_then(|name| Model::parse(&name)),
         }
         .ok_or_else(|| {

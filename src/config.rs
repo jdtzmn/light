@@ -10,6 +10,9 @@ use std::{env, fs, io};
 
 const MODELS: [&str; 3] = ["dedicated", "worker", "shared"];
 
+/// The host model when neither a config file nor LIGHT_HOST_MODEL names one.
+pub const DEFAULT_MODEL: &str = "shared";
+
 /// Sessions per shard when nothing sets it: a worker carries its own isolate (tens of MB); a shared-isolate
 /// session costs far less, but a stall on a shard's one thread freezes all of its sessions, so the cap
 /// bounds the blast radius.
@@ -169,7 +172,7 @@ impl Config {
                 .contains(&text.as_str())
                 .then_some(text)
                 .ok_or_else(|| invalid(setting))?,
-            None => "dedicated".into(),
+            None => DEFAULT_MODEL.into(),
         };
         let count = |section: &str, key: &str| {
             value(section, key)
@@ -374,8 +377,8 @@ mod tests {
         assert_eq!(
             config.daemon().unwrap(),
             DaemonSettings {
-                model: "dedicated".into(),
-                sessions_per_host: 5,
+                model: "shared".into(),
+                sessions_per_host: 10,
                 worker_heap_mb: None,
                 nap: NapSettings {
                     enabled: true,
