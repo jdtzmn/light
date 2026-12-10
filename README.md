@@ -44,7 +44,7 @@ the releases no `lightd` runs.
 ```sh
 nix run github:jdtzmn/light                          # run it once
 nix profile install github:jdtzmn/light              # or install `light` and `lightd`
-nix run github:jdtzmn/light/v0.1.0-beta.3            # or pin a release tag
+nix run github:jdtzmn/light/<tag-or-commit>          # or pin a revision (releases from the one after beta.3)
 ```
 
 The package brings its own Node 24 (`LIGHT_NODE` is set to it unless you set one), so nothing else is needed. Each
