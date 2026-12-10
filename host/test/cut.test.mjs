@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { createSandbox, eventually } from '../../tests/harness/sandbox.mjs';
@@ -204,7 +205,11 @@ test('cut-off: a cut in a microtask keeps the shard while its mid-turn neighbour
   assert.deepEqual(await cutWhenStuck('a'), { ok: true, cut: true });
   b.slot.release('moving');
   await b.slot.waitForProviderEvent(event => event.type === 'settled', 'moving settled', { ms: 20000 });
-  await eventually('progress logged', () => /all made progress/.test(host.stderr()), { ms: 10000 });
+  // Judged PROGRESS_MS after the cut, about when b has settled: the rest is slack for a loaded machine.
+  await eventually('progress logged', () => /all made progress/.test(host.stderr()), {
+    ms: 30000,
+    diagnostic: host.stderr,
+  });
   assert.ok(host.alive());
   await works(b, 'after');
 });
@@ -257,6 +262,41 @@ for (const when of ['in', 'later', 'after'])
     assert.equal((await spun).ok, true);
     assert.ok(host.alive());
   });
+
+// The Node frames the cut-off may unwind (nodeFrames in host/shared-host.mjs) were read in Node 24.16.0's source, with
+// these finally blocks; a Node that renames one, or adds a finally block to one, fails here until it is checked again.
+test('cut-off: the Node frames a termination may unwind are as they were checked', () => {
+  const finallyBlocks = {
+    'node:internal/process/task_queues processTicksAndRejections': 1,
+    'node:internal/process/task_queues runMicrotask': 1,
+    'node:internal/process/task_queues runNextTicks': 0,
+    'node:async_hooks runInAsyncScope': 1,
+    'node:internal/timers listOnTimeout': 1,
+    'node:internal/timers processTimers': 0,
+  };
+  const host = readFileSync(new URL('../shared-host.mjs', import.meta.url), 'utf8');
+  const listed = host
+    .match(/const nodeFrames = new Set\(\[([^\]]*)\]\)/)[1]
+    .match(/'[^']*'/g)
+    .map(entry => entry.slice(1, -1));
+  // Unnamed, so not found by name: the microtask cut test covers it.
+  const anonymous = 'node:internal/process/task_queues <anonymous>';
+  assert.deepEqual(listed.filter(frame => frame !== anonymous).sort(), Object.keys(finallyBlocks).sort());
+  const natives = process.binding('natives');
+  for (const [frame, count] of Object.entries(finallyBlocks)) {
+    const [file, name] = frame.split(' ');
+    const source = natives[file.slice('node:'.length)];
+    const start = source?.search(new RegExp(`\\bfunction ${name}\\(|^\\s*${name}\\([^)]*\\)\\s*\\{`, 'm')) ?? -1;
+    assert.ok(start >= 0, `${frame} is gone from Node ${process.version}: check the cut-off's allowlist again`);
+    let at = source.indexOf('{', start);
+    for (let depth = 0; ; at++) {
+      if (source[at] === '{') depth++;
+      else if (source[at] === '}' && --depth === 0) break;
+    }
+    const found = source.slice(start, at).match(/\bfinally\b/g)?.length ?? 0;
+    assert.equal(found, count, `${frame} has ${found} finally blocks in Node ${process.version}: check it again`);
+  }
+});
 
 test('tracked-hooks: enabled hooks are tracked, whichever import form made them', () => {
   const tracked = new URL('../tracked-hooks.mjs', import.meta.url).href;

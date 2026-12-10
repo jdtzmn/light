@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { eventually } from '../../tests/harness/sandbox.mjs';
@@ -38,6 +38,8 @@ export async function startSharedHost({ env = {}, nodeArgs = [] } = {}) {
     'shared host socket',
     async () => {
       if (child.exitCode !== null) throw new Error(`shared host exited: ${stderr}`);
+      // The stall watchdog's cut-off socket comes up in its own thread, after the host's.
+      if (!existsSync(`${socket}.cut`)) return false;
       try {
         return (await call(socket, { op: 'list' })).ok;
       } catch {

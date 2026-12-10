@@ -320,12 +320,15 @@ const isolationCode = fileURLToPath(new URL('./isolate/', import.meta.url));
 // Pi and the packages it loads: host/package.json pins Pi, so they are in the host's own node_modules.
 const piCode = fileURLToPath(new URL('./node_modules/', import.meta.url));
 // Node's frames that a termination may unwind, each tested in host/test/cut.test.mjs: the ticks and microtasks
-// processTicksAndRejections runs (queueMicrotask's through runInAsyncScope), and timers. What their skipped finally
+// processTicksAndRejections runs (queueMicrotask's through runInAsyncScope), and timers, with the ticks and
+// microtasks they drain between callbacks (runNextTicks, which has no finally block). What their skipped finally
 // blocks leave behind is the async id stack, which the cut-off rebalances, and the async context frame, which the
 // next task sets. Not processImmediate, whose skipped finally loses the rest of its batch or throws in the next.
+// Checked in Node 24.16.0's source; the cut-off tests fail for a Node that renames one or gives it a finally block.
 const nodeFrames = new Set([
   'node:internal/process/task_queues processTicksAndRejections',
   'node:internal/process/task_queues runMicrotask',
+  'node:internal/process/task_queues runNextTicks',
   'node:internal/process/task_queues <anonymous>',
   'node:async_hooks runInAsyncScope',
   'node:internal/timers listOnTimeout',
