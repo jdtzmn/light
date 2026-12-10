@@ -428,9 +428,15 @@ if (models.includes('shared'))
     const [{ hostPid: shard }, { id, hostPid }] = await w.list();
     assert.equal(hostPid, shard);
     await typeAndSubmit(tty, '/spin sync');
-    await shows(tty, 'light moved this session to its own process: ');
-    // The notice names the extension's full path, so it wraps.
-    await shows(tty, 'stuck for 2 s, so its turn was stopped');
+    // The notice names the extension's full path, so it wraps where that path's length puts it: read it as one line.
+    await tty.waitForScreen(
+      'the move notice',
+      screen =>
+        /light moved this session to its own process: \S*spin\.mjs was stuck for 2 s, so its turn was stopped/.test(
+          screen.rows.map(row => row.trim()).join(' '),
+        ),
+      slow,
+    );
     await shows(tty, 'Eleven-complete');
     const [kept, moved] = await w.list();
     assert.equal(moved.id, id);
