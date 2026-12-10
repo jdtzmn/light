@@ -251,7 +251,7 @@ What you give up for that:
   different terminal apps, for example Ghostty and Terminal.app ([#130](https://github.com/jdtzmn/light/issues/130)).
 - **Slower starts.** `lightd` starts one idle shard with itself (the spare) so the first session does not wait for
   it, and that Node process costs memory until `lightd` exits. A shard's first extension load with an empty transform
-  cache took about 31 s in testing, and 3–5 s once warm, and a shard that starts because the others are full pays
+  cache took about 31 s and 3–5 s once warm (measured before #109 and #101), and a shard that starts because the others are full pays
   it too ([#23](https://github.com/jdtzmn/light/issues/23)). Opening many sessions at once is
   throughput-limited, and the 8th–10th session of a shard can start 2–4x slower than the 2nd–7th
   ([#99](https://github.com/jdtzmn/light/issues/99)).
