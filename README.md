@@ -152,9 +152,8 @@ for `light ls` or `kill`.
 | `nap.afterBlurMs` | positive integer, milliseconds | 2000 | `LIGHT_NAP_BLUR_MS` |
 | `nap.afterIdleMs` | positive integer, milliseconds | 900000 (15 minutes) | `LIGHT_NAP_IDLE_MS` |
 
-With `nap.enabled: false`, sessions never nap. `nap.afterBlurMs` is how
-long the terminal stays unfocused before the renderer naps, and `nap.afterIdleMs` is how long a terminal that never
-reports focus may go without input or output.
+With `nap.enabled: false`, sessions never nap. `nap.afterBlurMs` is how long the terminal stays unfocused before the
+renderer naps, and `nap.afterIdleMs` is how long a terminal that never reports focus may go without input or output.
 
 One `lightd` serves every project and terminal, and it starts with the settings of whichever `light` started it.
 That makes every `host.*` and `nap.*` key a user-wide setting, so a project file cannot set them: `light` warns and
