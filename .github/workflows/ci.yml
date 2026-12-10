@@ -100,3 +100,10 @@ jobs:
       # Real Pi through light (cargo test built it) and stock pi: where sessions live, -c/-r/--session, one writer.
       - run: npm run test:sessions
         working-directory: tests/harness
+      # The parity suites against light's default host model: LIGHT_HOST_MODEL stays unset, and the job sets none.
+      - name: parity and screens on the default host model
+        if: runner.os == 'Linux'
+        run: |
+          LIGHT_TEST_TARGET=light npm test
+          node --test --test-concurrency=1 screens.test.mjs
+        working-directory: tests/harness
