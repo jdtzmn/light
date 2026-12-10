@@ -9,7 +9,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import vm from 'node:vm';
 import { setSessionOf } from './context.mjs';
 import { PATCHES, patchFileUrl } from '../pi-patches.mjs';
@@ -17,6 +17,7 @@ import { installExtensionImporter } from './extension-importer.mjs';
 import * as ledger from './ledger.mjs';
 import { prefetchExtensions } from './prefetch.mjs';
 import * as sessionGlobals from './session-globals.mjs';
+import * as sessionLayers from './session-layers.mjs';
 import * as vmLoader from './vm-loader.mjs';
 
 // vm.SyntheticModule (import() from CommonJS extensions) and import.meta.resolve(spec, parent) (resolving from an
@@ -40,21 +41,28 @@ function info(file) {
 
 let installed;
 
-// sessionOf() -> session id of the running code, or undefined for host code. `shared` lists extra absolute
-// directories whose modules every session shares (Pi's own @earendil-works packages always are). loading(file), if
-// given, hears of each extension a session loads, before it loads.
-export async function installExtensionIsolation({ sessionOf, shared = [], loading } = {}) {
+// sessionOf() -> session id of the running code, or undefined for host code. sessionKeyOf() -> an object standing
+// for the running session for as long as it lasts (its store), or undefined; closeSession() takes it back. `shared`
+// lists extra absolute directories whose modules every session shares (Pi's own @earendil-works packages always
+// are). loading(file), if given, hears of each extension a session loads, before it loads.
+export async function installExtensionIsolation({ sessionOf, sessionKeyOf, shared = [], loading } = {}) {
   if (installed) throw new Error('installExtensionIsolation() was already called');
   if (typeof sessionOf !== 'function') throw new TypeError('installExtensionIsolation needs sessionOf()');
+  if (typeof sessionKeyOf !== 'function') throw new TypeError('installExtensionIsolation needs sessionKeyOf()');
   checkNodeFlags();
   installed = true;
   setSessionOf(sessionOf);
   ledger.install();
   sessionGlobals.install();
 
+  const loaderUrl = patchFileUrl(PATCHES.loadExtensionModule);
+  const piPackagesUrl = new URL('../../../../', loaderUrl); // .../@earendil-works/
+  sessionLayers.install(
+    [piPackagesUrl.href, ...shared.map(dir => pathToFileURL(path.join(dir, path.sep)).href)],
+    sessionKeyOf,
+  );
   // Pi's jiti comes from Pi's own loader, so the hook must be in place before loader.js is first imported.
   installExtensionImporter(() => undefined);
-  const loaderUrl = patchFileUrl(PATCHES.loadExtensionModule);
   const { loadExtensions } = await import(loaderUrl);
   const probeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'light-alias-'));
   let jiti;
@@ -63,7 +71,7 @@ export async function installExtensionIsolation({ sessionOf, shared = [], loadin
   } finally {
     fs.rmSync(probeDir, { recursive: true, force: true });
   }
-  const piPackages = fileURLToPath(new URL('../../../../', loaderUrl)); // .../@earendil-works/
+  const piPackages = fileURLToPath(piPackagesUrl);
   vmLoader.configure({ jiti, shared: [piPackages, ...shared], info });
 
   installExtensionImporter(
@@ -110,11 +118,13 @@ export async function installExtensionIsolation({ sessionOf, shared = [], loadin
       ledger.forgetForced();
       vmLoader.forgetEvaluating();
     },
-    // Ends what the session's extensions left running, then forgets their modules.
-    closeSession(sid) {
+    // Ends what the session's extensions left running, then forgets their modules and its layers. `key` is what
+    // sessionKeyOf() gave while it ran.
+    closeSession(sid, key) {
       const resources = ledger.drain(sid);
       const globals = sessionGlobals.closeSession(sid);
       const registry = vmLoader.close(sid);
+      sessionLayers.closeSession(key);
       return {
         resources,
         exitListeners: globals.exitListeners,

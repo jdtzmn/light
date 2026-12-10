@@ -10,7 +10,7 @@ import { MessagePort } from 'node:worker_threads';
 import { installExtensionIsolation } from '../../../isolate/index.mjs';
 
 const als = new AsyncLocalStorage();
-await installExtensionIsolation({ sessionOf: () => als.getStore() });
+await installExtensionIsolation({ sessionOf: () => als.getStore(), sessionKeyOf: () => undefined });
 // The walks Pi's loader starts (extension-importer.mjs hands back each one's promise).
 const walks = [];
 const LOADING = Symbol.for('light.extensionsLoading');

@@ -9,3 +9,8 @@ export const sessionOf = () => current();
 export function setSessionOf(fn) {
   current = fn;
 }
+// An object standing for the running session for as long as it lasts (its store here), or undefined.
+export function sessionKeyOf() {
+  const store = als.getStore();
+  return store?.session === undefined ? undefined : store;
+}

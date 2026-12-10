@@ -9,7 +9,7 @@ import { installExtensionIsolation } from '../../../isolate/index.mjs';
 
 if (process.argv[2] === 'install-only') {
   try {
-    await installExtensionIsolation({ sessionOf: () => undefined });
+    await installExtensionIsolation({ sessionOf: () => undefined, sessionKeyOf: () => undefined });
     process.stdout.write('{}');
   } catch (error) {
     process.stdout.write(JSON.stringify({ error: error.message }));
@@ -18,7 +18,16 @@ if (process.argv[2] === 'install-only') {
 }
 
 const als = new AsyncLocalStorage();
-const isolation = await installExtensionIsolation({ sessionOf: () => als.getStore() });
+// The store is the session id; Pi's shared objects are layered per session by an object standing for it.
+const keys = new Map();
+const keyOf = sid => {
+  if (!keys.has(sid)) keys.set(sid, {});
+  return keys.get(sid);
+};
+const isolation = await installExtensionIsolation({
+  sessionOf: () => als.getStore(),
+  sessionKeyOf: () => (als.getStore() === undefined ? undefined : keyOf(als.getStore())),
+});
 const { PATCHES, patchFileUrl } = await import('../../../pi-patches.mjs');
 const { clearExtensionCache, loadExtensions, loadExtensionsCached } = await import(
   patchFileUrl(PATCHES.loadExtensionModule)
@@ -137,7 +146,7 @@ out.order = Object.fromEntries(
   ]),
 );
 
-out.closeA = isolation.closeSession('A');
+out.closeA = isolation.closeSession('A', keyOf('A'));
 performance.mark('after-close-a');
 await new Promise(resolve => setTimeout(resolve, 50));
 out.afterCloseA = {
@@ -148,7 +157,7 @@ out.afterCloseA = {
   marks: { A: out.counter.a1.marks, B: out.counter.b1.marks, pi: out.counter.pi.marks },
   exitLog: readExitLog(),
 };
-out.closeB = isolation.closeSession('B');
+out.closeB = isolation.closeSession('B', keyOf('B'));
 out.afterCloseB = {
   liveSessions: vmLoader.liveSessions(),
   tickerB: out.counter.b1.ticker._destroyed,
@@ -164,7 +173,7 @@ fs.writeFileSync(
 );
 const closing = load('C', cold);
 while (!vmLoader.liveSessions().includes('C')) await new Promise(resolve => setImmediate(resolve));
-isolation.closeSession('C');
+isolation.closeSession('C', keyOf('C'));
 out.closedDuringLoad = {
   errors: (await closing).errors,
   ran: fs.existsSync(marker),

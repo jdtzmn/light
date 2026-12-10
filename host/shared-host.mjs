@@ -37,6 +37,10 @@ const apiProviders = installApiProviders(() => (current()?.id === undefined ? un
 // Extension isolation hooks Pi's unbundled extension loader, so it must be installed before anything imports Pi.
 const isolation = await installExtensionIsolation({
   sessionOf: () => current()?.id,
+  sessionKeyOf: () => {
+    const state = als.getStore();
+    return state?.id === undefined ? undefined : state;
+  },
   loading: file => current()?.controller?.loading(file),
 });
 // However the host ends, every session's bash commands end with it, as each Pi's own shutdown would end its own.
@@ -523,7 +527,7 @@ function cutOff(state, { extension, at }, queueRan, auto) {
   }
   if (!state.ended) kill(state);
   if (queueRan) return;
-  for (const id of closing) close(id);
+  for (const state of closing) close(state);
   const dropped = 'the cut-off emptied the microtask queue';
   // What it dropped may be the host's own (timers, transform replies), so no new session should start here.
   retire(dropped);
@@ -688,10 +692,10 @@ async function forward(state, op, request = { op }) {
 // Ended sessions whose isolation state is yet to close: a microtask later, once the exiting code has unwound, or by a
 // cut-off that emptied the microtask queue first.
 const closing = new Set();
-function close(id) {
-  if (!closing.delete(id)) return;
+function close(state) {
+  if (!closing.delete(state)) return;
   try {
-    isolation.closeSession(id);
+    isolation.closeSession(state.id, state);
   } catch {}
 }
 
@@ -715,8 +719,8 @@ function finish(state, code) {
     }
     detachedChildren.close(state);
     apiProviders.close(state);
-    closing.add(state.id);
-    void Promise.resolve().then(() => close(state.id));
+    closing.add(state);
+    void Promise.resolve().then(() => close(state));
     // Work the session left pending (Pi starts a 15 s AbortSignal.timeout as it starts) still holds this store
     // until it runs. Dropping the session from the store, and its terminal with the listeners extensions put on it,
     // leaves that work only the store itself to hold; fresh streams take its late writes and drop them.
@@ -749,7 +753,9 @@ function kill(state) {
 }
 
 async function handle(request, socket) {
-  if (request.op === 'spawn') return spawnSession(request);
+  if (request.op === 'spawn') {
+    return spawnSession(request);
+  }
   if (request.op === 'list')
     return {
       ok: true,
