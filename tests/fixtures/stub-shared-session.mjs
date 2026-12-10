@@ -9,6 +9,7 @@ import path from 'node:path';
 export default function setup() {
   return session => {
     const state = { renderer: 'awake', activity: 'idle', redraws: 0 };
+    let naps = 0;
     const size = () => `size ${process.stdout.columns}x${process.stdout.rows}`;
     const say = line => process.stdout.write(`${line}\r\n`);
 
@@ -81,7 +82,10 @@ export default function setup() {
           while (Date.now() < end);
           say('spun');
         } else if (command === 'flood') say(`${'x'.repeat(Number(arg))}<flood-end>`);
-        else if (command === 'claim' || command === 'keep')
+        else if (command === 'tick') {
+          for (let n = 1; n <= Number(arg); n++) setTimeout(() => say(`tick ${n}`), n * 100);
+          setTimeout(() => say('tick done'), (Number(arg) + 1) * 100);
+        } else if (command === 'claim' || command === 'keep')
           claim(arg, false, command === 'keep').then(owner => say(`verdict ${owner?.number ?? 'none'}`));
         else {
           const text = `${command}${arg === undefined ? '' : ` ${arg}`}`;
@@ -99,13 +103,14 @@ export default function setup() {
           state.renderer = 'awake';
           say(`[redraw ${++state.redraws}] ${size()}${state.notice ? ` notice=${state.notice}` : ''}`);
           state.notice = undefined;
+        } else if (op === 'nap' && naps++ < Number(process.env.STUB_DEFER_NAPS ?? 0)) {
+          say('[nap deferred]');
+          return { ok: false, reason: 'waiting for terminal UI' };
         } else if (op === 'nap') {
           state.renderer = 'napped';
         } else if (op === 'wake') {
           state.renderer = 'awake';
           say('[woke]');
-        } else if (op === 'focus' && process.env.STUB_REFUSE_FOCUS) {
-          return { ok: false, reason: 'focus refused by stub' };
         }
         // STUB_HANG_ON_QUIT, a file it makes first, blocks the whole host without spinning, so it answers nothing
         // more, not even the kill after the quit.

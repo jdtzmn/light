@@ -244,8 +244,19 @@ export class HostController {
         case 'redraw':
           this.resume();
           return this.status();
-        case 'nap':
+        case 'nap': {
+          if (this.renderer !== 'awake') return this.nap();
+          const { ui, editor } = this.mode;
+          if (
+            !ui.ownsTerminal ||
+            ui.getFocusedComponent() !== editor ||
+            ui.hasOverlay() ||
+            this.status().activity === 'blocked'
+          ) {
+            return this.refuse('waiting for terminal UI');
+          }
           return this.nap();
+        }
         case 'wake':
         case 'focus':
           return this.wake();

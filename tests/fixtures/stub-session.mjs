@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parentPort, workerData } from 'node:worker_threads';
 
+let naps = 0;
 const state = { renderer: 'awake', activity: 'idle', redraws: 0, columns: workerData.columns, rows: workerData.rows };
 const size = () => `size ${state.columns}x${state.rows}`;
 const say = line => process.stdout.write(`${line}\r\n`);
@@ -41,17 +42,18 @@ parentPort.on('message', message => {
     state.renderer = 'awake';
     say(`[redraw ${++state.redraws}] ${size()}${state.notice ? ` notice=${state.notice}` : ''}`);
     state.notice = undefined;
+  } else if (op === 'nap' && naps++ < Number(process.env.STUB_DEFER_NAPS ?? 0)) {
+    say('[nap deferred]');
+    return parentPort.postMessage({
+      type: 'reply',
+      id: message.id,
+      reply: { ok: false, reason: 'waiting for terminal UI' },
+    });
   } else if (op === 'nap') {
     state.renderer = 'napped';
   } else if (op === 'wake') {
     state.renderer = 'awake';
     say('[woke]');
-  } else if (op === 'focus' && process.env.STUB_REFUSE_FOCUS) {
-    return parentPort.postMessage({
-      type: 'reply',
-      id: message.id,
-      reply: { ok: false, reason: 'focus refused by stub' },
-    });
   }
   parentPort.postMessage({
     type: 'reply',
@@ -100,7 +102,10 @@ process.stdin.on('data', chunk => {
       say(`env ${JSON.stringify({ env, cwd: process.cwd() })}`);
     } else if (command === 'size') say(size());
     else if (command === 'flood') say(`${'x'.repeat(Number(arg))}<flood-end>`);
-    else if (command === 'claim' || command === 'keep')
+    else if (command === 'tick') {
+      for (let n = 1; n <= Number(arg); n++) setTimeout(() => say(`tick ${n}`), n * 100);
+      setTimeout(() => say('tick done'), (Number(arg) + 1) * 100);
+    } else if (command === 'claim' || command === 'keep')
       claim(arg, false, command === 'keep').then(owner =>
         say(`verdict ${owner ? (owner.number ?? 'unnamed') : 'none'}`),
       );

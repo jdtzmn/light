@@ -124,6 +124,8 @@ test('a dialog raised while napped is held and shown on wake', { timeout: 30000 
     screen => has(screen, 'FIXTURE-QUESTION') && has(screen, 'FIXTURE-WIDGET'),
   );
   assert.deepEqual([views('view-create'), views('view-dispose')], [2, 1]);
+  const deferred = await live.request('nap');
+  assert.deepEqual([deferred.ok, deferred.renderer], [false, 'awake'], 'an active dialog defers nap');
   live.tty.write('held-answer');
   await live.tty.waitForScreen('typed answer', screen => has(screen, 'held-answer'));
   live.tty.write('\r');

@@ -5,9 +5,7 @@ use light::broker::PI_VALUE_FLAGS;
 use std::ffi::{OsStr, OsString};
 
 /// Light's verbs; any other first argument belongs to Pi.
-const VERBS: [&str; 6] = ["ls", "kill", "nap", "wake", "status", "reload"];
-/// Verbs gone with detaching (#88), still reserved so that `light attach` does not start a session with that prompt.
-const REMOVED: [&str; 2] = ["attach", "detach"];
+const VERBS: [&str; 4] = ["ls", "kill", "status", "reload"];
 /// Pi's own subcommands, which never start an interactive session.
 const PI_COMMANDS: [&str; 8] = [
     "install",
@@ -60,10 +58,6 @@ pub(super) enum Verb {
     },
     /// Quit a session (forced after 5 s)
     Kill { session: String },
-    /// Drop a session's renderer; the agent keeps running
-    Nap { session: String },
-    /// Rebuild a napped session's renderer
-    Wake { session: String },
     /// Print one session's status as JSON
     Status { session: String },
     /// Apply host.* config changes to the running lightd, for the sessions and hosts it starts next
@@ -79,8 +73,6 @@ pub(super) enum Route {
     /// Start a session running Pi with these arguments.
     New(Vec<OsString>),
     Verb(Verb),
-    /// A removed verb, which says so.
-    Removed(String),
 }
 
 /// Where `light`'s arguments go. `terminal` says whether stdin and stdout are both terminals: without
@@ -89,9 +81,6 @@ pub(super) fn route(args: Vec<OsString>, terminal: bool) -> Result<Route, clap::
     let first = args.first().and_then(|arg| arg.to_str());
     if first == Some("--") {
         return Ok(pi_route(args[1..].to_vec(), terminal));
-    }
-    if let Some(verb) = first.filter(|arg| REMOVED.contains(arg)) {
-        return Ok(Route::Removed(verb.into()));
     }
     if first.is_some_and(|arg| VERBS.contains(&arg)) {
         return Cli::try_parse_from(
@@ -263,27 +252,16 @@ mod tests {
         assert_eq!(route_of(&["--version"]), Route::Version);
         assert_eq!(route_of(&["-v"]), Route::Version);
         let help = help();
-        for text in [
-            "ls",
-            "kill",
-            "nap",
-            "wake",
-            "status",
-            "as long as its terminal",
-            "light -- --help",
-        ] {
+        for text in ["ls", "kill", "status", "as long as its terminal", "light -- --help"] {
             assert!(help.contains(text), "help lacks {text:?}:\n{help}");
         }
-        for text in ["attach", "detach", "Ctrl-\\"] {
+        for text in ["attach", "detach", "nap", "wake", "Ctrl-\\"] {
             assert!(!help.contains(text), "help has {text:?}:\n{help}");
         }
     }
 
     #[test]
-    fn reserved_verbs_parse_their_arguments() {
-        for args in [&["attach"][..], &["attach", "2"], &["detach", "1", "extra"]] {
-            assert_eq!(route_of(args), Route::Removed(args[0].into()), "{args:?}");
-        }
+    fn verbs_parse_their_arguments() {
         assert_eq!(route_of(&["ls"]), Route::Verb(Verb::Ls { json: false }));
         assert_eq!(route_of(&["ls", "--json"]), Route::Verb(Verb::Ls { json: true }));
         assert_eq!(
@@ -292,8 +270,21 @@ mod tests {
                 session: "fixer".into()
             })
         );
-        for args in [&["kill"][..], &["ls", "extra"], &["nap", "--bogus", "1"]] {
+        for args in [&["kill"][..], &["ls", "extra"], &["status"]] {
             assert!(route(os(args), true).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn other_words_are_pi_prompts() {
+        for args in [
+            &["attach"][..],
+            &["attach", "2"],
+            &["detach", "1", "extra"],
+            &["nap", "1"],
+            &["wake", "1"],
+        ] {
+            assert_eq!(route_of(args), Route::New(os(args)), "{args:?}");
         }
     }
 }

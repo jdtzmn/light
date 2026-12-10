@@ -293,7 +293,7 @@ fn code(output: Output, expected: i32) {
 #[test]
 fn list_and_every_control_keep_broker_json() {
     let broker = Broker::fixture();
-    for op in ["list", "status", "kill", "nap", "wake"] {
+    for op in ["list", "status", "kill"] {
         let (args, request, reply) = if op == "list" {
             (
                 vec!["ls", "--json"],
@@ -332,17 +332,6 @@ fn rejects_invalid_invocation_or_insecure_socket_before_connecting() {
     let broker = Broker::fixture();
     for args in [&["kill"][..], &["ls", "extra"]] {
         code(Client::spawn(&mut broker.client(args)).finish(), 2);
-    }
-    for args in [&["attach"][..], &["detach", "slot-A"]] {
-        let output = Client::spawn(&mut broker.client(args)).finish();
-        assert_eq!(
-            String::from_utf8_lossy(&output.stderr),
-            format!(
-                "light: {} removed: a Light session ends with its terminal (#88)\n",
-                args[0]
-            )
-        );
-        code(output, 1);
     }
     let pty = Pty::open();
     let client = pty.spawn(&mut broker.client(&[]), Some(libc::STDOUT_FILENO));
@@ -399,11 +388,11 @@ fn admin_requests_reach_any_wire_version_and_report_refusal_oversize_or_broker_e
         code(output, 1);
         assert!(wire::read_frame(&mut socket).unwrap().is_none());
     }
-    let client = Client::spawn(&mut broker.client(&["nap", "slot-A"]));
+    let client = Client::spawn(&mut broker.client(&["status", "slot-A"]));
     let (mut socket, _) = broker.request();
-    send(&mut socket, json!({"op":"error", "message":"nap unsupported"}));
+    send(&mut socket, json!({"op":"error", "message":"status unsupported"}));
     let output = client.finish();
-    assert!(String::from_utf8_lossy(&output.stderr).contains("nap unsupported"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("status unsupported"));
     assert!(output.stdout.is_empty());
     code(output, 1);
 }
@@ -498,7 +487,11 @@ fn new_keeps_argv_and_bytes_sizes_and_id_notification_separate() {
     socket.write_all(&frame[2..7]).unwrap();
     socket.write_all(&frame[7..]).unwrap();
     // Like Node's raw mode, the client keeps ONLCR so a bare \n starts a new line.
-    assert_eq!(pty.output_through(b"screen>\r\n\xff"), b"screen>\r\n\xff");
+    assert_eq!(
+        pty.output_through(b"screen>\r\n\xff"),
+        b"\x1b[?1004hscreen>\r\n\xff",
+        "focus reports are asked for once, before Pi's output"
+    );
     send(&mut socket, json!({"op":"exit", "code":17}));
     code(client.finish(), 17);
     pty.assert_restored(saved);
@@ -507,6 +500,84 @@ fn new_keeps_argv_and_bytes_sizes_and_id_notification_separate() {
     // On the normal screen, leaving the alternate screen would move the cursor back over Pi's last lines.
     cleanup.extend(pty.settled_output());
     assert!(!cleanup.windows(8).any(|bytes| bytes == b"\x1b[?1049l"));
+}
+
+#[test]
+fn focus_reporting_survives_renderer_stop_without_losing_input() {
+    let broker = Broker::fixture();
+    let mut pty = Pty::open();
+    let client = pty.spawn(&mut broker.client(&[]), None);
+    let (mut socket, request) = broker.request();
+    assert_eq!(request["op"], "create");
+    grant(&mut socket);
+    pty.output_through(b"\x1b[?1004h");
+
+    // The host's terminal cleanup may be split across output frames.
+    let output = |socket: &mut UnixStream, bytes: &[u8]| {
+        send(
+            socket,
+            json!({"op":"output", "epoch":42, "data":STANDARD.encode(bytes)}),
+        );
+    };
+    output(&mut socket, b"\x1b[?2004;100");
+    output(&mut socket, b"4l\x1b[");
+    output(&mut socket, b"0m");
+    assert!(
+        pty.output_through(b"\x1b[?1004h")
+            .ends_with(b"\x1b[?2004;1004l\x1b[0m\x1b[?1004h")
+    );
+
+    pty.master.write_all(b"\x1b[Ox\x1b[I").unwrap();
+    let focus = |focused| json!({"op":"terminal-focus", "epoch":42, "focused":focused});
+    assert_eq!(receive(&mut socket), focus(false));
+    assert_eq!(receive(&mut socket), json!({"op":"input", "epoch":42, "data":"eA=="}));
+    assert_eq!(receive(&mut socket), focus(true));
+
+    // Once Pi itself asks for focus reports, they reach it as well as Light.
+    output(&mut socket, b"\x1b[?1004h");
+    pty.output_through(b"\x1b[?1004h");
+    pty.master.write_all(b"\x1b[O").unwrap();
+    assert_eq!(receive(&mut socket), focus(false));
+    assert_eq!(
+        receive(&mut socket),
+        json!({"op":"input", "epoch":42, "data":STANDARD.encode(b"\x1b[O"), "focus":true})
+    );
+    send(&mut socket, json!({"op":"exit", "code":0}));
+    code(client.finish(), 0);
+}
+
+/// A paste whose end marker never comes must not hide focus reports for the rest of the session.
+#[test]
+fn turning_bracketed_paste_off_ends_a_paste_the_client_was_in() {
+    let broker = Broker::fixture();
+    let mut pty = Pty::open();
+    let client = pty.spawn(&mut broker.client(&[]), None);
+    let (mut socket, _) = broker.request();
+    grant(&mut socket);
+    pty.output_through(b"\x1b[?1004h");
+
+    let started = b"\x1b[200~ab";
+    pty.master.write_all(started).unwrap();
+    let mut received = Vec::new();
+    while received.len() < started.len() {
+        let frame = receive(&mut socket);
+        assert_eq!(frame["op"], "input");
+        received.extend(STANDARD.decode(frame["data"].as_str().unwrap()).unwrap());
+    }
+    assert_eq!(received, started);
+
+    send(
+        &mut socket,
+        json!({"op":"output", "epoch":42, "data":STANDARD.encode(b"\x1b[?2004l")}),
+    );
+    pty.output_through(b"\x1b[?2004l");
+    pty.master.write_all(b"\x1b[I").unwrap();
+    assert_eq!(
+        receive(&mut socket),
+        json!({"op":"terminal-focus", "epoch":42, "focused":true})
+    );
+    send(&mut socket, json!({"op":"exit", "code":0}));
+    code(client.finish(), 0);
 }
 
 #[test]

@@ -131,12 +131,12 @@ export async function createAdapter(target, sandbox, diagnostics, cleanup) {
       );
     },
     async nap(live) {
-      await command('nap', live.id);
+      live.tty.write('\x1b[O');
       await assertNapped(live);
     },
     assertNapped,
     async wake(live) {
-      await command('wake', live.id);
+      live.tty.write('\x1b[I');
       await waitStatus(live, 'renderer awake', value => value.view === 'awake' || value.renderer === 'awake');
     },
     assertBlocked: live => waitStatus(live, 'dialog blocked', value => phase(value) === 'blocked'),

@@ -82,8 +82,6 @@ SESSION       FOLDER                   MODEL      STATE  ACTIVITY  AGE
 | `light [pi args]` | Start a Pi session in the current directory, in this terminal |
 | `light ls [--json]` | List sessions as a table, or as JSON |
 | `light status SESSION` | One session's status as JSON |
-| `light nap SESSION` | Drop the session's renderer. The agent keeps running |
-| `light wake SESSION` | Rebuild the renderer |
 | `light kill SESSION` | Quit the session (forced after 5 s) |
 | `light -- [pi args]` | The same as `light [pi args]`, with every argument going to Pi, even `ls` or `--help` |
 
@@ -92,6 +90,11 @@ ID, tried in that order. The first of these that matches any session decides, so
 looks like one, and a reference that matches several sessions of that kind is an error that lists them. Numbers
 count up from 1 for each run of `lightd` and are not reused while it runs, and an ended session's number is an
 error rather than a name or folder.
+
+Light automatically drops the renderer after the terminal has been unfocused for two seconds, then rebuilds it on
+focus or keyboard input. Until Light receives a focus report, 15 minutes without terminal input triggers a nap
+instead. A known-focused terminal stays awake. Light defers auto-nap while a dialog or external editor has the
+terminal; the agent can keep working while the renderer naps.
 
 Pi's commands (`install`, `remove`, `uninstall`, `update`, `list`, `config`, `auth`, `mcp`), its non-interactive
 modes (`-p`, `--mode json|rpc`, `--export`, `--list-models`) and any run whose stdin or stdout is not a terminal
@@ -106,8 +109,8 @@ A shared host keeps whatever a closed session's extensions leave reachable, so `
 session still held in memory, and a host that has held enough (or closed 80 sessions) retires: new sessions start
 in another host, and the old one stops when its last session ends.
 
-Closing the terminal, or `light` dying, quits its session as `/quit` does. `light attach` and `light detach` were
-removed after 0.1.0-beta.1: a Light session ends with its terminal ([#88](https://github.com/jdtzmn/light/issues/88)).
+Closing the terminal, or `light` dying, quits its session as `/quit` does: a Light session ends with its terminal
+([#88](https://github.com/jdtzmn/light/issues/88)).
 The broker has no cap on sessions or clients. When it runs out of file descriptors it refuses a new session or client with `too many open files; close some sessions`, and the sessions it has keep working.
 
 Upgrading Light leaves the older release's `lightd` running its sessions on that release's host files. The new
