@@ -910,6 +910,30 @@ fn a_session_file_is_matched_through_symlinks(model: &str) {
     other.output_until(b"verdict 1");
 }
 
+/// Pi 1.8 makes a session's directory when it first writes, not when it starts (#65): a file claimed before then,
+/// spelled through a linked directory, is the one claimed after.
+fn a_session_file_is_matched_before_and_after_pi_makes_its_directory(model: &str) {
+    let daemon = Daemon::start(model);
+    let (real, link) = (daemon.dir.join("real"), daemon.dir.join("link"));
+    fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let (spelled, resolved) = (link.join("sessions/x.jsonl"), real.join("sessions/x.jsonl"));
+    let (_first, _, _) = daemon.create(&["--session", spelled.to_str().unwrap()], json!({}), 80, 24);
+    let (mut other, _, _) = daemon.create(&[], json!({}), 80, 24);
+    for file in [&spelled, &resolved] {
+        other.input(&format!("claim {}\r", file.display()));
+        other.output_until(b"verdict 1");
+    }
+    fs::create_dir(real.join("sessions")).unwrap();
+    for file in [&spelled, &resolved] {
+        other.input(&format!("claim {}\r", file.display()));
+        other.output_until(b"verdict 1");
+    }
+    // A session file is its own, whatever is nearby.
+    other.input(&format!("claim {}\r", link.join("sessions/y.jsonl").display()));
+    other.output_until(b"verdict none");
+}
+
 /// A client that asks for progress hears each extension load until the first output; one that did not, nothing.
 fn create_reports_startup_progress_to_a_client_that_asks(model: &str) {
     let daemon = Daemon::start(model);
@@ -1057,6 +1081,7 @@ all_hosts!(
     switching_to_a_session_open_elsewhere_is_refused,
     a_session_holds_the_file_it_switches_to_until_it_settles,
     a_session_file_is_matched_through_symlinks,
+    a_session_file_is_matched_before_and_after_pi_makes_its_directory,
     lightds_side_by_side_refuse_each_others_session_files,
 );
 

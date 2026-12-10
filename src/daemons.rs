@@ -4,11 +4,12 @@
 use crate::install::{flock, same, try_flock};
 use crate::wire;
 use serde_json::{Value, json};
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek};
 use std::os::unix::fs::{DirBuilderExt, FileExt, FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// What a lightd serves after an admin hello (`{"op":"hello","version":N,"admin":true}`), whatever version N is.
@@ -197,15 +198,31 @@ impl Drop for Held {
     }
 }
 
-/// Where a session file is, however it was spelled: resolved, or its directory resolved when Pi has not created it
-/// yet. Frozen across releases with `claim`, which names claim files by it.
+/// Where a session file is, however it was spelled: resolved, or else its nearest existing ancestor resolved with the
+/// rest appended, as Pi may not have made its directories yet. Frozen across releases with `claim`, which names claim
+/// files by it.
 pub fn canonical(file: &Path) -> PathBuf {
-    file.canonicalize().unwrap_or_else(|_| {
-        file.parent()
-            .and_then(|parent| parent.canonicalize().ok())
-            .zip(file.file_name())
-            .map_or_else(|| file.to_owned(), |(parent, name)| parent.join(name))
-    })
+    let mut missing = Vec::new();
+    for ancestor in file.ancestors() {
+        if let Ok(mut resolved) = ancestor.canonicalize() {
+            // Nothing is a link from here on (the resolved part has none, the rest does not exist), so a `..` is
+            // the name before it, undone.
+            for name in missing.into_iter().rev() {
+                if name == ".." {
+                    resolved.pop();
+                } else {
+                    resolved.push(name);
+                }
+            }
+            return resolved;
+        }
+        match ancestor.components().next_back() {
+            Some(Component::Normal(name)) => missing.push(name),
+            Some(Component::ParentDir) => missing.push(OsStr::new("..")),
+            _ => {}
+        }
+    }
+    file.to_owned()
 }
 
 /// The claim file for `file`, a canonical path, in `<socket directory>/claims`: the FNV-1a 128-bit hash of its
@@ -391,6 +408,15 @@ mod tests {
         // Resolved through links, and by its directory before Pi has made it.
         assert_eq!(canonical(&dir.join("link/open.jsonl")), real.join("open.jsonl"));
         assert_eq!(canonical(&dir.join("link/./new.jsonl")), real.join("new.jsonl"));
+        // Likewise when no directory on the way exists yet, however many, or it is named through a `..`.
+        assert_eq!(canonical(&dir.join("link/a/b/new.jsonl")), real.join("a/b/new.jsonl"));
+        assert_eq!(canonical(&dir.join("link/a/../new.jsonl")), real.join("new.jsonl"));
+        assert_eq!(
+            canonical(&dir.join("link/a/b/../../../new.jsonl")),
+            dir.canonicalize().unwrap().join("new.jsonl")
+        );
+        assert_eq!(canonical(&dir.join("link/real/../new.jsonl")), real.join("new.jsonl"));
+        assert_eq!(canonical(&dir.join("link/../real/open.jsonl")), real.join("open.jsonl"));
         assert_eq!(
             canonical(Path::new("/no/such/dir/x.jsonl")),
             Path::new("/no/such/dir/x.jsonl")
