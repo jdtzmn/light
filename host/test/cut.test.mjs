@@ -232,7 +232,10 @@ test('cut-off: a neighbour that waits on a tool and stays silent past the longer
 });
 
 // A turn waiting on the user (a confirm in an input handler) is not mid-turn: it may wait for as long as the user does.
-test('cut-off: a neighbour waiting on a dialog is not judged', { timeout: 120000 }, async t => {
+// The shard retires all the same: what the cut-off dropped may have been its own.
+test('cut-off: a neighbour waiting on a dialog is not judged, and the shard retires at once', {
+  timeout: 120000,
+}, async t => {
   const { host, start, cutWhenStuck, works } = await setup(t, {
     LIGHT_TEST_CUT_PROGRESS_MS: '3000',
     LIGHT_TEST_CUT_WAITING_MS: '3000',
@@ -247,6 +250,7 @@ test('cut-off: a neighbour waiting on a dialog is not judged', { timeout: 120000
     ms: 30000,
     diagnostic: host.stderr,
   });
+  assert.match(host.stderr(), /retiring: the cut-off emptied the microtask queue; it takes no new sessions/);
   // Past both bounds.
   await new Promise(resolve => setTimeout(resolve, 4000));
   assert.ok(host.alive());

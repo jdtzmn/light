@@ -332,8 +332,8 @@ function move(state, message, restart = false) {
   for (const socket of state.waiters) socket.write(line);
 }
 
-// A session left waiting on work the host lost restarts at once: its turn will not end. The host retires, as the
-// work it lost may be its own as well (timers, transform replies), and leaves once its other sessions have.
+// A session left waiting on work the host lost restarts elsewhere: its turn will not end. The host retires (cutOff
+// already has), and leaves once its other sessions have.
 const RESTARTED =
   'light restarted this session: a stuck session in the same process was stopped, and this one lost work it was waiting on';
 function restart(state, why, message = RESTARTED) {
@@ -498,6 +498,8 @@ function cutOff(state, { extension, at }, queueRan, auto) {
   if (queueRan) return;
   for (const id of closing) close(id);
   const dropped = 'the cut-off emptied the microtask queue';
+  // What it dropped may be the host's own (timers, transform replies), so no new session should start here.
+  retire(dropped);
   const working = [...sessions.values()]
     .map(other => [other, other.handle?.turn?.()])
     .filter(([, turn]) => turn?.working);
