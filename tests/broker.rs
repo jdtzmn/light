@@ -3546,11 +3546,11 @@ fn a_session_relaunched_after_a_reload_between_shard_models_moves_to_a_new_shard
 fn light_reload_applies_what_a_fresh_launch_would_start_and_reports_it() {
     let daemon = Daemon::start_with("worker", &[("LIGHT_SESSIONS_PER_HOST", "2")]);
     let (_conn, id, _) = daemon.create(&[], json!({}), 80, 24);
-    // `light` here has no config and no environment: what it would start is dedicated hosts, 5 to a host.
+    // `light` here has no config and no environment: what it would start is shared hosts, 10 to a host.
     assert_eq!(
         daemon.light_text(&["reload"]),
-        "lightd: host.model worker → dedicated (applies to new sessions; 1 session stays on worker hosts)\n\
-         lightd: host.sessionsPerShard 2 → 5 (applies to new hosts)\n"
+        "lightd: host.model worker → shared (applies to new sessions; 1 session stays on worker hosts)\n\
+         lightd: host.sessionsPerShard 2 → 10 (applies to new hosts)\n"
     );
     assert_eq!(daemon.light_text(&["reload"]), "lightd: settings unchanged\n");
     assert_eq!(model_of(&daemon, &id), "worker");
