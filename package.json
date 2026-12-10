@@ -1,6 +1,7 @@
 {
   "name": "light-tooling",
   "private": true,
+  "license": "MIT",
   "scripts": {
     "check": "biome check",
     "fix": "biome check --write"
