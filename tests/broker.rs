@@ -2389,14 +2389,16 @@ fn shared_session_restarts_in_another_shard_when_its_host_asks() {
     restarted.input("restart testing\r");
     let pid = grant_of(&mut restarted, &restarted_id);
     assert!(pid != shard && alive(pid));
-    // It resumes from its session file, with its history, at its size, and says why.
-    let output = restarted.output_until(b"notice light restarted this session: testing");
+    // It resumes from its session file, with its history, at its size, and says why: the stub prints the history
+    // right after the notice, so both may come in one frame.
+    let output = restarted.output_until(br#"history ["remember"]"#);
     let output = String::from_utf8_lossy(&output);
     assert!(
-        output.contains(r#""--session","#) && output.contains("ready size 90x30"),
+        output.contains(r#""--session","#)
+            && output.contains("ready size 90x30")
+            && output.contains("notice light restarted this session: testing"),
         "{output}"
     );
-    restarted.output_until(br#"history ["remember"]"#);
     restarted.input("again\r");
     restarted.output_until(b"echo:again");
 
