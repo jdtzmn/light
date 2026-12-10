@@ -281,4 +281,5 @@ module that relies on it, then bump both pins together.
 
 ## License
 
-TBD.
+MIT, see [LICENSE](LICENSE). Release archives also ship `THIRD_PARTY_NOTICES.md` with the licenses of the bundled
+Rust crates and Node packages.

@@ -373,6 +373,13 @@ try {
     // Nothing of the installer's left beside it.
     const releases = readdirSync(join(prefix, 'share/light')).filter(entry => !entry.startsWith('.'));
     assert.deepEqual(releases, [release], 'one release installed');
+    // The licenses travel with the install: ours, and the third-party notices naming Pi and the crates.
+    const shipped = join(prefix, 'share/light', release);
+    assert.match(readFileSync(join(shipped, 'LICENSE'), 'utf8'), /^MIT License/);
+    assert.match(
+      readFileSync(join(shipped, 'THIRD_PARTY_NOTICES.md'), 'utf8'),
+      /@earendil-works\/pi-coding-agent .*MIT/,
+    );
     // As an install by another user, or a read-only volume: nothing may write into it at run time.
     execFileSync('chmod', ['-R', 'a-w', prefix]);
     return prefix;

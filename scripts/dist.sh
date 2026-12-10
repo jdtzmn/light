@@ -20,6 +20,12 @@ cp host/*.mjs host/package.json host/package-lock.json "$share/host/"
 cp -R host/isolate "$share/host/"
 npm ci --prefix "$share/host" --omit=dev --no-audit --no-fund
 
+# The licenses of everything shipped; fails on a package without an allowed license. After the build, which fetched
+# the crates' sources. The installer copies share/light/<version> whole, so an installed prefix keeps them too.
+node scripts/third-party-notices.mjs "$target" "$share/host" "$share/THIRD_PARTY_NOTICES.md"
+cp LICENSE "$share/"
+cp LICENSE "$share/THIRD_PARTY_NOTICES.md" "$stage/"
+
 cat >"$stage/INSTALL.md" <<EOF
 # Light $version ($target)
 

@@ -1,6 +1,7 @@
 {
   "name": "light-dedicated-host",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "bin": {
     "light-pi-host": "./light-host.mjs"
