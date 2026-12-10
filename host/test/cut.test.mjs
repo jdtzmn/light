@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { createSandbox, eventually } from '../../tests/harness/sandbox.mjs';
@@ -11,10 +12,10 @@ import { startSharedHost } from './shared-helpers.mjs';
 const spinFixture = fileURLToPath(new URL('./fixtures/spin.mjs', import.meta.url));
 const stubSession = fileURLToPath(new URL('../../tests/fixtures/stub-shared-session.mjs', import.meta.url));
 
-async function setup(t, env = {}) {
+async function setup(t, env = {}, options = {}) {
   const sandbox = createSandbox();
   t.after(() => sandbox.dispose());
-  const host = await startSharedHost({ env });
+  const host = await startSharedHost({ env, ...options });
   t.after(() => host.dispose());
   const start = async (label, sessionEnv = {}) => {
     const slot = sandbox.session(label);
@@ -72,6 +73,25 @@ for (const how of ['sync', 'input', 'tick', 'await', 'microtask', 'timer']) {
     assert.doesNotMatch(host.stderr(), /could not cut off/);
   });
 }
+
+// Node names a frame by the path its file was loaded from, the real one unless told to keep symlinks: the allowlist
+// matches either (Pi's frames here; the isolation frames go through the same within() in host/shared-host.mjs).
+test('cut-off: a host loaded through a symlink it keeps still cuts a session off', { timeout: 120000 }, async t => {
+  const dir = mkdtempSync('/tmp/light-host-link-');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const link = join(dir, 'host');
+  symlinkSync(fileURLToPath(new URL('..', import.meta.url)), link);
+  const { start, cutWhenStuck, works } = await setup(
+    t,
+    {},
+    { nodeArgs: ['--preserve-symlinks', '--preserve-symlinks-main'], path: join(link, 'shared-host.mjs') },
+  );
+  const b = await start('b');
+  const a = await start('a');
+  await typeAndSubmit(a, '/spin sync');
+  assert.deepEqual(await cutWhenStuck('a'), { ok: true, cut: true });
+  await works(b, 'after');
+});
 
 test('cut-off: the termination lands where the cut hook ran, so stuck code about to return never does', {
   timeout: 120000,

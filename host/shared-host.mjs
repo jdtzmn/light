@@ -316,10 +316,19 @@ function guarded(fn) {
     );
   return result;
 }
-const isolationCode = fileURLToPath(new URL('./isolate/', import.meta.url));
-// Pi and the packages it loads: host/package.json pins Pi, so they are in the host's own node_modules, by its real path
-// as Node names their frames.
-const piCode = `${fs.realpathSync(fileURLToPath(new URL('./node_modules/', import.meta.url)))}/`;
+// The path of a file within the host's dir, or undefined: by the path the host was loaded from or the real one, as
+// Node names frames by their real path unless told to keep symlinks (a symlinked node_modules, say).
+const within = dir => {
+  const named = fileURLToPath(new URL(dir, import.meta.url));
+  const real = `${fs.realpathSync(named)}/`;
+  return file => {
+    const from = [named, real].find(prefix => file.startsWith(prefix));
+    return from && file.slice(from.length);
+  };
+};
+const inIsolation = within('./isolate/');
+// Pi and the packages it loads: host/package.json pins Pi, so they are in the host's own node_modules.
+const inPi = within('./node_modules/');
 // Node's frames that a termination may unwind, each tested in host/test/cut.test.mjs: the ticks and microtasks
 // processTicksAndRejections runs (queueMicrotask's through runInAsyncScope), and timers, with the ticks and
 // microtasks they drain between callbacks (runNextTicks, which has no finally block). What their skipped finally
@@ -365,8 +374,10 @@ const shardIsolation = new Set(['transpile-cache.mjs', 'prefetch.mjs', 'transfor
 // code or a dependency they share, each session running its own instance); never the host's own.
 const droppable = (frame, session) => {
   if (frame.file.startsWith('node:')) return nodeFrames.has(`${frame.file} ${frameName(frame)}`);
-  if (frame.file.startsWith(piCode)) return piFrames.has(`${frame.file.slice(piCode.length)} ${frameName(frame)}`);
-  if (frame.file.startsWith(isolationCode)) return !shardIsolation.has(frame.file.slice(isolationCode.length));
+  const pi = inPi(frame.file);
+  if (pi !== undefined) return piFrames.has(`${pi} ${frameName(frame)}`);
+  const isolationFile = inIsolation(frame.file);
+  if (isolationFile !== undefined) return !shardIsolation.has(isolationFile);
   return isolation.loaded(frame.file, session);
 };
 const frameName = frame => frame.fn ?? '<anonymous>';

@@ -16,10 +16,10 @@ export const sharedNodeArgs = [
 
 // The shared host on its control socket, with worker-helpers' client terminals for its sessions. The host runs in
 // its own directory (`cwd`), so a session's relative path that escapes to the host's cwd shows up there.
-export async function startSharedHost({ env = {}, nodeArgs = [] } = {}) {
+export async function startSharedHost({ env = {}, nodeArgs = [], path = sharedHost } = {}) {
   const dir = realpathSync(mkdtempSync('/tmp/light-shared-host-'));
   const socket = join(dir, 'host.sock');
-  const child = spawn(process.execPath, [...sharedNodeArgs, ...nodeArgs, sharedHost], {
+  const child = spawn(process.execPath, [...sharedNodeArgs, ...nodeArgs, path], {
     cwd: dir,
     // fd 3 is the lifeline lightd holds (src/broker/shard.rs).
     env: { ...process.env, ...env, LIGHT_HOST_CONTROL: socket, LIGHT_HOST_LIFELINE: '3' },
