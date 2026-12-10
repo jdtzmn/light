@@ -34,6 +34,7 @@ export function forgetForced() {
 const sidOf = () => forced?.sid ?? sessionOf();
 
 const entries = new Map(); // sid -> Set<entry>
+const drained = new Set(); // sids drain() has closed
 const disconnected = new WeakSet();
 const alive = {
   timeout: h => !h._destroyed,
@@ -51,6 +52,16 @@ const isAlive = entry => alive[entry.kind](entry.handle);
 const PRUNE_AT = 1024;
 export function add(kind, handle, dispose, detail, sid = sidOf()) {
   if (!sid) return handle;
+  // Code of a closed session still running (Pi's shutdown after a lost terminal): recording it would start a set
+  // that no drain ever empties, holding every finished timer's callback, and the session behind it, for the host's life.
+  if (drained.has(sid)) {
+    queueMicrotask(() => {
+      try {
+        dispose();
+      } catch {}
+    });
+    return handle;
+  }
   let set = entries.get(sid);
   if (!set) {
     set = Object.assign(new Set(), { pruneAt: PRUNE_AT });
@@ -69,6 +80,7 @@ export function add(kind, handle, dispose, detail, sid = sidOf()) {
 export function drain(sid) {
   const set = entries.get(sid) ?? new Set();
   entries.delete(sid);
+  drained.add(sid);
   const report = { total: 0, byKind: {}, byPkg: {}, errors: [] };
   for (const entry of set) {
     if (!isAlive(entry)) continue;

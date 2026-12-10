@@ -114,7 +114,7 @@ fn pi_route(args: Vec<OsString>, terminal: bool) -> Route {
     }
 }
 
-/// The flags that decide a route, read the way Pi 1.7.0's `parseArgs` (dist/cli/args.js) reads them, so
+/// The flags that decide a route, read the way Pi 1.9.0's `parseArgs` (dist/cli/args.js) reads them, so
 /// another flag's value never counts.
 #[derive(Default)]
 struct PiFlags {

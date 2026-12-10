@@ -18,7 +18,7 @@ unchanged, and parity tests compare it cell by cell against plain `pi`.
 
 ## Why
 
-- **It's just Pi.** Pi 1.7.0 runs with your own extensions and settings. Light only adds the plumbing around it.
+- **It's just Pi.** Pi 1.9.0 runs with your own extensions and settings. Light only adds the plumbing around it.
 - **Less memory per agent.** A stock `pi` process costs about 225 MiB with real extensions. Light's default shared
   host runs many sessions in one Node isolate and gives each one private extension state, at about 35 MiB of
   footprint per extra session. It shares a thread between sessions, so it has [costs](#host-models); `dedicated`
@@ -44,7 +44,7 @@ the releases no `lightd` runs.
 ```sh
 git clone git@github.com:jdtzmn/light.git && cd light
 cargo build --release
-(cd host && npm ci)     # pins @earendil-works/pi-coding-agent 1.7.0
+(cd host && npm ci)     # pins @earendil-works/pi-coding-agent 1.9.0
 ```
 
 The binaries are `target/release/light` and `target/release/lightd`; they find the host scripts in this checkout.

@@ -17,7 +17,7 @@ export const hostScripts = {
   LIGHT_WORKER_HOST: join(repo, 'host/worker-host.mjs'),
   LIGHT_SHARED_HOST: join(repo, 'host/shared-host.mjs'),
 };
-export const pins = { node: '24.16.0', pi: '1.7.0', pty: '1.1.0', xterm: '5.5.0', fixture: 1 };
+export const pins = { node: '24.16.0', pi: '1.9.0', pty: '1.1.0', xterm: '5.5.0', fixture: 1 };
 
 export async function eventually(description, check, { ms = 5000, diagnostic } = {}) {
   const end = performance.now() + ms;

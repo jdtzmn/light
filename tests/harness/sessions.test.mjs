@@ -1,4 +1,4 @@
-// Real Pi 1.7.0 through `light` and stock `pi` in one throwaway HOME: hosted sessions live where stock Pi
+// Real Pi 1.9.0 through `light` and stock `pi` in one throwaway HOME: hosted sessions live where stock Pi
 // keeps them, so -c, -r and --session see both, and one session file never has two hosted writers (#43).
 // Needs target/debug/light and lightd (cargo build); LIGHT_TEST_MODELS picks the host models.
 import assert from 'node:assert/strict';
@@ -277,6 +277,54 @@ for (const hostModel of models) {
     await shows(tty, 'Five-complete');
     assert.ok(!tty.screen().rows.some(row => row.includes('Six-complete')));
     await quit(tty);
+  });
+
+  // Pi 1.8 keeps /new, /fork and /clone of a session opened by path in the cwd's default directory, not beside the
+  // file. Light must put them where stock Pi does, so the same steps run on both and the layouts are compared.
+  test(`${hostModel}: --session <path> then /new and /clone put sessions where stock pi puts them`, async t => {
+    const layouts = [];
+    for (const target of ['pi', 'light']) {
+      const w = world(t, hostModel);
+      let tty = w.pi([]);
+      await say(tty, 'Alpha');
+      await quit(tty);
+      const [original] = w.files();
+      // The file the way `pi --session <path>` meets one from another place: outside the sessions directory.
+      const elsewhere = join(w.root, 'elsewhere');
+      mkdirSync(elsewhere);
+      const opened = join(elsewhere, basename(original));
+      copyFileSync(original, opened);
+      rmSync(original);
+
+      tty = w[target](['--session', opened]);
+      await shows(tty, 'Alpha-complete');
+      await say(tty, 'Beta');
+      tty.write('/new\r');
+      await tty.waitForScreen('a new session', screen => !screen.rows.some(row => row.includes('Beta-complete')), slow);
+      await say(tty, 'Gamma');
+      tty.write('/clone\r');
+      await shows(tty, 'Cloned to new session');
+      await quit(tty);
+
+      const names = dir => (existsSync(dir) ? readdirSync(dir, { recursive: true }).sort() : []);
+      // Paths relative to the world, with its random names and the session files' timestamps and ids removed.
+      const shape = path =>
+        path
+          .replace(w.root, 'ROOT')
+          .replace(/light-s-[A-Za-z0-9]+/g, 'ROOT')
+          .replace(/\d{4}-\d\d-\d\dT[\d-]+Z_[0-9a-f-]+\.jsonl$/, 'SESSION.jsonl');
+      const found = [...w.files(), ...names(elsewhere).map(name => join(elsewhere, name))].map(shape).sort();
+      layouts.push({
+        target,
+        found,
+        prompts: [opened, ...w.files()]
+          .filter(existsSync)
+          .map(file => prompts(file).join(','))
+          .sort(),
+      });
+    }
+    assert.deepEqual(layouts[1].found, layouts[0].found, 'the session files are where stock pi puts them');
+    assert.deepEqual(layouts[1].prompts, layouts[0].prompts, 'each session holds what stock pi puts in it');
   });
 
   // A shared session's forced quit cuts off the stall that holds its shard (host/stall-watch.mjs).
