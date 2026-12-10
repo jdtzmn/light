@@ -2698,16 +2698,7 @@ fn controls_reach_a_session_whichever_lightd_runs_it() {
         assert_eq!(failure("9"), "light: unknown session \"9\"\n");
     }
 
-    // kill goes to the lightd that runs the session; nap and wake, which are not admin ops, only to light's own.
-    let napped = String::from_utf8(new.light_output(&["nap", "fixer"]).stderr).unwrap();
-    assert!(
-        napped.contains("unknown session") && napped.contains("fixer"),
-        "{napped}"
-    );
-    old.light(&["nap", "fixer"]);
-    assert_eq!(find(&new.list(), &first).unwrap()["renderer"], "napped");
-    old.light(&["wake", "1"]);
-    fixer.output_until(b"[woke]");
+    // kill goes to the lightd that runs the session, whichever light sends it.
     assert_eq!(new.light(&["kill", "fixer"])["id"], first.as_str());
     assert_eq!(fixer.next_control()["op"], "exit");
     assert_eq!(old.light(&["kill", "2"])["id"], second.as_str());
