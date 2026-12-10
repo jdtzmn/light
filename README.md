@@ -31,7 +31,7 @@ Light needs Node 24.8 or newer at runtime, on `PATH` or set in `LIGHT_NODE`. Nod
 **From a release** (macOS arm64/x86_64, Linux x86_64/arm64), installed into `~/.local` (override with `PREFIX`):
 
 ```sh
-gh api repos/jdtzmn/light/contents/scripts/install.sh -H 'Accept: application/vnd.github.raw' | sh
+curl -fsSL https://raw.githubusercontent.com/jdtzmn/light/main/scripts/install.sh | sh
 ```
 
 Or download `light-<version>-<target>.tar.gz` from [Releases](https://github.com/jdtzmn/light/releases) and
@@ -42,7 +42,7 @@ the releases no `lightd` runs.
 **From source** (needs Rust):
 
 ```sh
-git clone git@github.com:jdtzmn/light.git && cd light
+git clone https://github.com/jdtzmn/light.git && cd light
 cargo build --release
 (cd host && npm ci)     # pins @earendil-works/pi-coding-agent 1.9.0
 ```
