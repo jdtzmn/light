@@ -7,20 +7,39 @@
 // fs call) answers one sample, when it returns to JavaScript: its caller, or whatever runs next if the caller has
 // no interrupt check left. When the loop comes back, the main thread measures the stall and reports it with the
 // samples taken during it. Nothing runs per callback: the inspector is touched only while the loop is stalled.
+//
+// The watchdog also cuts a stall off when lightd asks, on its own socket since the main thread cannot answer: it
+// evaluates the cut hook inside the blocking code, and if the hook agrees, the hook itself sends
+// Runtime.terminateExecution as its last act, so the termination lands inside the stuck code and not in whatever
+// runs after it. The heartbeat moving again confirms the cut; until it does the watchdog asks
+// again, and whatever it cannot cut off (a refusal that persists, a native call that does not return, a loop the
+// termination did not end) it leaves stuck, and says so.
+import inspector from 'node:inspector';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 
 export const STALL_MS = 100;
 const TICK_MS = 50;
 const POLL_MS = 25;
+// How long a cut request may take, whatever holds it up. A termination sent just before it may still take its
+// landing time (CUT_LAND_MS): about 4 s in all, under lightd's 6 s CUT_TIMEOUT in src/broker/shard.rs.
+const CUT_DEADLINE_MS = 3500;
+// How long a termination may take to end the stall before the watchdog sends another.
+const CUT_LAND_MS = 500;
+// How long another session's stall is waited out before the answer is that it is busy.
+const CUT_BUSY_MS = 1000;
 const HOOK = Symbol.for('light.stall-sample');
+const CUT = Symbol.for('light.stall-cut');
 
 const watchdog = `
 // getBuiltinModule, not require: the worker inherits the process's flags, which may make eval code ESM.
-const { parentPort, workerData: { beat, stallMs, pollMs } } = process.getBuiltinModule('node:worker_threads');
+const { parentPort, workerData: { beat, stallMs, pollMs, cutSocket, deadlineMs, landMs, busyMs } } =
+  process.getBuiltinModule('node:worker_threads');
 const inspector = process.getBuiltinModule('node:inspector');
+const fs = process.getBuiltinModule('node:fs');
+const net = process.getBuiltinModule('node:net');
 const report = (kind, error) => parentPort.postMessage({ kind, message: String(error?.message ?? error) });
-let seen = Atomics.load(beat, 0), since = performance.now(), taken = 0, session;
+let seen = Atomics.load(beat, 0), since = performance.now(), taken = 0, session, cutting = false, tickets = 0;
 // One inspector session per stall, disconnected once its replies are in: one still connected when the process
 // exits makes Node wait for it.
 function close() {
@@ -28,6 +47,19 @@ function close() {
   session.closing = true;
   if (session.pending === 0) session.disconnect();
   session = undefined;
+}
+function post(method, params, callback) {
+  if (!session) {
+    const fresh = Object.assign(new inspector.Session(), { pending: 0 });
+    fresh.connectToMainThread();
+    session = fresh;
+  }
+  const current = session;
+  current.pending++;
+  current.post(method, params, (error, reply) => {
+    if (--current.pending === 0 && current.closing) current.disconnect();
+    callback(error, reply);
+  });
 }
 setInterval(() => {
   const tick = Atomics.load(beat, 0);
@@ -42,35 +74,136 @@ setInterval(() => {
   if (due <= taken || session?.pending) return;
   taken = due;
   try {
-    if (!session) {
-      session = Object.assign(new inspector.Session(), { pending: 0 });
-      session.connectToMainThread();
-    }
+    post('Runtime.evaluate', { expression: 'globalThis[Symbol.for("light.stall-sample")](' + tick + ')' }, (error, reply) => {
+      if (error) report('connect', error);
+      else if (reply?.exceptionDetails)
+        report('hook', reply.exceptionDetails.exception?.description ?? reply.exceptionDetails.text);
+    });
   } catch (error) {
     session = undefined;
-    return report('connect', error);
+    report('connect', error);
   }
-  const current = session;
-  current.pending++;
-  current.post('Runtime.evaluate', { expression: 'globalThis[Symbol.for("light.stall-sample")](' + tick + ')' }, (error, reply) => {
-    if (--current.pending === 0 && current.closing) current.disconnect();
-    if (error) report('connect', error);
-    else if (reply?.exceptionDetails)
-      report('hook', reply.exceptionDetails.exception?.description ?? reply.exceptionDetails.text);
-  });
 }, pollMs);
+
+// Cut off the stall if the cut hook agrees it is target's. Answers {idle} when there is no stall, {busy} when it
+// is another session's, {cut} once the termination has ended it, and {stuck: reason} when it cannot be cut off by
+// the deadline; the session is then left as it is, unless the hook agreed ({ending: true}): the host then ends it
+// once its stall does. Each hook evaluation carries a ticket in beat[1] that the hook claims (negating it) before
+// it decides, so one that runs late (after a native call returns) once this request is over does nothing, and one
+// already deciding at the deadline is waited for.
+function cut(target, answer) {
+  const tick = Atomics.load(beat, 0);
+  if (tick !== seen || performance.now() - since < stallMs) return answer({ idle: true });
+  if (cutting) return answer({ pending: true });
+  cutting = true;
+  let done = false, posted = 0, why = 'its stall is outside JavaScript (a native call that has not returned)';
+  let evaluating = 0, expired = false;
+  const busyUntil = performance.now() + busyMs;
+  const end = reply => {
+    if (done) return;
+    done = true;
+    clearTimeout(deadline);
+    Atomics.store(beat, 1, 0);
+    cutting = false;
+    answer(reply);
+  };
+  const giveUp = () => {
+    if (posted) why = 'it was still blocked after ' + posted + ' terminations';
+    const outcome = posted ? 'it ends once its stall does' : 'leaving it stuck';
+    try {
+      fs.writeSync(2, 'shared-host: could not cut off session ' + target + ': ' + why + '; ' + outcome + '\\n');
+    } catch {}
+    end({ stuck: why, ...(posted && { ending: true }) });
+  };
+  const deadline = setTimeout(() => {
+    if (evaluating && Atomics.compareExchange(beat, 1, evaluating, 0) !== evaluating) expired = true;
+    else giveUp();
+  }, deadlineMs);
+  const attempt = () => {
+    if (done) return;
+    if (Atomics.load(beat, 0) !== tick) return end(posted ? { cut: true } : { idle: true });
+    if (expired) return giveUp();
+    const ticket = ++tickets;
+    evaluating = ticket;
+    Atomics.store(beat, 1, ticket);
+    const expression = 'globalThis[Symbol.for("light.stall-cut")](' + tick + ', ' + ticket + ', ' + JSON.stringify(target) + ')';
+    try {
+      post('Runtime.evaluate', { expression, returnByValue: true }, (error, reply) => {
+        evaluating = 0;
+        if (done) return;
+        const verdict = error
+          ? { refuse: error.message }
+          : reply.exceptionDetails
+            ? { refuse: reply.exceptionDetails.exception?.description ?? reply.exceptionDetails.text }
+            : reply.result.value;
+        if (verdict?.stale) return attempt();
+        if (verdict?.busy) return performance.now() < busyUntil && !expired ? setTimeout(attempt, pollMs) : end(verdict);
+        if (!verdict?.cut) {
+          why = verdict?.refuse ?? 'no verdict';
+          return expired ? giveUp() : setTimeout(attempt, pollMs);
+        }
+        posted++;
+        const sent = performance.now();
+        const landed = () => {
+          if (done) return;
+          if (Atomics.load(beat, 0) !== tick) return end({ cut: true });
+          setTimeout(performance.now() - sent < landMs ? landed : attempt, pollMs);
+        };
+        landed();
+      });
+    } catch (error) {
+      session = undefined;
+      evaluating = 0;
+      why = String(error.message);
+      setTimeout(attempt, pollMs);
+    }
+  };
+  attempt();
+}
+
+if (cutSocket) {
+  fs.rmSync(cutSocket, { force: true });
+  net
+    .createServer(socket => {
+      let buffer = '';
+      socket.setEncoding('utf8');
+      socket.on('error', () => {});
+      socket.on('data', chunk => {
+        buffer += chunk;
+        const end = buffer.indexOf('\\n');
+        if (end === -1) return;
+        socket.removeAllListeners('data');
+        let request;
+        try {
+          request = JSON.parse(buffer.slice(0, end));
+        } catch {}
+        if (request?.op !== 'cut' || typeof request.session !== 'string')
+          return socket.end(JSON.stringify({ ok: false, reason: 'expected {op: "cut", session}' }) + '\\n');
+        cut(request.session, reply => socket.end(JSON.stringify({ ok: true, ...reply }) + '\\n'));
+      });
+    })
+    .on('error', error => report('cut', error))
+    .listen(cutSocket)
+    .unref();
+}
 `;
 
-// Stack frames as [{file, line}], innermost first, whatever Error.prepareStackTrace the process has installed.
-function callsites() {
+// Stack frames as [{file, line, fn, async}], innermost first, whatever Error.prepareStackTrace the process has
+// installed; with internal, Node's own frames too (file 'node:…'), and the whole stack.
+function callsites({ internal = false } = {}) {
   const { prepareStackTrace, stackTraceLimit } = Error;
   Error.prepareStackTrace = (_, sites) => sites;
-  Error.stackTraceLimit = 64;
+  Error.stackTraceLimit = internal ? Infinity : 64;
   try {
     return new Error().stack
       .slice(2)
-      .map(site => ({ file: site.getFileName(), line: site.getLineNumber() }))
-      .filter(site => site.file && !site.file.startsWith('node:'))
+      .map(site => ({
+        file: site.getFileName(),
+        line: site.getLineNumber(),
+        fn: site.getFunctionName(),
+        async: site.isAsync(),
+      }))
+      .filter(site => site.file && (internal || !site.file.startsWith('node:')))
       .map(site => (site.file.startsWith('file:') ? { ...site, file: fileURLToPath(site.file) } : site));
   } finally {
     Error.prepareStackTrace = prepareStackTrace;
@@ -92,8 +225,12 @@ export function verdict(samples, key) {
 // (cpuMs is the main thread's CPU time over it); onError({kind, message}) when sampling fails: 'connect' (no
 // inspector) or 'hook' (sample() threw). Stalls are measured either way. `ready` resolves once the watchdog runs;
 // the watchdog and heartbeat are unref'd, so something else must keep the loop alive meanwhile.
-export function watchStalls({ sample, onStall, onError }) {
-  const beat = new Int32Array(new SharedArrayBuffer(4));
+// With cutSocket, the watchdog takes cut requests there; cut({target, frames, samples}) then runs inside the
+// blocking code, with the whole stack (Node's frames included), this stall's samples and one taken now, and returns
+// {cut: true} to have it terminated, {busy: <session>} for another session's stall, or {refuse: reason}.
+export function watchStalls({ sample, onStall, onError, cutSocket, cut }) {
+  // [0] the heartbeat; [1] the cut hook evaluation the watchdog is waiting on, if any.
+  const beat = new Int32Array(new SharedArrayBuffer(8));
   let samples = [];
   let latest = -Infinity;
   // A late sample from a stall that has already ended carries an old tick and is dropped; one closer than
@@ -103,6 +240,22 @@ export function watchStalls({ sample, onStall, onError }) {
     if (tick !== Atomics.load(beat, 0) || now - latest < STALL_MS / 2) return;
     latest = now;
     samples.push(sample(callsites()));
+  };
+  globalThis[CUT] = (tick, ticket, target) => {
+    if (tick !== Atomics.load(beat, 0) || Atomics.compareExchange(beat, 1, ticket, -ticket) !== ticket)
+      return { stale: true };
+    const frames = callsites({ internal: true });
+    const own = frames.filter(frame => !frame.file.startsWith('node:'));
+    const answer = cut({ target, frames, samples: [...samples, sample(own)] });
+    if (!answer?.cut) return answer;
+    // Sent from inside the stuck code, as the last thing this hook runs: the termination lands at the interrupt check
+    // this hook ran at, before the stuck code runs on (host/test/cut.test.mjs). Sent from the watchdog once this
+    // returned, it could land in whatever ran after the stall ended; and one that lands in this hook is dropped with
+    // it, so nothing may run after the post.
+    const terminator = new inspector.Session();
+    terminator.connect();
+    terminator.post('Runtime.terminateExecution', () => terminator.disconnect());
+    return answer;
   };
   const cpuTime = () => {
     const { user, system } = process.threadCpuUsage();
@@ -125,7 +278,18 @@ export function watchStalls({ sample, onStall, onError }) {
   let worker;
   let ready;
   try {
-    worker = new Worker(watchdog, { eval: true, workerData: { beat, stallMs: STALL_MS, pollMs: POLL_MS } });
+    worker = new Worker(watchdog, {
+      eval: true,
+      workerData: {
+        beat,
+        stallMs: STALL_MS,
+        pollMs: POLL_MS,
+        cutSocket,
+        deadlineMs: CUT_DEADLINE_MS,
+        landMs: CUT_LAND_MS,
+        busyMs: CUT_BUSY_MS,
+      },
+    });
     ready = new Promise(resolve => {
       worker.once('online', resolve);
       worker.once('error', resolve);
@@ -142,6 +306,7 @@ export function watchStalls({ sample, onStall, onError }) {
     stop() {
       clearInterval(timer);
       delete globalThis[HOOK];
+      delete globalThis[CUT];
       return worker?.terminate();
     },
   };

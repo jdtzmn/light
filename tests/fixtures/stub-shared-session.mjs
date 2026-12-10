@@ -99,6 +99,20 @@ export default function setup() {
       dispatch(op, request) {
         if (op === 'claimed') verdicts.get(request.serial)?.(request.owner);
         if (op === 'notice') state.notice = request.text;
+        // Holds the host mid-request, which no cut-off may interrupt; `later` in a continuation, as Pi's controller
+        // runs its requests, and `after` in a microtask once the dispatch has answered, before the reply is written.
+        const spin = () => {
+          for (const end = Date.now() + request.ms; Date.now() < end; );
+        };
+        if (op === 'spin' && request.after) {
+          queueMicrotask(spin);
+          return { ok: true, renderer: state.renderer, activity: state.activity, reason: 'stub spin' };
+        }
+        if (op === 'spin' && request.later)
+          return Promise.resolve()
+            .then(spin)
+            .then(() => ({ ok: true, renderer: state.renderer, activity: state.activity, reason: 'stub spin' }));
+        if (op === 'spin') spin();
         if (op === 'redraw') {
           state.renderer = 'awake';
           say(`[redraw ${++state.redraws}] ${size()}${state.notice ? ` notice=${state.notice}` : ''}`);

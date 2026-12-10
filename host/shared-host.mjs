@@ -14,7 +14,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { createServer } from 'node:net';
 import { Readable, Writable } from 'node:stream';
 import tty from 'node:tty';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { installApiProviders } from './api-providers.mjs';
 import { installDetachedChildren } from './detached-children.mjs';
 import { PATCHES, patchFileUrl } from './pi-patches.mjs';
@@ -23,7 +23,10 @@ import { endGroup, onLightdGone } from './lifeline.mjs';
 import { installSessionChdir, installSessionShims } from './session-shims.mjs';
 import { verdict, watchStalls } from './stall-watch.mjs';
 import { watchClosed } from './close-sentinel.mjs';
+import { trackAsyncHooks } from './tracked-hooks.mjs';
 
+// Before Pi loads, so the hooks Pi and extensions enable are tracked for the cut-off.
+const asyncHooks = trackAsyncHooks(() => als.getStore());
 const als = new AsyncLocalStorage();
 const current = () => als.getStore();
 // Each session kills only its own bash commands; like extension isolation, it must be in place before Pi loads.
@@ -247,10 +250,14 @@ watchStalls({
   onError: ({ kind, message }) =>
     kind === 'hook'
       ? logEvery('stall sample hook failed', `stall sample hook failed (${message}); that stall is logged unattributed`)
-      : logEvery(
-          'stall attribution unavailable',
-          `stall attribution unavailable (${message}); stalls are logged without their session`,
-        ),
+      : kind === 'cut'
+        ? hostLog(`cut-off unavailable (${message}); light kill cannot end a stuck session`)
+        : logEvery(
+            'stall attribution unavailable',
+            `stall attribution unavailable (${message}); stalls are logged without their session`,
+          ),
+  cutSocket: control && `${control}.cut`,
+  cut,
 });
 
 // What a closed session leaves reachable stays for the host's life, so a host that has collected enough of it
@@ -284,6 +291,188 @@ function retireIfDue() {
   try {
     writeSync(1, 'retire\n');
   } catch {} // stdout closed: no lightd to tell
+}
+
+// The cut-off: lightd asks for it when a session's Pi does not quit (`light kill`), and cut() runs inside the stuck
+// task to decide. A terminated task runs no finally block, so a cut lands only where what it abandons is the
+// session's own: in the named session's store, with no host code mid-request for it (`critical`), every frame the
+// termination unwinds droppable (below), and its stall's samples naming the same session.
+// A request's promise keeps it raised until it settles: the controller runs requests in later microtasks.
+let critical = 0;
+function guarded(fn) {
+  critical++;
+  let result;
+  try {
+    result = fn();
+  } catch (error) {
+    critical--;
+    throw error;
+  }
+  if (typeof result?.then !== 'function') critical--;
+  else
+    result.then(
+      () => critical--,
+      () => critical--,
+    );
+  return result;
+}
+// The path of a file within the host's dir, or undefined: by the path the host was loaded from or the real one, as
+// Node names frames by their real path unless told to keep symlinks (a symlinked node_modules, say).
+const within = dir => {
+  const named = fileURLToPath(new URL(dir, import.meta.url));
+  const real = `${fs.realpathSync(named)}/`;
+  return file => {
+    const from = [named, real].find(prefix => file.startsWith(prefix));
+    return from && file.slice(from.length);
+  };
+};
+const inIsolation = within('./isolate/');
+// Pi and the packages it loads: host/package.json pins Pi, so they are in the host's own node_modules.
+const inPi = within('./node_modules/');
+// Node's frames that a termination may unwind, each tested in host/test/cut.test.mjs: the ticks and microtasks
+// processTicksAndRejections runs (queueMicrotask's through runInAsyncScope), and timers, with the ticks and
+// microtasks they drain between callbacks (runNextTicks, which has no finally block). What their skipped finally
+// blocks leave behind is the async id stack, which the cut-off rebalances, and the async context frame, which the
+// next task sets. listOnTimeout's skips its own timer's cleanup, checked and accepted: a repeating timer is not
+// re-armed, and a spent one is not marked destroyed, stays in knownTimersById, keeps its count in the refed-timer
+// total and gets no destroy hook; all of it the ended session's timer, and the count only keeps alive a loop the
+// shard ends with process.exit. Not processImmediate, whose skipped finally loses the rest of its batch or throws in
+// the next.
+// Checked in Node 24.16.0's source; the cut-off tests fail for a Node that renames one or gives it a finally block.
+const nodeFrames = new Set([
+  'node:internal/process/task_queues processTicksAndRejections',
+  'node:internal/process/task_queues runMicrotask',
+  'node:internal/process/task_queues runNextTicks',
+  'node:internal/process/task_queues <anonymous>',
+  'node:async_hooks runInAsyncScope',
+  'node:internal/timers listOnTimeout',
+  'node:internal/timers processTimers',
+]);
+// Pi and what it loads are one instance for the whole shard, so only Pi's frames checked to skip no finally block
+// or lock beyond the session's own objects with the termination may be dropped (prompt's restores a counter on the
+// session's AgentSession): the path from Pi's input loop to an extension command, and from a prompt to an input
+// handler (host/test/cut.test.mjs), and from Pi's quit to a session_shutdown handler, whose skipped dispose the
+// session's kill does (`light kill` in tests/harness/sessions.test.mjs).
+const piFrames = new Set([
+  '@earendil-works/pi-coding-agent/dist/modes/interactive/interactive-mode.js run',
+  '@earendil-works/pi-coding-agent/dist/core/agent-session.js prompt',
+  '@earendil-works/pi-coding-agent/dist/core/agent-session.js _tryExecuteExtensionCommand',
+  '@earendil-works/pi-coding-agent/dist/core/agent-session.js _preparePrompt',
+  '@earendil-works/pi-coding-agent/dist/core/agent-session.js _runInputHandlers',
+  '@earendil-works/pi-coding-agent/dist/core/extensions/runner.js emitInput',
+  '@earendil-works/pi-coding-agent/dist/core/extensions/runner.js emit',
+  '@earendil-works/pi-coding-agent/dist/core/extensions/runner.js emitSessionShutdownEvent',
+  '@earendil-works/pi-coding-agent/dist/core/agent-session-runtime.js dispose',
+  '@earendil-works/pi-coding-agent/dist/core/extensions/loader.js registeredHandler',
+]);
+// The isolation code that serves the whole shard rather than one session: the transform requests and the replies
+// that go to other sessions' imports (transpile-cache.mjs), their prefetch, and the fallback transform that writes the
+// shared cache. A termination in one would lose another session's import, or leave the relay idle for good.
+const shardIsolation = new Set(['transpile-cache.mjs', 'prefetch.mjs', 'transform.mjs']);
+// A frame the termination may drop: one of Node's or Pi's above, an isolation wrapper (whose state
+// isolation.cutting() resets), or a file the isolation loader evaluated for the session's extensions (their own
+// code or a dependency they share, each session running its own instance); never the host's own.
+const droppable = (frame, session) => {
+  if (frame.file.startsWith('node:')) return nodeFrames.has(`${frame.file} ${frameName(frame)}`);
+  const pi = inPi(frame.file);
+  if (pi !== undefined) return piFrames.has(`${pi} ${frameName(frame)}`);
+  const isolationFile = inIsolation(frame.file);
+  if (isolationFile !== undefined) return !shardIsolation.has(isolationFile);
+  return isolation.loaded(frame.file, session);
+};
+const frameName = frame => frame.fn ?? '<anonymous>';
+const where = frame => `${frameName(frame)} (${frame.file}:${frame.line})`;
+// A cut-off that empties the microtask queue may take other sessions' jobs with it: a mid-turn session that then
+// shows no progress for this long, waiting on nothing that may be quiet that long, is taken as hung, and the shard
+// restarts.
+const PROGRESS_MS = Number(process.env.LIGHT_TEST_CUT_PROGRESS_MS) || 30000;
+// One waiting on a tool call, the model or a compaction may be quiet for as long as that work takes (a long build, a
+// slow provider), and the cut-off may as well have dropped the result it waits for. Nothing tells the two apart, so
+// one still quiet after this much longer is only logged, for `light kill` to end if it is stuck. One waiting on the
+// user (a dialog) is not mid-turn (turn() in host/shared-session.mjs) and is not judged at all.
+const WAITING_MS = Number(process.env.LIGHT_TEST_CUT_WAITING_MS) || 300000;
+
+// frames: the whole stack, innermost first, Node's frames included; an async frame (`async`) is a caller awaiting,
+// not on the stack. {cut: true} has the caller terminate the task at once (host/stall-watch.mjs).
+function cut({ target, frames, samples }) {
+  const own = frames.filter(frame => !frame.file.startsWith('node:'));
+  const state = current();
+  const blamed = isolation.blame(own) ?? {};
+  if (!state?.listeners || state.ended) return { refuse: 'the stall is outside any session' };
+  if (state.id !== target) return { busy: state.id, ...(blamed.extension && { extension: blamed.extension }) };
+  if (critical) return { refuse: 'the host is mid-request' };
+  const blocking = frames.find(frame => !frame.async && !droppable(frame, target));
+  if (blocking) return { refuse: `it is stuck under ${where(blocking)}` };
+  // Asked again while the first termination is in flight, and still where it may land: send another.
+  if (state.cutting) return { cut: true };
+  if (verdict(samples, sample => sample.session).session !== target)
+    return { refuse: 'its stall samples name other code' };
+  // From here the session takes no more input or requests: it ends with the cut-off.
+  state.cutting = true;
+  isolation.cutting();
+  // A microtask queued now runs unless the termination empties the queue (it does when it lands in a microtask).
+  const canary = { ran: false };
+  als.exit(() => {
+    queueMicrotask(() => {
+      canary.ran = true;
+    });
+    if (asyncHooks.size) {
+      const hooks = [...asyncHooks];
+      for (const [hook] of hooks) hook.disable();
+      // Node rebalances its async id stack only on a handled uncaught exception; SessionExit is one every handler drops.
+      setImmediate(() => {
+        throw new SessionExit();
+      });
+      // The cut-off session's own stay off: they would run for the shard's life.
+      setImmediate(() => {
+        for (const [hook, owner] of hooks) if (owner !== state) als.run(owner, () => hook.enable());
+      });
+    }
+    // A turn of the loop later, every microtask checkpoint the canary could run in has.
+    setImmediate(() => setImmediate(() => cutOff(state, blamed, canary.ran)));
+  });
+  return { cut: true };
+}
+
+function cutOff(state, { extension, at }, queueRan) {
+  hostLog(
+    `cut off session ${state.id}, stuck in ${extension ? `extension ${extension}` : 'Pi'}${at ? ` at ${at}` : ''}`,
+  );
+  if (!state.ended) kill(state);
+  if (queueRan) return;
+  for (const id of closing) close(id);
+  const dropped = 'the cut-off emptied the microtask queue';
+  const working = [...sessions.values()]
+    .map(other => [other, other.handle?.turn?.()])
+    .filter(([, turn]) => turn?.working);
+  if (!working.length) return hostLog(`${dropped}; no other session was mid-turn`);
+  const quiet = waiting =>
+    working
+      .filter(([other, before]) => {
+        const turn = !other.ended && other.handle.turn();
+        return turn?.working && Boolean(turn.waiting) === waiting && turn.events === before.events;
+      })
+      .map(([other]) => other);
+  setTimeout(() => {
+    const [hung] = quiet(false);
+    if (hung) {
+      hostLog(`${dropped}; session ${hung.id} made no progress in ${PROGRESS_MS / 1000} s; restarting the shard`);
+      endGroup();
+      process.kill(process.pid, 'SIGKILL');
+    } else
+      hostLog(
+        `${dropped}; ${working.length} other session(s) mid-turn all made progress or wait on a tool or the model`,
+      );
+  }, PROGRESS_MS).unref();
+  setTimeout(() => {
+    for (const other of quiet(true))
+      hostLog(
+        `WARNING: ${dropped}; session ${other.id} has waited on a tool, the model or a compaction with no progress ` +
+          `for ${WAITING_MS / 1000} s since, and may have lost what it waits for; it is left running (light kill ends it)`,
+      );
+  }, WAITING_MS).unref();
+  judge(PROGRESS_MS, false);
+  judge(WAITING_MS, true);
 }
 
 function spawnSession({ session: id, args = [], cwd, env = hostEnv, columns = 80, rows = 24 }) {
@@ -336,7 +525,7 @@ function spawnSession({ session: id, args = [], cwd, env = hostEnv, columns = 80
   als.run(state, () => {
     Object.assign(state, terminal(state, columns, rows));
     try {
-      state.handle = start(state);
+      state.handle = guarded(() => start(state));
     } catch (error) {
       if (error instanceof SessionExit) return;
       state.stderr.write(`${error?.stack ?? error}\n`);
@@ -389,7 +578,7 @@ function attach(state, socket) {
   state.pendingBytes = 0;
   // Keystrokes are delivered inside the session's store: pi-tui's input handlers run in the push.
   socket.on('data', data => {
-    if (!state.ended) als.run(state, () => state.stdin.push(data));
+    if (!state.ended && !state.cutting) als.run(state, () => state.stdin.push(data));
   });
   socket.on('close', () => {
     if (state.client === socket) state.client = undefined;
@@ -397,12 +586,23 @@ function attach(state, socket) {
 }
 
 async function forward(state, op, request = { op }) {
+  if (state.cutting) return { ok: false, renderer: 'exited', activity: 'idle', reason: 'it is being cut off' };
   try {
-    const reply = await als.run(state, () => state.handle.dispatch(op, request));
+    const reply = await als.run(state, () => guarded(() => state.handle.dispatch(op, request)));
     return state.blocked ? { ...reply, blocked: state.blocked } : reply;
   } catch (error) {
     return { ok: false, renderer: 'exited', activity: 'idle', reason: error.message };
   }
+}
+
+// Ended sessions whose isolation state is yet to close: a microtask later, once the exiting code has unwound, or by a
+// cut-off that emptied the microtask queue first.
+const closing = new Set();
+function close(id) {
+  if (!closing.delete(id)) return;
+  try {
+    isolation.closeSession(id);
+  } catch {}
 }
 
 // The session's process.exit, or the host ending it. Its streams go quiet rather than ending, so late
@@ -410,42 +610,46 @@ async function forward(state, op, request = { op }) {
 function finish(state, code) {
   if (state.ended) return;
   state.ended = true;
-  sessions.delete(state.id);
-  for (const [event, , wrapper] of state.listeners) removeListener.call(process, event, wrapper);
-  state.listeners = [];
-  state.stdin.push(null);
-  const roots = state.handle?.roots?.();
-  try {
-    als.run(state, () => state.handle?.end?.());
-  } catch {}
-  detachedChildren.close(state);
-  apiProviders.close(state);
-  void Promise.resolve()
-    .then(() => isolation.closeSession(state.id))
-    .catch(() => {});
-  // Work the session left pending (Pi starts a 15 s AbortSignal.timeout as it starts) still holds this store
-  // until it runs. Dropping the session from the store, and its terminal with the listeners extensions put on it,
-  // leaves that work only the store itself to hold; fresh streams take its late writes and drop them.
-  Object.assign(state, terminal(state, state.stdout.columns, state.stdout.rows), {
-    handle: undefined,
-    controller: undefined,
-    pending: [],
+  guarded(() => {
+    sessions.delete(state.id);
+    for (const [event, , wrapper] of state.listeners) removeListener.call(process, event, wrapper);
+    state.listeners = [];
+    state.stdin.push(null);
+    const roots = state.handle?.roots?.();
+    try {
+      als.run(state, () => state.handle?.end?.());
+    } catch {}
+    detachedChildren.close(state);
+    apiProviders.close(state);
+    closing.add(state.id);
+    void Promise.resolve().then(() => close(state.id));
+    // Work the session left pending (Pi starts a 15 s AbortSignal.timeout as it starts) still holds this store
+    // until it runs. Dropping the session from the store, and its terminal with the listeners extensions put on it,
+    // leaves that work only the store itself to hold; fresh streams take its late writes and drop them.
+    Object.assign(state, terminal(state, state.stdout.columns, state.stdout.rows), {
+      handle: undefined,
+      controller: undefined,
+      pending: [],
+    });
+    state.stdin.push(null);
+    closes++;
+    sentinel.closed(state.id, roots ?? {});
+    // Before the exit report, so lightd knows not to place the next session here by the time it hears of this one.
+    retireIfDue();
+    state.client?.end();
+    for (const socket of state.waiters) socket.end(`${JSON.stringify({ ok: true, exitCode: code })}\n`);
+    state.resolveDone(code);
   });
-  state.stdin.push(null);
-  closes++;
-  sentinel.closed(state.id, roots ?? {});
-  // Before the exit report, so lightd knows not to place the next session here by the time it hears of this one.
-  retireIfDue();
-  state.client?.end();
-  for (const socket of state.waiters) socket.end(`${JSON.stringify({ ok: true, exitCode: code })}\n`);
-  state.resolveDone(code);
 }
 
 // Without Pi's shutdown: stop its terminal and agent, then drop it.
 function kill(state) {
-  try {
-    als.run(state, () => state.handle?.kill?.());
-  } catch {}
+  if (state.ended) return;
+  guarded(() => {
+    try {
+      als.run(state, () => state.handle?.kill?.());
+    } catch {}
+  });
   finish(state, 1);
 }
 
@@ -502,20 +706,26 @@ const server = createServer(socket => {
     const end = buffer.indexOf(10);
     if (end === -1) return;
     socket.off('data', onData);
-    let reply;
+    // Until the reply is written: a cut-off in a microtask would drop the steps between.
+    critical++;
     try {
-      reply = await handle(JSON.parse(buffer.subarray(0, end).toString('utf8')), socket);
-    } catch (error) {
-      reply = { ok: false, reason: error.message };
+      let reply;
+      try {
+        reply = await handle(JSON.parse(buffer.subarray(0, end).toString('utf8')), socket);
+      } catch (error) {
+        reply = { ok: false, reason: error.message };
+      }
+      if (reply === undefined) {
+        // attach: the connection is now the terminal; bytes after the request line are input. wait:
+        // the connection stays open for its reports.
+        const rest = buffer.subarray(end + 1);
+        if (rest.length) socket.emit('data', rest);
+        return;
+      }
+      socket.end(`${JSON.stringify(reply)}\n`);
+    } finally {
+      critical--;
     }
-    if (reply === undefined) {
-      // attach: the connection is now the terminal; bytes after the request line are input. wait:
-      // the connection stays open for its reports.
-      const rest = buffer.subarray(end + 1);
-      if (rest.length) socket.emit('data', rest);
-      return;
-    }
-    socket.end(`${JSON.stringify(reply)}\n`);
   };
   socket.on('data', onData);
 });

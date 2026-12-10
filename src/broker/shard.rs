@@ -35,6 +35,9 @@ const START_LIMIT: Duration = Duration::from_secs(120);
 const SPAWN_TIMEOUT: Duration = Duration::from_secs(60);
 /// The shard's end of its lifeline, which reaches end of file once lightd is gone, however it died.
 const LIFELINE_FD: libc::c_int = 3;
+/// How long a cut-off may take to answer: the watchdog answers within about 4 s (host/stall-watch.mjs), its 3.5 s
+/// deadline and the 0.5 s a termination sent just before it has to land, with the rest as slack for a loaded machine.
+const CUT_TIMEOUT: Duration = Duration::from_secs(6);
 /// How long a hung-up shard may take to end its sessions: the hosts' own 5 s deadline, and a second to exit.
 pub const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(6);
 
@@ -68,6 +71,8 @@ impl Shard {
                 "--experimental-vm-modules",
                 "--experimental-import-meta-resolve",
                 "--no-warnings=ExperimentalWarning",
+                // A cut-off leaves Node's async id stack unbalanced (host/stall-watch.mjs), which these checks abort on.
+                "--no-force-async-hooks-checks",
             ]);
         }
         // Its own process group: a terminal signal aimed at lightd does not reach the sessions.
@@ -235,6 +240,25 @@ impl Shard {
         })?;
         Ok(receiver)
     }
+
+    /// Asks the shared host's watchdog to cut off session `id`, if a stall of its holds the host (host/stall-watch.mjs).
+    /// The reply arrives on the returned channel, off the broker's loop: `{cut}`, `{idle}` when nothing stalls, `{busy,
+    /// extension}` when another session's stall does, `{pending}` while another cut-off runs, `{stuck: reason}` when it
+    /// cannot be cut off. None for other models.
+    pub fn cut(&self, id: &str) -> Option<Receiver<io::Result<Value>>> {
+        if self.model != Model::Shared {
+            return None;
+        }
+        let (socket, request) = (cut_socket(&self.control), json!({"op":"cut", "session":id}));
+        let (sender, receiver) = mpsc::sync_channel(1);
+        thread::Builder::new()
+            .name("light-shard-cut".into())
+            .spawn(move || {
+                let _ = sender.send(host::exchange_by(&socket, &request, Instant::now() + CUT_TIMEOUT));
+            })
+            .ok()?;
+        Some(receiver)
+    }
 }
 
 /// The spawn, wait and attach requests that start session `id`, each on its own connection, by `deadline`.
@@ -319,7 +343,15 @@ impl Drop for Shard {
         self.kill();
         let _ = self.child.wait();
         let _ = fs::remove_file(&self.control);
+        let _ = fs::remove_file(cut_socket(&self.control));
     }
+}
+
+/// Where the shared host's watchdog takes cut-off requests.
+fn cut_socket(control: &Path) -> PathBuf {
+    let mut path = control.as_os_str().to_owned();
+    path.push(".cut");
+    path.into()
 }
 
 enum Event {

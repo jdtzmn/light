@@ -88,6 +88,14 @@ export default async function setup(als) {
       .catch(() => {});
     return {
       dispatch: (op, request) => state.controller.dispatch(op, request),
+      // Whether Pi is starting or mid-turn (compaction included), and its progress, to tell a turn that moves from a
+      // stuck one; and whether it waits on a tool or the model, either of which may be quiet for long. A dialog open
+      // for the user (a confirm in an input handler or a tool_call gate) is Pi's `blocked`, not mid-turn.
+      turn: () => ({
+        working: state.controller.renderer === 'starting' || state.controller.status().activity === 'working',
+        events: state.controller.progressed,
+        waiting: state.controller.toolsRunning > 0 || state.controller.awaitingModel || state.controller.compacting,
+      }),
       // Forced end: stop the terminal and the agent without Pi's shutdown (no session_shutdown).
       kill() {
         const mode = state.controller.mode;

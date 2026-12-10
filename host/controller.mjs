@@ -31,6 +31,14 @@ export class HostController {
   // Broker notices for whoever is looking, held while the view is not drawn.
   notices = [];
 
+  // Agent events and extension loads seen, so a host can tell a session that is moving from one that is stuck; and
+  // the tool calls running and model requests in flight (a turn's until its reply ends, or a compaction's), which may
+  // be quiet for as long as their work takes.
+  progressed = 0;
+  toolsRunning = 0;
+  awaitingModel = false;
+  compacting = false;
+
   attach(mode) {
     if (this.mode) return;
     this.mode = mode;
@@ -55,10 +63,24 @@ export class HostController {
       this.launchNotices = [...mode.chatContainer.children];
       renderInitial();
     };
+    const handleEvent = mode.handleEvent.bind(mode);
+    mode.handleEvent = event => {
+      this.progressed++;
+      if (event.type === 'tool_execution_start') this.toolsRunning++;
+      if (event.type === 'tool_execution_end') this.toolsRunning = Math.max(0, this.toolsRunning - 1);
+      // Until the reply ends. A retry Pi schedules after agent_end waits its delay with no event and none of these set.
+      if (event.type === 'turn_start') this.awaitingModel = true;
+      if ((event.type === 'message_end' && event.message?.role === 'assistant') || event.type === 'agent_end')
+        this.awaitingModel = false;
+      if (event.type === 'compaction_start' || event.type === 'compaction_end')
+        this.compacting = event.type === 'compaction_start';
+      return handleEvent(event);
+    };
   }
 
   // Pi is about to load the extension at file; only the start's loads are progress, not a /reload.
   loading(file) {
+    this.progressed++;
     if (this.renderer !== 'starting') return;
     this.step = { index: ++this.loaded, name: extensionName(file) };
     this.progress(this.step);

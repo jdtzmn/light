@@ -41,6 +41,9 @@ const OUTPUT_LIMIT: usize = 1024 * 1024;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a session gets to quit gracefully before lightd kills it.
 pub const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
+/// How often a forced quit asks a shared shard to cut its session off, and for how long (Broker::cut_again).
+const CUT_RETRY: Duration = Duration::from_secs(1);
+const CUT_FOR: Duration = Duration::from_secs(60);
 const IO_CHUNK: usize = 16 * 1024;
 /// How long a broker that has had a session lingers with no sessions and no clients before it exits.
 const IDLE_EXIT: Duration = Duration::from_secs(3);
@@ -324,6 +327,11 @@ struct Quit {
     deadline: Instant,
     requested: bool,
     forced: bool,
+    /// A forced quit's request to cut off the session's stall in its shared shard (Shard::cut).
+    cut: Option<Receiver<io::Result<Value>>>,
+    /// When to ask for the next cut-off, none once one is made or cannot be; and until when to keep asking.
+    cut_at: Option<Instant>,
+    cut_until: Option<Instant>,
 }
 
 /// Where a session's Pi runs: its own host process on a PTY, or a worker in a shard. A session waits
@@ -457,6 +465,9 @@ impl Session {
             deadline: Instant::now() + QUIT_TIMEOUT,
             requested: false,
             forced: false,
+            cut: None,
+            cut_at: None,
+            cut_until: None,
         });
     }
 
@@ -1407,6 +1418,9 @@ impl Broker {
             deadline: Instant::now() + QUIT_TIMEOUT,
             requested: false,
             forced: false,
+            cut: None,
+            cut_at: None,
+            cut_until: None,
         });
         Ok(())
     }
@@ -1531,6 +1545,9 @@ impl Broker {
                 if force || Instant::now() >= quit.deadline {
                     if !quit.forced {
                         quit.forced = true;
+                        // A shared shard reads no kill while a stall holds it: cut the stall off if it is this session's.
+                        quit.cut_at = (!force).then(Instant::now);
+                        quit.cut_until = quit.cut_at.map(|at| at + CUT_FOR);
                         session.force();
                     }
                 } else if !quit.requested && session.work.is_none() {
@@ -1543,6 +1560,16 @@ impl Broker {
             } else {
                 session.update_auto_nap();
             }
+            if let Some(reply) = session
+                .quit
+                .as_mut()
+                .and_then(|quit| quit.cut.as_ref()?.try_recv().ok())
+            {
+                session.quit.as_mut().unwrap().cut = None;
+                self.cut(slot, reply);
+            }
+            self.cut_again(slot);
+            let session = self.sessions.get_mut(&slot).unwrap();
             match session.exit_code() {
                 Ok(Some(code)) => {
                     if self.drain_pty(slot) {
@@ -1563,6 +1590,80 @@ impl Broker {
                 Err(TryRecvError::Disconnected) => Err(io::Error::other("host control stopped")),
             };
             self.complete(slot, result);
+        }
+    }
+
+    /// Asks the shard again to cut off a forced quit's session while it is due, until it ends, one is made, or it
+    /// cannot be. A stall the first request found no sign of, or found another cut-off running, may come after it.
+    fn cut_again(&mut self, slot: SessionId) {
+        let session = self.sessions.get_mut(&slot).unwrap();
+        let Some(shard) = session.shard().and_then(|shard| self.shards.get(&shard)) else {
+            return;
+        };
+        let Some(quit) = session.quit.as_mut() else { return };
+        if quit.cut.is_some() || quit.cut_at.is_none_or(|at| Instant::now() < at) {
+            return;
+        }
+        if quit.cut_until.is_some_and(|until| Instant::now() >= until) {
+            quit.cut_at = None;
+            let message = format!(
+                "session {} did not end within a minute; it is left running",
+                session.number
+            );
+            eprintln!("lightd: {message}");
+            if let Some(client) = quit.client.take() {
+                self.error(client, message);
+            }
+            return;
+        }
+        quit.cut_at = None;
+        quit.cut = shard.cut(&session.id);
+    }
+
+    /// The cut-off a forced quit asked for has answered. One that found another session's stall holding the shard
+    /// tells the quitting client which, and one the shard cannot make that it is left running.
+    fn cut(&mut self, slot: SessionId, reply: io::Result<Value>) {
+        let number = self.sessions[&slot].number;
+        let reply = reply.unwrap_or_default();
+        let (again, message) = if reply["cut"] == true {
+            (false, None)
+        } else if let Some(why) = reply["stuck"].as_str() {
+            // One the shard agreed to cut off ends once its stall does.
+            let message = if reply["ending"] == true {
+                format!("session {number} could not be ended yet: {why}; it ends once its stall does")
+            } else {
+                format!("session {number} could not be ended: {why}; it is left running")
+            };
+            (false, Some(message))
+        } else if reply["busy"].is_string() {
+            let blocker = self.sessions.values().find(|other| other.id == reply["busy"]);
+            let who = blocker.map_or_else(|| "another session".into(), |other| format!("session {}", other.number));
+            let extension = reply["extension"]
+                .as_str()
+                .map(|name| format!(" ({name})"))
+                .unwrap_or_default();
+            let fix = blocker
+                .map(|other| format!("; light kill {}", other.number))
+                .unwrap_or_default();
+            // Still closing: the kill reaches its host once the stall ends.
+            (
+                true,
+                Some(format!(
+                    "session {number} is waiting to end: its shard is blocked by {who}{extension}{fix} \
+                     (lightd keeps trying for a minute and logs the outcome in lightd.log)"
+                )),
+            )
+        } else {
+            // Nothing to cut yet, or no watchdog to ask: the kill lands once the host reads it.
+            (true, None)
+        };
+        let quit = self.sessions.get_mut(&slot).unwrap().quit.as_mut().unwrap();
+        quit.cut_at = again.then(|| Instant::now() + CUT_RETRY);
+        if let Some(message) = message {
+            eprintln!("lightd: {message}");
+            if let Some(client) = quit.client.take() {
+                self.error(client, message);
+            }
         }
     }
 

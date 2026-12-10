@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { eventually } from '../../tests/harness/sandbox.mjs';
@@ -11,24 +11,25 @@ export const sharedNodeArgs = [
   '--experimental-vm-modules',
   '--experimental-import-meta-resolve',
   '--no-warnings=ExperimentalWarning',
+  '--no-force-async-hooks-checks',
 ];
 
 // The shared host on its control socket, with worker-helpers' client terminals for its sessions. The host runs in
 // its own directory (`cwd`), so a session's relative path that escapes to the host's cwd shows up there.
-export async function startSharedHost({ env = {}, nodeArgs = [] } = {}) {
+export async function startSharedHost({ env = {}, nodeArgs = [], path = sharedHost } = {}) {
   const dir = realpathSync(mkdtempSync('/tmp/light-shared-host-'));
   const socket = join(dir, 'host.sock');
-  const child = spawn(process.execPath, [...sharedNodeArgs, ...nodeArgs, sharedHost], {
+  const child = spawn(process.execPath, [...sharedNodeArgs, ...nodeArgs, path], {
     cwd: dir,
     // fd 3 is the lifeline lightd holds (src/broker/shard.rs).
     env: { ...process.env, ...env, LIGHT_HOST_CONTROL: socket, LIGHT_HOST_LIFELINE: '3' },
     stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
   });
   let stdout = '';
+  let stderr = '';
   child.stdout.on('data', data => {
     stdout += data;
   });
-  let stderr = '';
   child.stderr.on('data', data => {
     stderr += data;
   });
@@ -37,6 +38,8 @@ export async function startSharedHost({ env = {}, nodeArgs = [] } = {}) {
     'shared host socket',
     async () => {
       if (child.exitCode !== null) throw new Error(`shared host exited: ${stderr}`);
+      // The stall watchdog's cut-off socket comes up in its own thread, after the host's.
+      if (!existsSync(`${socket}.cut`)) return false;
       try {
         return (await call(socket, { op: 'list' })).ok;
       } catch {
@@ -60,6 +63,8 @@ export async function startSharedHost({ env = {}, nodeArgs = [] } = {}) {
     // What the host sees when lightd dies.
     cutLifeline: () => child.stdio[3].destroy(),
     call: request => call(socket, request),
+    // lightd's request to cut off a stuck session (host/stall-watch.mjs).
+    cut: session => call(`${socket}.cut`, { op: 'cut', session }),
     async spawn(id, slot, { columns = 100, rows = 28 } = {}) {
       const reply = await call(socket, {
         op: 'spawn',

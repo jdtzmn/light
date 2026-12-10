@@ -27,6 +27,10 @@ export function withSid(sid, pkg, fn) {
     forced = saved;
   }
 }
+// A cut-off (host/stall-watch.mjs) runs no finally block, so a withSid it interrupts would leave its session forced.
+export function forgetForced() {
+  forced = undefined;
+}
 const sidOf = () => forced?.sid ?? sessionOf();
 
 const entries = new Map(); // sid -> Set<entry>
