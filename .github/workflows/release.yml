@@ -35,8 +35,8 @@ jobs:
           name: dist-${{ matrix.os }}
           path: dist/*.tar.gz*
           if-no-files-found: error
-      # The highest release before this one, which the test upgrades from while a session runs on it; none, or none
-      # built for this target, skips the upgrade.
+      # The highest release before this one that runs beside a newer lightd (scripts/previous-release.mjs), which the
+      # test upgrades from while a session runs on it; none, or none built for this target, skips the upgrade.
       - name: Download the previous release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -49,7 +49,7 @@ jobs:
           name="light-${previous#v}-$target.tar.gz"
           mkdir previous
           if [ -z "$previous" ]; then
-            echo "::notice::No release before $version: the archive test skips the upgrade"
+            echo "::notice::No release before $version runs beside it: the archive test skips the upgrade"
           elif ! gh release view "$previous" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' |
             grep -qxF "$name"; then
             echo "::notice::$previous has no $name: the archive test skips the upgrade"
