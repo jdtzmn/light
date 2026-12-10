@@ -450,6 +450,10 @@ function cut({ target, frames, samples }) {
   if (!state?.listeners || state.ended) return { refuse: 'the stall is outside any session' };
   const auto = target === null;
   if (auto) target = state.id;
+  // Unasked, only a started session's extension is cut off: Pi's own stalls and start-up's do not move a session
+  // either (onStall above), being the same wherever it runs.
+  if (auto && !blamed.extension) return { refuse: 'it is stuck in Pi, not in an extension' };
+  if (auto && state.controller?.renderer === 'starting') return { refuse: 'it is still starting' };
   if (state.id !== target) return { busy: state.id, ...(blamed.extension && { extension: blamed.extension }) };
   if (critical) return { refuse: 'the host is mid-request' };
   const blocking = frames.find(frame => !frame.async && !droppable(frame, target));

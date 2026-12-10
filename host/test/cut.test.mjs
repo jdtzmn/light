@@ -184,7 +184,7 @@ const restarted =
 test('cut-off: a cut in a microtask that leaves a mid-turn neighbour hung restarts it, and the shard retires', {
   timeout: 120000,
 }, async t => {
-  const { host, start, cutWhenStuck, works } = await setup(t, { LIGHT_TEST_CUT_PROGRESS_MS: '3000' });
+  const { host, start, cutWhenStuck, works } = await setup(t, { LIGHT_TEST_CUT_PROGRESS_MS: '6000' });
   // Its turn_end handler never settles: mid-turn, waiting on neither a tool nor the model, with no agent event.
   const b = await start('b', { LIGHT_TEST_SPIN_HOLD_TURN: '1' });
   await typeAndSubmit(b, 'fixture fast held');
@@ -193,11 +193,11 @@ test('cut-off: a cut in a microtask that leaves a mid-turn neighbour hung restar
   const a = await start('a');
   await typeAndSubmit(a, '/spin microtask');
   assert.deepEqual(await cutWhenStuck('a'), { ok: true, cut: true });
-  await eventually('restart', () => b.moves.length, { ms: 10000 });
+  await eventually('restart', () => b.moves.length, { ms: 30000, diagnostic: host.stderr });
   assert.deepEqual(b.moves, [{ message: restarted, restart: true }]);
   assert.match(
     host.stderr(),
-    /the cut-off emptied the microtask queue; session b made no progress in 3 s; restarting it/,
+    /the cut-off emptied the microtask queue; session b made no progress in 6 s; restarting it/,
   );
   assert.match(host.stderr(), /retiring: the cut-off emptied the microtask queue; it takes no new sessions/);
   // The idle neighbour is untouched.

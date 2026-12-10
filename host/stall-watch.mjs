@@ -14,7 +14,8 @@
 // runs after it. The heartbeat moving again confirms the cut; until it does the watchdog asks
 // again, and whatever it cannot cut off (a refusal that persists, a native call that does not return, a loop the
 // termination did not end) it leaves stuck, and says so. A stall that lasts stuckMs is cut off unasked, whichever
-// session it is in.
+// session it is in, counting at most STUCK_CPU times its main-thread CPU time: a stall the machine's load stretched
+// is not stuck, and a native call that uses none cannot be cut off anyway.
 import inspector from 'node:inspector';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
@@ -29,6 +30,7 @@ const CUT_DEADLINE_MS = 3500;
 const CUT_LAND_MS = 500;
 // How long another session's stall is waited out before the answer is that it is busy.
 const CUT_BUSY_MS = 1000;
+const STUCK_CPU = 2;
 const HOOK = Symbol.for('light.stall-sample');
 const CUT = Symbol.for('light.stall-cut');
 
@@ -41,6 +43,7 @@ const fs = process.getBuiltinModule('node:fs');
 const net = process.getBuiltinModule('node:net');
 const report = (kind, error) => parentPort.postMessage({ kind, message: String(error?.message ?? error) });
 let seen = Atomics.load(beat, 0), since = performance.now(), taken = 0, session, cutting = false, tickets = 0, stuck;
+let stuckAgain = 0;
 // One inspector session per stall, disconnected once its replies are in: one still connected when the process
 // exits makes Node wait for it.
 function close() {
@@ -68,11 +71,15 @@ setInterval(() => {
     seen = tick;
     since = performance.now();
     taken = 0;
+    stuckAgain = 0;
     return close();
   }
-  if (stuckMs && !cutting && stuck !== tick && performance.now() - since >= stuckMs) {
+  if (stuckMs && !cutting && stuck !== tick && performance.now() - since >= Math.max(stuckMs, stuckAgain)) {
     stuck = tick;
-    cut(null, () => {});
+    // Not stuck yet by its CPU time: looked at again a stall's length later.
+    cut(null, reply => {
+      if (reply.early) [stuck, stuckAgain] = [undefined, performance.now() - since + stallMs];
+    });
   }
   // One sample in flight: a main thread blocked outside JavaScript would answer queued ones all at once.
   const due = Math.floor((performance.now() - since) / stallMs);
@@ -143,6 +150,7 @@ function cut(target, answer) {
             ? { refuse: reply.exceptionDetails.exception?.description ?? reply.exceptionDetails.text }
             : reply.result.value;
         if (verdict?.stale) return attempt();
+        if (verdict?.early) return end(verdict);
         if (verdict?.busy) return performance.now() < busyUntil && !expired ? setTimeout(attempt, pollMs) : end(verdict);
         if (!verdict?.cut) {
           why = verdict?.refuse ?? 'no verdict';
@@ -251,6 +259,8 @@ export function watchStalls({ sample, onStall, onError, cutSocket, cut, stuckMs 
   globalThis[CUT] = (tick, ticket, target) => {
     if (tick !== Atomics.load(beat, 0) || Atomics.compareExchange(beat, 1, ticket, -ticket) !== ticket)
       return { stale: true };
+    if (target === null && Math.min(performance.now() - last, ((cpuTime() - cpu) / 1000) * STUCK_CPU) < stuckMs)
+      return { early: true };
     const frames = callsites({ internal: true });
     const own = frames.filter(frame => !frame.file.startsWith('node:'));
     const answer = cut({ target, frames, samples: [...samples, sample(own)] });

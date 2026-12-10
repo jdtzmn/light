@@ -7,7 +7,12 @@ export const HARM_WINDOW_MS = 60 * 1000;
 // lightd.log recorded: at 20 only an extension that freezes the shard over and over reaches it; one-off stalls
 // (a slow load, a single sync write) do not.
 export const HARM_LIMIT = Number(process.env.LIGHT_TEST_HARM_LIMIT) || 20;
-// A single stall this long is stuck, not slow: its turn never ends, so it is cut off and moved at once.
+// A stall counts at most this many other sessions, as many as a shard holds by default (src/config.rs): the limit was
+// checked against shards that size, and in a bigger one a short stall would otherwise move a session.
+export const HARM_OTHERS = 9;
+// A single stall this long is stuck, not slow: its turn never ends, so it is cut off and moved at once. Counted in
+// main-thread CPU time as well (host/stall-watch.mjs): on a loaded machine wall time overstates a stall.
+// Wall time alone measures harm: the stalls that hurt most, sync writes and Atomics.wait, use almost no CPU.
 export const STUCK_MS = Number(process.env.LIGHT_TEST_STUCK_MS) || 15 * 1000;
 
 // Adds `stall` ({at, ms, others, extension}: when it ended, how long, how many other sessions it froze, whose it
@@ -20,12 +25,11 @@ export function harm(window, stall) {
   const [[extension]] = [...Map.groupBy(window, ({ extension }) => extension)]
     .map(([extension, stalls]) => [extension, harmOf(stalls)])
     .sort(([, a], [, b]) => b - a);
-  const others = Math.max(...window.map(stall => stall.others));
   const seconds = Math.round(window.reduce((sum, { ms }) => sum + ms, 0) / 1000);
-  return `light moved this session to its own process: ${extension} froze ${others} other session${others === 1 ? '' : 's'} for ${seconds} s`;
+  return `light moved this session to its own process: ${extension} froze the other sessions for ${seconds} s within a minute`;
 }
 
-const harmOf = stalls => stalls.reduce((sum, { ms, others }) => sum + ms * others, 0);
+const harmOf = stalls => stalls.reduce((sum, { ms, others }) => sum + ms * Math.min(others, HARM_OTHERS), 0);
 
 export const stuck = extension =>
   `light moved this session to its own process: ${extension ?? 'Pi'} was stuck for ${Math.round(STUCK_MS / 1000)} s, so its turn was stopped`;
