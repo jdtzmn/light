@@ -21,7 +21,7 @@ Built and verified on branch `pi-server-build` (Port worktree `.port/trees/pi-se
 | Piece | State | Evidence |
 |---|---|---|
 | Broker `lightd`, client `light` (new/list/attach/detach/nap/wake/kill, Ctrl-\ d) | works | `cargo test`; [parity-2026-12-01](../benchmarks/parity-2026-12-01.md) |
-| Dedicated host (A): one Pi process per session on its own PTY. **Current default.** | parity passed | 11/11 behaviour, 10/10 cell-for-cell screens, 3 rounds |
+| Dedicated host (A): one Pi process per session on its own PTY. Opt-in since the shared host became the default (#17). | parity passed | 11/11 behaviour, 10/10 cell-for-cell screens, 3 rounds |
 | Nap/wake on the dedicated host | works, but saves little with real extensions (2–7% of the tree) | [host-bakeoff-extensions](../benchmarks/host-bakeoff-extensions-2026-12-01.md) |
 | Worker host (B): Node worker per session, ≤5 per shard, crash relaunch | parity passed, **not default** | saves nothing with real extensions (~200 MiB/session in both A and B) |
 | Hibernate nap level | **rejected by the user**, code reverted | [host-bakeoff](../benchmarks/host-bakeoff-2026-12-01.md) |
@@ -48,8 +48,8 @@ itself.
 
 1. **Third host model `LIGHT_HOST_MODEL=shared`: many sessions in one Node process and one isolate**, no worker
    threads. The broker treats it like the worker model: shard processes speaking the same NDJSON control protocol
-   (`host/worker-host.mjs`), so `src/broker/shard.rs` needs no protocol change. Default 50 sessions per shard.
-   Dedicated stays the default until the shared host passes the gates below.
+   (`host/worker-host.mjs`), so `src/broker/shard.rs` needs no protocol change. Default 10 sessions per shard.
+   The shared host became the default (#17) once it met the gates below; status under the gates.
 2. **Isolation by construction, not by list.** The user rejected blocking known-bad extensions, an
    engineer-chosen share/copy list, and a coverage-based classifier. Rule: Pi's own packages (`@earendil-works/*`)
    and Node native addons are shared. Node built-ins get per-session shims. Every other module gets a private
@@ -126,6 +126,18 @@ Each phase gets its own tests and a commit. A phase starts only when the previou
   far: ~2.5× with the cross-talking host; it needs re-measuring with the vm loader).
 - Latency: other sessions' p99 key-to-paint under 100 ms while a session starts or wakes.
 - Churn: retained memory per closed session stays under ~1 MiB.
+
+Status when the default flipped (#17):
+
+- Parity: met. Same 46/46 pass on the real-extensions run as dedicated, and the harness suites run on the default
+  in CI (`docs/benchmarks/parity-shared-2026-12-02.md`, `docs/benchmarks/real-extensions-shared-2026-12-02.md`).
+- Isolation: met. 0 light-only failures with the real extensions.
+- Memory: met. 813 MiB vs 2,445 MiB at 10 sessions with 10 extensions (3.0×; `benchmarks/bench.py`, 2026-12-10).
+- Latency: **not met.** Same run, load average ~7: while a session starts, p99 106 ms on shared against 44 ms on
+  dedicated; while one wakes, p99 161 ms against 25 ms (wake median 152 ms against 19 ms). A neighbour's start or
+  wake holds the shard's JS thread. Accepted for the flip, with the cost documented in the README.
+- Churn: met once #123 (#50) merges: +1.1 MiB per close with 10 extensions against +22 MiB on main. Until then
+  #91's shard retirement bounds it.
 
 ## Open questions and risks
 
