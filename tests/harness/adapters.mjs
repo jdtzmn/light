@@ -32,7 +32,8 @@ export async function createAdapter(target, sandbox, diagnostics, cleanup) {
   const light = resolve(process.env.LIGHT_TEST_LIGHT ?? resolve(repo, 'target/debug/light'));
   const lightd = resolve(process.env.LIGHT_TEST_LIGHTD ?? resolve(repo, 'target/debug/lightd'));
   assert.ok(existsSync(light) && existsSync(lightd), `build both binaries first: ${light}, ${lightd}`);
-  // dedicated (lightd's default), worker or shared; light warns when it asks for another model than lightd runs.
+  // Unset is lightd's default, shared; set dedicated or worker for the others. light warns when it asks for another
+  // model than lightd runs.
   const model = process.env.LIGHT_HOST_MODEL ? { LIGHT_HOST_MODEL: process.env.LIGHT_HOST_MODEL } : {};
   const env = {
     ...sandbox.env,

@@ -1703,8 +1703,8 @@ fn light_reports_why_lightd_did_not_start() {
 
 #[test]
 fn light_warns_when_lightd_runs_another_host_model() {
-    let mut daemon = Daemon::start("shared");
-    // Unset means dedicated hosts.
+    let mut daemon = Daemon::start("dedicated");
+    // Unset means shared hosts.
     daemon.model = String::new();
     let mut pty = Pty::open();
     let client = pty.spawn(&daemon, &[], None);
@@ -1714,7 +1714,7 @@ fn light_warns_when_lightd_runs_another_host_model() {
     assert!(output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("lightd is running shared hosts, not dedicated "),
+        stderr.contains("lightd is running dedicated hosts, not shared "),
         "{stderr}"
     );
 }
