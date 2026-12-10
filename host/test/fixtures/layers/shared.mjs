@@ -12,3 +12,6 @@ export const data = { limit: 1 };
 
 // A subclass Pi would export alongside its base.
 export class Special extends Widget {}
+
+// A subclass only the closed-session test writes through.
+export class Quiet extends Widget {}

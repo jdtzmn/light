@@ -1,18 +1,29 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { als } from '../isolate/context.mjs';
-import { closeSession, install } from '../isolate/session-layers.mjs';
+import { closeSession, install, stats } from '../isolate/session-layers.mjs';
 
 const stock = {
   defineProperty: Object.defineProperty,
   defineProperties: Object.defineProperties,
   reflectDefineProperty: Reflect.defineProperty,
 };
-install(new URL('fixtures/layers/', import.meta.url).href);
-const { Widget, Special, hooks, data } = await import('./fixtures/layers/shared.mjs');
+// A shared directory reached through a symlink, as /tmp, pnpm and npm link give: Node loads from the real path.
+const linked = fs.mkdtempSync(path.join(os.tmpdir(), 'light-layers-'));
+fs.mkdirSync(path.join(linked, 'real'));
+fs.writeFileSync(path.join(linked, 'real', 'linked.mjs'), "export class Linked { greet() { return 'stock'; } }\n");
+fs.symlinkSync(path.join(linked, 'real'), path.join(linked, 'link'));
+test.after(() => fs.rmSync(linked, { recursive: true, force: true }));
+install([new URL('fixtures/layers/', import.meta.url).href, pathToFileURL(path.join(linked, 'link', path.sep)).href]);
+const { Widget, Special, Quiet, hooks, data } = await import('./fixtures/layers/shared.mjs');
 setFlagsFromString('--expose-gc');
 const gc = runInNewContext('gc');
 
@@ -57,10 +68,15 @@ test('layers: what a closed session wrote, or writes later, is dropped', async (
   payload = undefined;
   late.close();
   // Its pending work still runs in its store, after the close.
+  const dropped = stats.droppedWrites;
   late.run(() => {
     hooks.run = () => 'late';
     Widget.count = 9;
+    // A layered subclass keeps its shape: no layer of its own is made for a write nothing will read.
+    Quiet.prototype.greet = () => 'late';
   });
+  assert.equal(stats.droppedWrites - dropped, 3);
+  assert.ok(!Object.hasOwn(Quiet.prototype, 'greet'));
   assert.deepEqual(
     late.run(() => [hooks.run(), Widget.count]),
     ['stock', 0],
@@ -139,6 +155,21 @@ test("layers: a write through a layered subclass lands in the session's layer of
   b.close();
 });
 
+test('layers: a subclass with a layer of its own still sees a later write outside any session to its base', () => {
+  const [a, b] = [session('host-a'), session('host-b')];
+  a.run(() => {
+    Special.prototype.greet = () => 'a special';
+  });
+  const greet = Widget.prototype.greet;
+  Widget.prototype.greet = () => 'host';
+  assert.deepEqual(
+    [a.run(() => new Special().greet()), b.run(() => new Special().greet()), new Special().greet()],
+    ['a special', 'host', 'host'],
+  );
+  Widget.prototype.greet = greet;
+  a.close();
+});
+
 test('layers: a plain object with no code in it stays shared', () => {
   assert.ok('value' in Object.getOwnPropertyDescriptor(data, 'limit'));
   assert.ok('get' in Object.getOwnPropertyDescriptor(hooks.nested, 'limit'));
@@ -174,6 +205,7 @@ test('layers: defining a layered property as an accessor explains itself', () =>
     () => Object.defineProperties(Widget.prototype, { other: { value: 1 }, greet: { get: () => () => 'x' } }),
     { name: 'TypeError', message },
   );
+  assert.ok(!Object.hasOwn(Widget.prototype, 'other'), 'as stock, nothing is defined when one key fails');
   assert.throws(() => Object.defineProperty(hooks, 'run', { get: () => 1 }), /keeps hooks\.run per session/);
   assert.equal(Reflect.defineProperty(hooks, 'run', { get: () => 1 }), false);
   assert.equal(new Widget().greet(), 'stock');
@@ -231,6 +263,46 @@ test('layers: defineProperty, defineProperties and Reflect.defineProperty on oth
       stock.reflectDefineProperty.length,
     ],
   );
+});
+
+test('layers: defineProperties on a layered object checks every descriptor before it applies any', () => {
+  const a = session('many-a');
+  for (const bad of ['not a descriptor', { value: 1, get: () => 1 }])
+    assert.throws(
+      () =>
+        a.run(() =>
+          Object.defineProperties(Widget.prototype, { greet: { value: () => 'a' }, other: { value: 1 }, bad }),
+        ),
+      TypeError,
+    );
+  assert.deepEqual(
+    [
+      a.run(() => new Widget().greet()),
+      Object.hasOwn(Widget.prototype, 'other'),
+      Object.hasOwn(Widget.prototype, 'bad'),
+    ],
+    ['stock', false, false],
+  );
+  a.run(() =>
+    Object.defineProperties(Widget.prototype, { greet: { value: () => 'a' }, other: { value: 1, configurable: true } }),
+  );
+  assert.deepEqual(
+    [a.run(() => new Widget().greet()), new Widget().greet(), Widget.prototype.other],
+    ['a', 'stock', 1],
+  );
+  delete Widget.prototype.other;
+  a.close();
+});
+
+test('layers: a shared CommonJS module and a shared directory behind a symlink are layered', async () => {
+  const { Tool, helpers } = createRequire(import.meta.url)('./fixtures/layers/common.cjs');
+  const { Linked } = await import(pathToFileURL(path.join(linked, 'link', 'linked.mjs')).href);
+  for (const [object, key] of [
+    [Tool.prototype, 'run'],
+    [helpers, 'go'],
+    [Linked.prototype, 'greet'],
+  ])
+    assert.ok('get' in Object.getOwnPropertyDescriptor(object, key), key);
 });
 
 test('layers: a module first loaded under a session is layered as it finishes evaluating', async () => {

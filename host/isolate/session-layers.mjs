@@ -11,17 +11,25 @@
 //
 // The accessors are not configurable, so nothing can swap one back for a process-wide data property: defining a
 // layered property with a value (Object.defineProperty, Object.defineProperties, Reflect.defineProperty) assigns
-// it instead, and defining it as an accessor throws an explanation. Those three are replaced, so they no longer
-// print as [native code]. Deleting a layered property fails (and throws in strict code), and freezing its object
-// no longer stops writes to it.
+// it instead (its writable, enumerable and configurable are ignored), and defining it as an accessor throws an
+// explanation. Those three are replaced, so they no longer print as [native code]. Deleting a layered property fails
+// (and throws in strict code), and freezing its object no longer stops writes to it.
+//
+// Cost: reading a layered property nobody wrote is one closure call (~5 ns). Once a session writes it, every read of
+// it, in any session, also looks the session up (AsyncLocalStorage.getStore, ~30 ns) until all its writers close, so
+// an extension wrapping a method Pi calls per frame or per keystroke (Editor.render) adds that to each call.
 // Known gaps, which stay process-wide: new keys added to a shared object (by assignment or Object.defineProperty),
 // what is put inside shared collections (exported Maps, Sets and arrays) and in the own fields of exported instances,
 // and classes and objects a module keeps private. A closed session they keep reachable is caught by the close
-// sentinel (host/close-sentinel.mjs), which retires the host. Which layer code sees follows the async context it
-// runs in: an EventEmitter calls its listeners in the emitter's context, so a listener a session put on an emitter
-// another session created sees the creator's layer, and a module first loaded under a session writes into that
-// session's layer at load.
+// sentinel (host/close-sentinel.mjs), which retires the host. A CommonJS module that returns at its top level is
+// never layered, and one that replaces module.exports later has its new exports unlayered. Which layer code sees
+// follows the async context it runs in: an EventEmitter calls its listeners in the emitter's context, so a listener a
+// session put on an emitter another session created sees the creator's layer, and a module first loaded under a
+// session writes into that session's layer at load.
+import fs from 'node:fs';
 import { registerHooks } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import util from 'node:util';
 import { sessionKeyOf } from './context.mjs';
 
@@ -38,7 +46,8 @@ const realm = new Set();
 const LAYER = Symbol.for('light.sessionLayers.layerExports');
 const INHERIT = Symbol('inherit'); // a subclass's layer over a name it inherits: no shared value of its own
 const UNDEFINED = Symbol('undefined');
-export const stats = { objects: 0, properties: 0 };
+// droppedWrites: writes a closed session's pending work made, which nothing will read.
+export const stats = { objects: 0, properties: 0, droppedWrites: 0 };
 
 const SKIP = new Set(['length', 'name', 'prototype', 'arguments', 'caller', 'constructor']);
 const native = fn => /\{\s*\[native code\]\s*\}$/.test(Function.prototype.toString.call(fn));
@@ -66,9 +75,16 @@ function layerProperty(holder, key, { value, enumerable }, label) {
       return base === INHERIT ? Reflect.get(Object.getPrototypeOf(holder), key, this) : base;
     },
     set(value) {
+      const session = keyOf();
+      // Work a closed session left pending: nothing reads what it writes to a layer.
+      const late = session !== undefined && closed.has(session);
       if (this !== holder) {
         // A layered subclass (or its prototype) gets a layer of its own over the name it inherits.
         if (seen.has(this)) {
+          if (late) {
+            stats.droppedWrites++;
+            return;
+          }
           layerProperty(this, key, { value: INHERIT, enumerable: true }, seen.get(this));
           this[key] = value;
           return;
@@ -78,13 +94,14 @@ function layerProperty(holder, key, { value, enumerable }, label) {
         define(this, key, { value, writable: true, enumerable: true, configurable: true });
         return;
       }
-      const session = keyOf();
       if (session === undefined) {
         base = value;
         return;
       }
-      // Work a closed session left pending: nothing reads what it writes.
-      if (closed.has(session)) return;
+      if (late) {
+        stats.droppedWrites++;
+        return;
+      }
       layers ??= new WeakMap();
       if (!layers.has(session)) writers++;
       layers.set(session, value === undefined ? UNDEFINED : value);
@@ -169,7 +186,7 @@ const propertyKey = key => (typeof key === 'symbol' ? key : String(key));
 const layeredKey = (object, key) => labels.get(object)?.has(propertyKey(key)) ?? false;
 
 // Whether defining `key` on `object` with `descriptor` is a write to a session's layer: a value for a layered
-// property, or for one a layered object (a subclass) inherits, which then gets a layer of its own.
+// property, or for one a layered object (a subclass) inherits, whose setter gives it a layer of its own.
 function assigns(object, key, descriptor) {
   if (descriptor === null || typeof descriptor !== 'object' || !('value' in descriptor)) return false;
   if ('get' in descriptor || 'set' in descriptor) return false;
@@ -177,10 +194,7 @@ function assigns(object, key, descriptor) {
   if (layeredKey(object, key)) return true;
   if (!seen.has(object) || Object.hasOwn(object, key)) return false;
   for (let proto = Object.getPrototypeOf(object); proto; proto = Object.getPrototypeOf(proto)) {
-    if (layeredKey(proto, key)) {
-      layerProperty(object, key, { value: INHERIT, enumerable: true }, seen.get(object));
-      return true;
-    }
+    if (layeredKey(proto, key)) return true;
     if (Object.hasOwn(proto, key)) return false;
   }
   return false;
@@ -209,7 +223,12 @@ export function install(shared, sessionKey) {
     if (value && (typeof value === 'object' || typeof value === 'function')) realm.add(value);
   }
   globalThis[LAYER] = layerExports;
-  const prefixes = [shared].flat();
+  // Node loads a module from its real path, so a shared directory behind a symlink is matched by where it leads.
+  const prefixes = [shared]
+    .flat()
+    .map(prefix =>
+      prefix.startsWith('file:') ? pathToFileURL(fs.realpathSync(fileURLToPath(prefix)) + path.sep).href : prefix,
+    );
   const call = `globalThis[Symbol.for(${JSON.stringify(LAYER.description)})]`;
   registerHooks({
     load(url, context, next) {
@@ -230,7 +249,7 @@ export function install(shared, sessionKey) {
   // explanation (Reflect.defineProperty returns false, as it would).
   Object.defineProperty = function defineProperty(object, key, descriptor) {
     if (assigns(object, key, descriptor)) {
-      Reflect.set(object, key, descriptor.value);
+      if (!Reflect.set(object, key, descriptor.value)) throw new TypeError(`Cannot redefine property: ${String(key)}`);
       return object;
     }
     try {
@@ -241,9 +260,15 @@ export function install(shared, sessionKey) {
   };
   Object.defineProperties = function defineProperties(object, descriptors) {
     if (!seen.has(object) || descriptors === null || descriptors === undefined) return defineAll(object, descriptors);
-    for (const key of Reflect.ownKeys(Object(descriptors)))
-      if (Reflect.getOwnPropertyDescriptor(descriptors, key)?.enumerable)
-        Object.defineProperty(object, key, descriptors[key]);
+    // As stock, every descriptor is read and checked before any is applied.
+    const entries = Reflect.ownKeys(Object(descriptors))
+      .filter(key => Reflect.getOwnPropertyDescriptor(descriptors, key)?.enumerable)
+      .map(key => [key, descriptors[key]]);
+    defineAll({}, Object.fromEntries(entries));
+    for (const [key, descriptor] of entries)
+      if (layeredKey(object, key) && ('get' in descriptor || 'set' in descriptor))
+        throw explain(new TypeError(`Cannot redefine property: ${String(key)}`), object, () => [propertyKey(key)]);
+    for (const [key, descriptor] of entries) Object.defineProperty(object, key, descriptor);
     return object;
   };
   Reflect.defineProperty = function defineProperty(object, key, descriptor) {
