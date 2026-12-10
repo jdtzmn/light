@@ -9,7 +9,7 @@ const settle = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 // A controller whose view work is stubbed: nap() and wake() only decide when memory is collected here.
 function controller(collector) {
-  const calm = { stop() {}, invalidate() {} };
+  const calm = { renderNow() {}, stop() {}, invalidate() {} };
   const host = new HostController();
   host.collector = collector;
   host.mode = {
@@ -18,9 +18,20 @@ function controller(collector) {
     chatContainer: { clear() {}, addChild() {} },
     pendingTools: new Map(),
     programStatus: { currentStatus: () => undefined },
+    setExtensionStatus() {},
   };
-  for (const name of ['muteOutput', 'discardInput', 'hideWidgets', 'releaseView', 'flushOutput']) host[name] = () => {};
-  for (const name of ['restoreInput', 'restoreOutput', 'showWidgets', 'startTerminal', 'showNotices', 'redraw'])
+  for (const name of ['stopKeepingScreen', 'watchResize', 'muteOutput', 'discardInput', 'hideWidgets', 'releaseView'])
+    host[name] = () => {};
+  host.flushOutput = () => {};
+  for (const name of [
+    'unwatchResize',
+    'restoreInput',
+    'restoreOutput',
+    'showWidgets',
+    'startTerminal',
+    'showNotices',
+    'redraw',
+  ])
     host[name] = () => {};
   host.mode.isShuttingDown = false;
   host.mode.renderSessionEntries = () => {};
