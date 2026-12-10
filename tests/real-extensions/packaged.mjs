@@ -3,8 +3,10 @@
 // one bare `light` starts lightd and a session, runs a fixture turn, `light ls` lists it and `light kill` ends it;
 // then lightd exits and leaves no processes or files but its lock and log. Every host process must run the
 // prefix's share/light/<release>/host, never the checkout's host/ that lightd falls back to.
+// Given the previous release's archive too, it then upgrades a prefix from that release while a session runs on
+// it: the new release runs a session beside it, each on its own release's host files, and both keep working.
 // Needs `npm ci` in tests/harness (the fixture provider and the pty).
-//   node tests/real-extensions/packaged.mjs [TARBALL]
+//   node tests/real-extensions/packaged.mjs [TARBALL [PREVIOUS_TARBALL]]
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import {
@@ -18,7 +20,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { connect } from 'node:net';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { model, provider } from '../fixtures/provider.mjs';
@@ -96,7 +98,27 @@ function refuses(socket) {
   });
 }
 
-async function session(prefix, root, hostModel) {
+// The socket directories where this user's own lightds run, which no light of this test may see: from there
+// `light ls` would list, and `light kill` could end, the user's sessions.
+const own = [
+  process.env.LIGHT_SOCKET && dirname(process.env.LIGHT_SOCKET),
+  process.env.XDG_RUNTIME_DIR && join(process.env.XDG_RUNTIME_DIR, 'light'),
+  `/tmp/light-${process.getuid()}`,
+]
+  .filter(Boolean)
+  .map(dir => (existsSync(dir) ? realpathSync(dir) : resolve(dir)));
+
+// A throwaway HOME, project and TMPDIR under `root` for running `prefix`'s light with the fixture provider. `env`
+// sets LIGHT_SOCKET or XDG_RUNTIME_DIR, whose socket directory must be under `root`: light finds the lightds of
+// every release in its socket's directory.
+function sandbox(prefix, root, env) {
+  const sockets = env.LIGHT_SOCKET
+    ? dirname(env.LIGHT_SOCKET)
+    : env.XDG_RUNTIME_DIR && join(env.XDG_RUNTIME_DIR, 'light');
+  assert.ok(
+    sockets?.startsWith(`${root}/`) && !own.includes(sockets),
+    `refusing to run light with sockets in ${sockets}, outside the test's ${root}`,
+  );
   const home = join(root, 'home');
   const agent = join(home, '.pi/agent');
   const project = join(root, 'project');
@@ -104,12 +126,13 @@ async function session(prefix, root, hostModel) {
   const run = join(root, 'run');
   const tmp = join(root, 'tmp');
   for (const path of [agent, project, control, run, tmp]) mkdirSync(path, { recursive: true, mode: 0o700 });
-  // Records the host script that loaded it: the one place the host's own arguments still show.
+  // Records the host script of each session that loads it, a line each, with the label `open` gave the session: the
+  // one place the host's own arguments still show.
   const probe = join(root, 'probe.mjs');
-  const argv = join(root, 'argv.json');
+  const argv = join(root, 'argv.jsonl');
   writeFileSync(
     probe,
-    `import { writeFileSync } from 'node:fs';\nexport default () => writeFileSync(${JSON.stringify(argv)}, JSON.stringify(process.argv));\n`,
+    `import { appendFileSync } from 'node:fs';\nexport default () => appendFileSync(${JSON.stringify(argv)}, JSON.stringify([process.env.PROBE_LABEL, process.argv[1]]) + '\\n');\n`,
   );
   writeFileSync(
     join(agent, 'settings.json'),
@@ -120,7 +143,7 @@ async function session(prefix, root, hostModel) {
       quietStartup: true,
     }),
   );
-  const env = {
+  env = {
     HOME: home,
     TMPDIR: tmp,
     PATH: `${join(prefix, 'bin')}:${dirname(process.execPath)}:/usr/bin:/bin`,
@@ -133,20 +156,45 @@ async function session(prefix, root, hostModel) {
     PI_OFFLINE: '1',
     PI_SKIP_VERSION_CHECK: '1',
     PI_TEST_CONTROL: control,
-    LIGHT_SOCKET: join(run, `light-${release}.sock`),
-    ...(hostModel === 'dedicated' ? {} : { LIGHT_HOST_MODEL: hostModel }),
+    ...env,
   };
   const light = join(prefix, 'bin/light');
-  const cli = async (...args) => (await exec(light, args, { env, cwd: project, timeout: 20000 })).stdout;
-  const shows = (tty, text) => tty.waitForScreen(text, screen => screen.rows.some(row => row.includes(text)), slow);
+  return {
+    env,
+    project,
+    run,
+    tmp,
+    // The host script of each session, by its label.
+    hosts: () =>
+      Object.fromEntries(
+        readFileSync(argv, 'utf8')
+          .trim()
+          .split('\n')
+          .map(line => JSON.parse(line)),
+      ),
+    cli: async (...args) => (await exec(light, args, { env, cwd: project, timeout: 20000 })).stdout,
+    // A session labelled `label`, which its host passes on to Pi; `extra` adds to the environment.
+    open: (label, extra = {}) => terminal(light, [], { cwd: project, env: { ...env, ...extra, PROBE_LABEL: label } }),
+  };
+}
 
-  const tty = terminal(light, [], { cwd: project, env });
+const shows = (tty, text) => tty.waitForScreen(text, screen => screen.rows.some(row => row.includes(text)), slow);
+
+async function turn(tty, word) {
+  await typeAndSubmit(tty, `fixture fast ${word}`);
+  await shows(tty, `${word}-complete`);
+}
+
+async function session(prefix, root, hostModel) {
+  const run = join(root, 'run');
+  const { env, project, tmp, hosts, cli, open } = sandbox(prefix, root, {
+    LIGHT_SOCKET: join(run, `light-${release}.sock`),
+    ...(hostModel === 'dedicated' ? {} : { LIGHT_HOST_MODEL: hostModel }),
+  });
+  const tty = open('session');
   try {
     await timed(`${hostModel}: lightd and Pi start`, () => shows(tty, 'FIXTURE-READY'));
-    await timed(`${hostModel}: fixture turn`, async () => {
-      await typeAndSubmit(tty, 'fixture fast Packaged');
-      await shows(tty, 'Packaged-complete');
-    });
+    await timed(`${hostModel}: fixture turn`, () => turn(tty, 'Packaged'));
 
     const { sessions } = JSON.parse(await cli('ls', '--json'));
     assert.equal(sessions.length, 1, `light ls lists the session: ${JSON.stringify(sessions)}`);
@@ -154,7 +202,7 @@ async function session(prefix, root, hostModel) {
     assert.equal(sessions[0].model, hostModel);
 
     // The dedicated host's script, or the Pi CLI that the shared host gives each session as its argv.
-    const [, host] = JSON.parse(readFileSync(argv, 'utf8'));
+    const host = hosts().session;
     assert.ok(
       host.startsWith(join(prefix, 'share/light', release, 'host/')),
       `the host comes from the prefix: ${host}`,
@@ -207,6 +255,98 @@ async function session(prefix, root, hostModel) {
   }
 }
 
+// Installs `archive` in `prefix` the way its release installed itself: a flat share/light/host (0.1.0-beta.2 and
+// earlier) unpacked over the prefix as their install.sh did, a later one by its own `lightd install`. Returns
+// its directory in share/light.
+function install(archive, root, prefix) {
+  const unpacked = mkdtempSync(join(root, 'archive-'));
+  execFileSync('tar', ['-xzf', archive, '-C', unpacked]);
+  const [name, ...rest] = readdirSync(unpacked);
+  assert.equal(rest.length, 0, 'the archive has one top-level directory');
+  const [entry, ...others] = readdirSync(join(unpacked, name, 'share/light'));
+  assert.equal(others.length, 0, 'the archive has one release');
+  if (entry === 'host') {
+    mkdirSync(prefix, { recursive: true });
+    execFileSync('tar', ['-xzf', archive, '--strip-components=1', '-C', prefix, `${name}/bin`, `${name}/share`]);
+  } else {
+    execFileSync(join(unpacked, name, 'bin/lightd'), ['install', prefix], {
+      stdio: 'inherit',
+      env: { PATH: '/usr/bin:/bin' },
+    });
+  }
+  rmSync(unpacked, { recursive: true });
+  return entry;
+}
+
+// The previous release's session runs on through this release's install, and a session of this release starts
+// beside it: each lightd runs its own release's host files, and one `light` lists and kills both.
+async function upgrade(previous, root) {
+  mkdirSync(root);
+  const prefix = join(root, 'prefix');
+  const share = join(prefix, 'share/light');
+  const host = entry => (entry === 'host' ? join(share, 'host') : join(share, entry, 'host'));
+  const old = await timed('upgrade: install the previous release', () => install(previous, root, prefix));
+  assert.notEqual(old, release, 'the previous release is another release');
+  const run = join(root, 'run');
+  // No LIGHT_SOCKET: each release's light finds its own socket, and this one the other's, in XDG_RUNTIME_DIR.
+  const { hosts, cli, open } = sandbox(prefix, root, { XDG_RUNTIME_DIR: run });
+  // The previous release's light is also pinned to its socket there, so even one that ignored XDG_RUNTIME_DIR could
+  // not reach the user's own lightd; this release's `light`, which does the listing and killing, sees only `run`.
+  const pinned = join(run, 'light', old === 'host' ? 'light.sock' : `light-${old}.sock`);
+  const ttys = [];
+  try {
+    const before = open('before', { LIGHT_SOCKET: pinned });
+    ttys.push(before);
+    await timed('upgrade: the previous release starts a session', () => shows(before, 'FIXTURE-READY'));
+    await turn(before, 'Before');
+    assert.ok(existsSync(pinned), `the previous release's lightd listens at ${pinned}`);
+
+    assert.equal(await timed('upgrade: install this release', () => install(archive, root, prefix)), release);
+    assert.ok(existsSync(host(old)), `the running release keeps its host files: ${readdirSync(share)}`);
+    const after = open('after');
+    ttys.push(after);
+    await timed('upgrade: this release starts a session beside it', () => shows(after, 'FIXTURE-READY'));
+    await turn(after, 'After');
+    await turn(before, 'During');
+
+    const { before: first, after: second } = hosts();
+    assert.ok(first?.startsWith(`${host(old)}/`), `the previous release's session runs its host: ${first}`);
+    assert.ok(second?.startsWith(`${host(release)}/`), `this release's session runs its host: ${second}`);
+    const { sessions } = JSON.parse(await cli('ls', '--json'));
+    assert.deepEqual(
+      sessions.map(session => [session.number, session.release]),
+      [
+        [1, old === 'host' ? null : old],
+        [2, release],
+      ],
+      `light ls lists both releases' sessions: ${JSON.stringify(sessions)}`,
+    );
+
+    await timed('upgrade: kill both and their lightds exit', async () => {
+      for (const number of ['1', '2']) await cli('kill', number);
+      for (const tty of ttys) assert.deepEqual(await tty.waitForExit(), { exitCode: 0, signal: 0 });
+      await eventually('both lightds and their hosts exit', () => processes(root).length === 0, {
+        ...slow,
+        diagnostic: () =>
+          processes(root)
+            .map(({ command }) => command)
+            .join('\n'),
+      });
+    });
+    // The next install removes the previous release's host files, now that no lightd of this prefix runs them.
+    install(archive, root, prefix);
+    const kept = readdirSync(share).filter(entry => !entry.startsWith('.'));
+    assert.deepEqual(kept, [release], 'only this release stays installed');
+  } catch (error) {
+    for (const name of existsSync(join(run, 'light')) ? readdirSync(join(run, 'light')) : []) {
+      if (name.endsWith('.log')) console.error(`${name}:\n${readFileSync(join(run, 'light', name), 'utf8')}`);
+    }
+    throw error;
+  } finally {
+    for (const tty of ttys) await tty.dispose();
+  }
+}
+
 const archive = process.argv[2]
   ? resolve(process.argv[2])
   : await timed('scripts/dist.sh', () =>
@@ -227,21 +367,24 @@ let release;
 const root = realpathSync(mkdtempSync('/tmp/light-pk-'));
 try {
   const prefix = await timed('install', () => {
-    mkdirSync(join(root, 'archive'));
-    execFileSync('tar', ['-xzf', archive, '-C', join(root, 'archive')]);
-    const [name, ...rest] = readdirSync(join(root, 'archive'));
-    assert.equal(rest.length, 0, 'the archive has one top-level directory');
     const prefix = join(root, 'prefix');
-    execFileSync(join(root, 'archive', name, 'bin/lightd'), ['install', prefix], { stdio: 'inherit' });
-    // The installed release, and nothing of the installer's left beside it.
+    release = install(archive, root, prefix);
+    assert.notEqual(release, 'host', 'the release installs in its own directory');
+    // Nothing of the installer's left beside it.
     const releases = readdirSync(join(prefix, 'share/light')).filter(entry => !entry.startsWith('.'));
-    assert.equal(releases.length, 1, `one release installed: ${releases}`);
-    release = releases[0];
+    assert.deepEqual(releases, [release], 'one release installed');
     // As an install by another user, or a read-only volume: nothing may write into it at run time.
     execFileSync('chmod', ['-R', 'a-w', prefix]);
     return prefix;
   });
   for (const hostModel of ['dedicated', 'shared']) await session(prefix, join(root, hostModel), hostModel);
+  if (process.argv[3]) {
+    const previous = resolve(process.argv[3]);
+    await upgrade(previous, join(root, 'upgrade')).catch(error => {
+      error.message = `upgrading from ${basename(previous)}: ${error.message}`;
+      throw error;
+    });
+  }
   log('passed');
 } finally {
   await timed('cleanup', async () => {
