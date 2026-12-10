@@ -336,6 +336,13 @@ impl Daemon {
         reply
     }
 
+    /// Sends the nap settings alone to lightd's `reload`, leaving the host settings as they are; the reply as is.
+    fn reload_nap(&self, enabled: bool, after_blur_ms: u64, after_idle_ms: u64) -> Value {
+        self.request(json!({"op":"reload", "model":self.model,
+            "sessionsPerHost":light::config::default_sessions_per_host(&self.model), "workerHeapMb":null,
+            "nap":{"enabled":enabled, "afterBlurMs":after_blur_ms, "afterIdleMs":after_idle_ms}}))
+    }
+
     fn list(&self) -> Vec<Value> {
         self.light(&["ls", "--json"])["sessions"].as_array().unwrap().clone()
     }
@@ -654,6 +661,71 @@ fn a_nap_the_host_defers_is_retried(model: &str) {
     assert_eq!(renderer(&daemon, &id), "awake");
     conn.output_until(b"[nap deferred]");
     until("the third attempt to nap", || renderer(&daemon, &id) == "napped");
+}
+
+/// `nap.enabled: false` (LIGHT_NAP_ENABLED) keeps a blurred terminal's session awake however long it stays blurred.
+fn a_session_never_naps_with_napping_disabled(model: &str) {
+    let env = [("LIGHT_NAP_ENABLED", "false"), ("LIGHT_NAP_BLUR_MS", "200")];
+    let daemon = Daemon::start_with(model, &env);
+    let (mut conn, id, _) = daemon.create(&[], json!({}), 80, 24);
+    focus(&mut conn, false);
+    std::thread::sleep(Duration::from_millis(1000));
+    assert_eq!(renderer(&daemon, &id), "awake", "five blur delays and still awake");
+}
+
+/// `nap.afterBlurMs` (LIGHT_NAP_BLUR_MS) is how long a blurred terminal's session waits before it naps.
+fn a_session_naps_after_the_configured_blur_delay(model: &str) {
+    let daemon = Daemon::start_with(model, &[("LIGHT_NAP_BLUR_MS", "1500")]);
+    let (mut conn, id, _) = daemon.create(&[], json!({}), 80, 24);
+    focus(&mut conn, false);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(renderer(&daemon, &id), "awake", "before the 1.5 s delay");
+    until("the nap after the blur delay", || renderer(&daemon, &id) == "napped");
+}
+
+/// A reload's nap settings reach sessions that are already running, in both directions.
+fn reload_changes_napping_for_a_running_session(model: &str) {
+    let daemon = Daemon::start_with(model, &[("LIGHT_NAP_BLUR_MS", "600")]);
+    let (mut conn, id, _) = daemon.create(&[], json!({}), 80, 24);
+    focus(&mut conn, false);
+    let reply = daemon.reload_nap(false, 600, 900_000);
+    assert_eq!(reply["op"], "reload", "{reply}");
+    assert_eq!(reply["changed"], json!({"nap.enabled":[true, false]}));
+    assert_eq!(
+        reply["nap"],
+        json!({"enabled":false, "afterBlurMs":600, "afterIdleMs":900_000})
+    );
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(
+        renderer(&daemon, &id),
+        "awake",
+        "napping was turned off while it was due"
+    );
+
+    let reply = daemon.reload_nap(true, 300, 900_000);
+    assert_eq!(
+        reply["changed"],
+        json!({"nap.enabled":[false, true], "nap.afterBlurMs":[600, 300]})
+    );
+    until("the nap once napping is back on", || renderer(&daemon, &id) == "napped");
+    focus(&mut conn, true);
+    conn.output_until(b"[woke]");
+}
+
+#[test]
+fn reload_rejects_bad_nap_settings_and_changes_nothing() {
+    let mut daemon = Daemon::start("dedicated");
+    for nap in [
+        json!({"enabled":"no", "afterBlurMs":300, "afterIdleMs":900}),
+        json!({"enabled":true, "afterBlurMs":0, "afterIdleMs":900}),
+        json!({"enabled":true, "afterBlurMs":300}),
+    ] {
+        let reply = daemon.request(json!({"op":"reload", "model":"dedicated", "sessionsPerHost":2,
+            "workerHeapMb":null, "nap":nap}));
+        assert_eq!(reply["op"], "error", "{nap}: {reply}");
+    }
+    let reply = daemon.reload("dedicated", 5, None);
+    assert_eq!(reply["changed"], json!({}), "a refused reload changed nothing: {reply}");
 }
 
 /// With no focus reports, a session naps once its host has been quiet and its user idle, not while a turn streams.
@@ -1180,6 +1252,9 @@ all_hosts!(
     list_status_and_terminal_focus_relay_host_control,
     terminal_blur_naps_and_focus_wakes,
     a_nap_the_host_defers_is_retried,
+    a_session_never_naps_with_napping_disabled,
+    a_session_naps_after_the_configured_blur_delay,
+    reload_changes_napping_for_a_running_session,
     streaming_output_keeps_a_session_awake_until_it_goes_quiet,
     typing_while_blurred_keeps_a_session_awake,
     focus_reports_for_pi_are_not_typing,
