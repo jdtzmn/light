@@ -17,8 +17,7 @@ function controller(collector) {
     pendingTools: new Map(),
     programStatus: { currentStatus: () => undefined },
   };
-  for (const name of ['muteOutput', 'discardInput', 'hideWidgets', 'releaseView', 'flushOutput'])
-    host[name] = () => {};
+  for (const name of ['muteOutput', 'discardInput', 'hideWidgets', 'releaseView', 'flushOutput']) host[name] = () => {};
   for (const name of ['restoreInput', 'restoreOutput', 'showWidgets', 'startTerminal', 'showNotices', 'redraw'])
     host[name] = () => {};
   host.mode.isShuttingDown = false;
