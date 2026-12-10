@@ -4,6 +4,7 @@ mod pty;
 mod reserve;
 mod shard;
 
+use crate::config::{self, NapSettings};
 use crate::daemons;
 use crate::wire::{self, Decoder};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -155,8 +156,10 @@ impl Client {
 }
 
 /// When a session naps, and how long to wait before asking again after the host defers or refuses.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct NapPolicy {
+    /// Whether sessions nap at all; a session that is already napped still wakes.
+    enabled: bool,
     /// How long the terminal stays blurred before the renderer naps.
     blur_grace: Duration,
     /// How long without input or output before a terminal that never reports focus naps.
@@ -165,8 +168,19 @@ struct NapPolicy {
 }
 
 impl NapPolicy {
-    /// The defaults, each overridable in milliseconds by `LIGHT_NAP_BLUR_MS`, `LIGHT_NAP_IDLE_MS` and
-    /// `LIGHT_NAP_RETRY_MS` so tests need not wait minutes, until sessions carry settings of their own.
+    /// The policy `light reload` resolved. The retry delay is no setting.
+    fn with(self, nap: NapSettings) -> Self {
+        Self {
+            enabled: nap.enabled,
+            blur_grace: Duration::from_millis(nap.after_blur_ms),
+            no_focus_idle: Duration::from_millis(nap.after_idle_ms),
+            retry: self.retry,
+        }
+    }
+
+    /// What a lightd started by hand runs with: the defaults, each overridable by `LIGHT_NAP_ENABLED`,
+    /// `LIGHT_NAP_BLUR_MS` and `LIGHT_NAP_IDLE_MS` (which `light` sets from the config files), and `LIGHT_NAP_RETRY_MS`
+    /// so tests need not wait for a retry.
     fn from_env() -> Self {
         let ms = |key, default: Duration| match std::env::var(key) {
             Ok(value) => match value.parse() {
@@ -178,9 +192,17 @@ impl NapPolicy {
             },
             Err(_) => default,
         };
+        let enabled = match std::env::var("LIGHT_NAP_ENABLED") {
+            Ok(value) => config::parse_flag(&value).unwrap_or_else(|| {
+                eprintln!("lightd: ignoring LIGHT_NAP_ENABLED={value:?}: expected true or false");
+                true
+            }),
+            Err(_) => true,
+        };
         Self {
-            blur_grace: ms("LIGHT_NAP_BLUR_MS", Duration::from_secs(2)),
-            no_focus_idle: ms("LIGHT_NAP_IDLE_MS", Duration::from_secs(15 * 60)),
+            enabled,
+            blur_grace: ms("LIGHT_NAP_BLUR_MS", Duration::from_millis(config::NAP_AFTER_BLUR_MS)),
+            no_focus_idle: ms("LIGHT_NAP_IDLE_MS", Duration::from_millis(config::NAP_AFTER_IDLE_MS)),
             retry: ms("LIGHT_NAP_RETRY_MS", Duration::from_secs(5)),
         }
     }
@@ -197,12 +219,14 @@ struct AutoNap {
 
 impl AutoNap {
     fn new(policy: NapPolicy, now: Instant) -> Self {
-        Self {
+        let mut auto = Self {
             policy,
             focused: None,
-            due: Some(now + policy.no_focus_idle),
+            due: None,
             wake_after: None,
-        }
+        };
+        auto.activity(now);
+        auto
     }
 
     fn focus(&mut self, focused: bool, now: Instant) {
@@ -214,10 +238,17 @@ impl AutoNap {
 
     fn activity(&mut self, now: Instant) {
         self.due = match self.focused {
+            _ if !self.policy.enabled => None,
             Some(true) => None,
             Some(false) => Some(now + self.policy.blur_grace),
             None => Some(now + self.policy.no_focus_idle),
         };
+    }
+
+    /// Takes a reloaded policy for a session that is already running, timing from now.
+    fn set_policy(&mut self, policy: NapPolicy, now: Instant) {
+        self.policy = policy;
+        self.activity(now);
     }
 
     /// Typing means the terminal has focus, even if its focus-in report never came.
@@ -244,6 +275,7 @@ mod auto_nap_tests {
     use std::time::{Duration, Instant};
 
     const POLICY: NapPolicy = NapPolicy {
+        enabled: true,
         blur_grace: Duration::from_secs(2),
         no_focus_idle: Duration::from_secs(900),
         retry: Duration::from_secs(5),
@@ -270,6 +302,47 @@ mod auto_nap_tests {
         );
         auto.focus(true, later + Duration::from_secs(1));
         assert_eq!(auto.due, None);
+    }
+
+    #[test]
+    fn a_disabled_policy_never_sets_a_due_time() {
+        let start = Instant::now();
+        let off = NapPolicy {
+            enabled: false,
+            ..POLICY
+        };
+        let mut auto = AutoNap::new(off, start);
+        assert_eq!(auto.due, None);
+        auto.focus(false, start);
+        auto.output(start);
+        auto.typed(start);
+        auto.focus(false, start + Duration::from_secs(1));
+        assert_eq!(auto.due, None);
+    }
+
+    #[test]
+    fn a_reloaded_policy_rearms_a_running_session() {
+        let start = Instant::now();
+        let mut auto = AutoNap::new(POLICY, start);
+        auto.focus(false, start);
+        let later = start + Duration::from_secs(1);
+        let quick = NapPolicy {
+            blur_grace: Duration::from_millis(300),
+            ..POLICY
+        };
+        auto.set_policy(quick, later);
+        assert_eq!(auto.due, Some(later + quick.blur_grace));
+        let off = NapPolicy {
+            enabled: false,
+            ..quick
+        };
+        auto.set_policy(off, later);
+        assert_eq!(auto.due, None, "disabling clears the pending nap");
+        auto.set_policy(quick, later);
+        assert_eq!(auto.due, Some(later + quick.blur_grace), "enabling re-arms from now");
+        auto.focus(true, later);
+        auto.set_policy(POLICY, later);
+        assert_eq!(auto.due, None, "a focused terminal still never naps");
     }
 
     #[test]
@@ -1087,8 +1160,9 @@ impl Broker {
         }
     }
 
-    /// Applies the settings a `light reload` resolved to the hosts started from now on: running sessions and their
-    /// shards stay as they are, and shards of another model take no new sessions. All or nothing.
+    /// Applies the settings a `light reload` resolved. The `host.*` ones go to the hosts started from now on: running
+    /// sessions and their shards stay as they are, and shards of another model take no new sessions. The `nap.*` ones,
+    /// which a frame may leave out, go to every session at once, since napping is the broker's own timer. All or nothing.
     fn reload(&mut self, client: ClientId, frame: &Value) -> Result<(), String> {
         let model = frame["model"]
             .as_str()
@@ -1106,7 +1180,24 @@ impl Broker {
                     .ok_or("workerHeapMb must be a positive count or null")?,
             ),
         };
+        let nap = match &frame["nap"] {
+            Value::Null => None,
+            nap => {
+                let ms = |key: &str| {
+                    nap[key]
+                        .as_u64()
+                        .filter(|&ms| ms > 0)
+                        .ok_or(format!("nap.{key} must be a positive count"))
+                };
+                Some(NapSettings {
+                    enabled: nap["enabled"].as_bool().ok_or("nap.enabled must be true or false")?,
+                    after_blur_ms: ms("afterBlurMs")?,
+                    after_idle_ms: ms("afterIdleMs")?,
+                })
+            }
+        };
         let before = (self.host.model, self.host.per_shard, self.host.heap_mb);
+        let nap_before = self.nap;
         self.host
             .reconfigure(model, per_shard as usize, heap_mb)
             .map_err(|error| format!("could not reload: {error}"))?;
@@ -1119,6 +1210,32 @@ impl Broker {
         }
         if before.2 != heap_mb {
             changed.insert("workerHeapMb".into(), json!([before.2, heap_mb]));
+        }
+        if let Some(nap) = nap {
+            let policy = nap_before.with(nap);
+            let (was, now) = (nap_before, policy);
+            if was.enabled != now.enabled {
+                changed.insert("nap.enabled".into(), json!([was.enabled, now.enabled]));
+            }
+            if was.blur_grace != now.blur_grace {
+                changed.insert(
+                    "nap.afterBlurMs".into(),
+                    json!([was.blur_grace.as_millis() as u64, nap.after_blur_ms]),
+                );
+            }
+            if was.no_focus_idle != now.no_focus_idle {
+                changed.insert(
+                    "nap.afterIdleMs".into(),
+                    json!([was.no_focus_idle.as_millis() as u64, nap.after_idle_ms]),
+                );
+            }
+            if policy != nap_before {
+                self.nap = policy;
+                let now = Instant::now();
+                for session in self.sessions.values_mut() {
+                    session.auto_nap.set_policy(policy, now);
+                }
+            }
         }
         // A spare of the old model has no session to wait for.
         let idle: Vec<_> = self
@@ -1143,6 +1260,8 @@ impl Broker {
             client,
             json!({"op":"reload","changed":changed,"left":left,"model":model.name(),
                 "sessionsPerHost":per_shard,"workerHeapMb":heap_mb,
+                "nap":{"enabled":self.nap.enabled,"afterBlurMs":self.nap.blur_grace.as_millis() as u64,
+                    "afterIdleMs":self.nap.no_focus_idle.as_millis() as u64},
                 "spare":spare.err().map(|error| format!("spare host did not start: {error}"))}),
         );
         Ok(())

@@ -17,10 +17,25 @@ pub fn default_sessions_per_host(model: &str) -> usize {
     if model == "shared" { 10 } else { 5 }
 }
 
+/// How long a blurred terminal stays awake before its session naps, when nothing sets it.
+pub const NAP_AFTER_BLUR_MS: u64 = 2_000;
+/// How long a terminal that never reports focus may go without input or output before its session naps.
+pub const NAP_AFTER_IDLE_MS: u64 = 15 * 60 * 1_000;
+
+/// A flag as an environment variable spells it.
+pub fn parse_flag(text: &str) -> Option<bool> {
+    match text {
+        "true" | "1" => Some(true),
+        "false" | "0" => Some(false),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Kind {
     Model,
     Count,
+    Flag,
 }
 
 struct Setting {
@@ -55,15 +70,45 @@ const SETTINGS: &[Setting] = &[
         kind: Kind::Count,
         daemon: true,
     },
+    Setting {
+        section: "nap",
+        key: "enabled",
+        var: "LIGHT_NAP_ENABLED",
+        kind: Kind::Flag,
+        daemon: true,
+    },
+    Setting {
+        section: "nap",
+        key: "afterBlurMs",
+        var: "LIGHT_NAP_BLUR_MS",
+        kind: Kind::Count,
+        daemon: true,
+    },
+    Setting {
+        section: "nap",
+        key: "afterIdleMs",
+        var: "LIGHT_NAP_IDLE_MS",
+        kind: Kind::Count,
+        daemon: true,
+    },
 ];
 
-/// What lightd's hosts are started with: the resolved `host.*` settings.
+/// When lightd naps a session: the resolved `nap.*` settings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NapSettings {
+    pub enabled: bool,
+    pub after_blur_ms: u64,
+    pub after_idle_ms: u64,
+}
+
+/// What lightd and its hosts are started with: the resolved `host.*` and `nap.*` settings.
 #[derive(Debug, PartialEq)]
 pub struct DaemonSettings {
     pub model: String,
     pub sessions_per_host: u64,
     /// None leaves the host's own default.
     pub worker_heap_mb: Option<u64>,
+    pub nap: NapSettings,
 }
 
 #[derive(Debug, Default)]
@@ -112,19 +157,22 @@ impl Config {
                 format!("{} must be {}", setting.var, kind.expected()),
             )
         };
-        let value = |key: &str| {
-            let setting = SETTINGS.iter().find(|setting| setting.key == key).unwrap();
+        let value = |section: &str, key: &str| {
+            let setting = SETTINGS
+                .iter()
+                .find(|setting| setting.section == section && setting.key == key)
+                .unwrap();
             self.get(setting.var).map(|text| (setting, text))
         };
-        let model = match value("model") {
+        let model = match value("host", "model") {
             Some((setting, text)) => MODELS
                 .contains(&text.as_str())
                 .then_some(text)
                 .ok_or_else(|| invalid(setting))?,
             None => "dedicated".into(),
         };
-        let count = |key: &str| {
-            value(key)
+        let count = |section: &str, key: &str| {
+            value(section, key)
                 .map(|(setting, text)| {
                     text.parse::<u64>()
                         .ok()
@@ -133,9 +181,17 @@ impl Config {
                 })
                 .transpose()
         };
+        let enabled = value("nap", "enabled")
+            .map(|(setting, text)| parse_flag(&text).ok_or_else(|| invalid(setting)))
+            .transpose()?;
         Ok(DaemonSettings {
-            sessions_per_host: count("sessionsPerShard")?.unwrap_or(default_sessions_per_host(&model) as u64),
-            worker_heap_mb: count("workerHeapMb")?,
+            sessions_per_host: count("host", "sessionsPerShard")?.unwrap_or(default_sessions_per_host(&model) as u64),
+            worker_heap_mb: count("host", "workerHeapMb")?,
+            nap: NapSettings {
+                enabled: enabled.unwrap_or(true),
+                after_blur_ms: count("nap", "afterBlurMs")?.unwrap_or(NAP_AFTER_BLUR_MS),
+                after_idle_ms: count("nap", "afterIdleMs")?.unwrap_or(NAP_AFTER_IDLE_MS),
+            },
             model,
         })
     }
@@ -204,6 +260,7 @@ impl Kind {
         match self {
             Kind::Model => value.as_str().filter(|model| MODELS.contains(model)).map(str::to_owned),
             Kind::Count => value.as_u64().filter(|&count| count > 0).map(|count| count.to_string()),
+            Kind::Flag => value.as_bool().map(|flag| flag.to_string()),
         }
     }
 
@@ -211,6 +268,7 @@ impl Kind {
         match self {
             Kind::Model => "dedicated, worker or shared",
             Kind::Count => "a positive integer",
+            Kind::Flag => "true or false",
         }
     }
 }
@@ -261,6 +319,42 @@ mod tests {
     }
 
     #[test]
+    fn user_file_sets_the_nap_timings() {
+        let config = files(
+            r#"{"nap":{"enabled":false,"afterBlurMs":700,"afterIdleMs":60000}}"#,
+            "{}",
+        )
+        .unwrap();
+        assert_eq!(config.vars["LIGHT_NAP_ENABLED"], "false");
+        assert_eq!(config.vars["LIGHT_NAP_BLUR_MS"], "700");
+        assert_eq!(config.vars["LIGHT_NAP_IDLE_MS"], "60000");
+        assert!(config.warnings.is_empty());
+        assert_eq!(
+            config.daemon().unwrap().nap,
+            NapSettings {
+                enabled: false,
+                after_blur_ms: 700,
+                after_idle_ms: 60_000
+            }
+        );
+    }
+
+    #[test]
+    fn project_file_cannot_set_the_nap_settings() {
+        let config = files("{}", r#"{"nap":{"enabled":false,"afterBlurMs":1}}"#).unwrap();
+        assert!(config.vars.is_empty());
+        assert_eq!(config.warnings.len(), 2);
+        assert!(
+            config
+                .warnings
+                .iter()
+                .any(|w| w.contains("project.json: nap.enabled is ignored")),
+            "{:?}",
+            config.warnings
+        );
+    }
+
+    #[test]
     fn daemon_settings_are_the_resolved_ones_with_defaults() {
         let config = files(r#"{"host":{"model":"worker","workerHeapMb":512}}"#, "{}").unwrap();
         assert_eq!(
@@ -268,7 +362,12 @@ mod tests {
             DaemonSettings {
                 model: "worker".into(),
                 sessions_per_host: 5,
-                worker_heap_mb: Some(512)
+                worker_heap_mb: Some(512),
+                nap: NapSettings {
+                    enabled: true,
+                    after_blur_ms: 2_000,
+                    after_idle_ms: 900_000
+                }
             }
         );
         let config = files("{}", "{}").unwrap();
@@ -277,7 +376,12 @@ mod tests {
             DaemonSettings {
                 model: "dedicated".into(),
                 sessions_per_host: 5,
-                worker_heap_mb: None
+                worker_heap_mb: None,
+                nap: NapSettings {
+                    enabled: true,
+                    after_blur_ms: 2_000,
+                    after_idle_ms: 900_000
+                }
             }
         );
     }
@@ -301,7 +405,7 @@ mod tests {
 
     #[test]
     fn unknown_keys_warn_with_the_valid_ones() {
-        let config = files(r#"{"host":{"sessionsPerShrd":3},"naps":{}}"#, "{}").unwrap();
+        let config = files(r#"{"host":{"sessionsPerShrd":3},"sleep":{}}"#, "{}").unwrap();
         assert!(config.vars.is_empty());
         assert_eq!(config.warnings.len(), 2);
         assert!(
@@ -313,7 +417,7 @@ mod tests {
             config
                 .warnings
                 .iter()
-                .any(|w| w.contains("unknown key naps is ignored; valid keys: host"))
+                .any(|w| w.contains("unknown key sleep is ignored; valid keys: host, nap"))
         );
     }
 
@@ -334,6 +438,18 @@ mod tests {
             (
                 r#"{"host":{"workerHeapMb":"big"}}"#,
                 "user.json: host.workerHeapMb must be a positive integer",
+            ),
+            (
+                r#"{"nap":{"enabled":"no"}}"#,
+                "user.json: nap.enabled must be true or false",
+            ),
+            (
+                r#"{"nap":{"afterBlurMs":0}}"#,
+                "user.json: nap.afterBlurMs must be a positive integer",
+            ),
+            (
+                r#"{"nap":{"afterIdleMs":"15m"}}"#,
+                "user.json: nap.afterIdleMs must be a positive integer",
             ),
         ] {
             let error = files(text, "{}").unwrap_err().to_string();
