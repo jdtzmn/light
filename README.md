@@ -238,7 +238,7 @@ What you give up for that:
   extension. Moving a frozen session out of its shard is tracked in [#66](https://github.com/jdtzmn/light/issues/66).
   Even without a stall, a neighbour that starts or wakes holds the thread briefly: in a 10-session, 10-extension run,
   typing in one session saw a p99 of 106 ms while another started and 161 ms while another woke, against 44 ms and
-  25 ms on `dedicated` hosts.
+  25 ms on `dedicated` hosts ([#127](https://github.com/jdtzmn/light/issues/127)).
 - **Extensions that patch Pi's shared objects or process-wide state.** Light gives each session its own module
   instances, `process.env`, `process.cwd()` and stdio, but state that is process-wide by nature is not private:
   extensions that write to an object Pi's modules export, which can keep a closed session's memory alive until the
