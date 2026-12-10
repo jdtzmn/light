@@ -137,7 +137,7 @@ an environment variable wins over the project file, which wins over the user fil
 | Project | `.light/config.json` in the directory you run `light` from (parent directories are not searched) |
 
 Both are JSON, like Pi's `settings.json`. A missing file is fine. `light` reads them when it starts a session, not
-for `light ls`, `kill`, `nap`, or `wake`.
+for `light ls` or `kill`.
 
 ```json
 { "host": { "model": "shared", "sessionsPerShard": 8 }, "nap": { "afterBlurMs": 5000 } }
@@ -152,7 +152,7 @@ for `light ls`, `kill`, `nap`, or `wake`.
 | `nap.afterBlurMs` | positive integer, milliseconds | 2000 | `LIGHT_NAP_BLUR_MS` |
 | `nap.afterIdleMs` | positive integer, milliseconds | 900000 (15 minutes) | `LIGHT_NAP_IDLE_MS` |
 
-`nap.enabled: false` stops Light dropping the renderer by itself; `light nap` still works. `nap.afterBlurMs` is how
+With `nap.enabled: false`, sessions never nap. `nap.afterBlurMs` is how
 long the terminal stays unfocused before the renderer naps, and `nap.afterIdleMs` is how long a terminal that never
 reports focus may go without input or output.
 
