@@ -4,10 +4,12 @@
 // input handler, and `confirm-input` waits there on a confirm dialog. `/spin returning` spins in a timer until the
 // host's cut hook has run, then returns, unless the termination the hook sent lands first; `/spin swallow` spins in a
 // timer, making a call after the hook's first answer, which takes the termination that answer sent; `/spin report` (in
-// any session) shows whether `returning` returned and how often the hook ran.
+// any session) shows whether `returning` returned and how often the hook ran, and `/spin late [ms]` appends an entry to
+// the session file once a request it makes fails (it times out after ms).
 // LIGHT_TEST_SPIN_HOOK=1 also keeps an async_hooks hook enabled, as some tracing libraries do, and
 // LIGHT_TEST_SPIN_HOLD_TURN=1 never lets a turn end.
 import { createHook } from 'node:async_hooks';
+import { createServer } from 'node:net';
 
 // The host's own global, past the session's globalThis and Symbol.for (a Function body runs in the real scope): the
 // cut hook is installed there, and it carries the reports across sessions.
@@ -39,6 +41,16 @@ export default function spinner(pi) {
       if (how === 'report')
         return ctx.ui.setStatus('spin', `spin-returned=${host[RETURNED] === true} hook-calls=${host[CALLS] ?? 0}`);
       if (how === 'sync') return spin();
+      // A request to a server that never answers, which ending the session aborts (the isolation ledger), as it
+      // does a stuck hook's network call: its error handler then appends to the session file.
+      if (how === 'late') {
+        const server = createServer(() => {}).listen(0, '127.0.0.1', () =>
+          fetch(`http://127.0.0.1:${server.address().port}/`, { signal: AbortSignal.timeout(Number(ms)) }).catch(() =>
+            pi.appendEntry('spin-late'),
+          ),
+        );
+        return;
+      }
       if (how === 'microtask') return queueMicrotask(spin);
       if (how === 'tick') return process.nextTick(spin);
       if (how === 'timer') return void setTimeout(spin, 10);

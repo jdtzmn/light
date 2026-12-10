@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
@@ -74,6 +75,26 @@ test('demotion: a stall that lasts STUCK_MS is cut off and the session moves', {
   assert.deepEqual(b.moves, []);
   assert.equal((await b.request('status')).ok, true);
   assert.ok(host.alive());
+});
+
+// lightd reopens a moved or restarted session's file in another host while work the old one left pending may still
+// finish there: none of it may write to the file.
+test('demotion: work an ended session left pending appends nothing to its session file', {
+  timeout: 120000,
+}, async t => {
+  const { host, start } = await setup(t, {});
+  const late = slot => readFileSync(slot.historyPath, 'utf8').includes('spin-late');
+  // The fixture's late append reaches the file of a session still running.
+  const b = await start('b');
+  await typeAndSubmit(b, '/spin late 100');
+  await eventually('b appended', () => late(b.slot));
+  // Ending the session fails a's request.
+  const a = await start('a');
+  await typeAndSubmit(a, '/spin late');
+  assert.deepEqual(await host.call({ op: 'kill', session: 'a' }), { ok: true });
+  assert.deepEqual(await a.waitForExit({ ms: 10000 }), { ok: true, exitCode: 1 });
+  await sleep(2000);
+  assert.equal(late(a.slot), false);
 });
 
 test('demotion: a stuck stall the shard cannot cut off is left, and logged once', { timeout: 120000 }, async t => {

@@ -128,6 +128,10 @@ export default async function setup(als) {
       // Pi's runtime host holds callbacks into the ended view; drop them so it can be collected.
       end() {
         live.delete(state);
+        // Work it left pending may still finish, a hung neighbour's late hook say, while lightd reopens its file in
+        // another host after a move or restart: it appends nothing more to it (Pi's SessionManager checks persist).
+        const manager = state.controller.mode?.session?.sessionManager;
+        if (manager) manager.persist = false;
         const host = state.controller.mode?.runtimeHost;
         host?.setRebindSession(undefined);
         host?.setBeforeSessionInvalidate(undefined);
