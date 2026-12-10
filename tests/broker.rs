@@ -2440,6 +2440,16 @@ fn shared_session_ended_during_its_restart_stays_ended() {
     assert!(daemon.list().is_empty());
 }
 
+/// A session with no session file to reopen from cannot restart, and ends.
+#[test]
+fn shared_session_with_no_file_ends_when_its_host_restarts_it() {
+    let daemon = Daemon::start("shared");
+    let (mut conn, _, _) = daemon.create(&[], json!({}), 80, 24);
+    conn.input("restart testing\r");
+    assert_eq!(conn.next_control(), json!({"op":"exit", "code":0}));
+    assert!(daemon.list().is_empty());
+}
+
 /// A kill while a move is pending wins: the session ends rather than reopening in its own process.
 #[test]
 fn shared_kill_during_a_move_ends_the_session() {

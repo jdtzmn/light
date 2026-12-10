@@ -1567,6 +1567,7 @@ impl Broker {
                         "lightd: cannot reopen session {}: it has no session file; it ends",
                         session.number
                     );
+                    session.end();
                 }
             }
             // No Pi yet to quit gracefully.
@@ -1878,7 +1879,8 @@ impl Broker {
     /// Reopens a session its shared host asked to move, once it has quit there, from its session file, keeping its
     /// slot, number and terminal: in a dedicated host on a PTY (host/harm.mjs), or placed as a new session is for a
     /// restart (host/shared-host.mjs, cutOff). The message shows in its terminal once Pi draws.
-    /// False when there is no move, no terminal or file to move it with, or its host does not start; it then ends.
+    /// False when there is no move, no file to reopen it from, or its host does not start, or it has no writer: a
+    /// session lives as long as its terminal, so one whose client is gone is ending anyway. It then ends.
     fn relocate(&mut self, slot: SessionId) -> bool {
         let session = self.sessions.get_mut(&slot).unwrap();
         let Some(Move { message, restart }) = session.moving.take() else {
