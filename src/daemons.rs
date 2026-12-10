@@ -383,7 +383,7 @@ mod tests {
     /// Every release's lightd must name a session file's claim file alike, or two of them could both write it.
     #[test]
     fn claim_files_are_named_alike_in_every_release() {
-        let dir = std::env::temp_dir().join(format!("light-claims-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("light-claim-names-{}", std::process::id()));
         fs::create_dir_all(dir.join("real")).unwrap();
         std::os::unix::fs::symlink("real", dir.join("link")).unwrap();
         fs::write(dir.join("real/open.jsonl"), "").unwrap();
