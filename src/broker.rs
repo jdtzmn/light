@@ -1404,7 +1404,10 @@ impl Broker {
         }
         if quit.cut_until.is_some_and(|until| Instant::now() >= until) {
             quit.cut_at = None;
-            let message = format!("session {} did not end within a minute; it is left running", session.number);
+            let message = format!(
+                "session {} did not end within a minute; it is left running",
+                session.number
+            );
             eprintln!("lightd: {message}");
             if let Some(client) = quit.client.take() {
                 self.error(client, message);

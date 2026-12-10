@@ -562,7 +562,11 @@ fn host_exit_propagates_and_cleans_up(model: &str) {
     // Only the spare shard's control socket, and its watchdog's, is left.
     assert_eq!(
         control,
-        if model == "shared" { vec!["w1", "w1.cut"] } else { vec![] },
+        if model == "shared" {
+            vec!["w1", "w1.cut"]
+        } else {
+            vec![]
+        },
         "control socket removed"
     );
 }
