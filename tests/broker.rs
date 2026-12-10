@@ -546,29 +546,30 @@ fn host_exit_propagates_and_cleans_up(model: &str) {
     assert_eq!(conn.next_control(), json!({"op":"exit", "code":7}));
     assert!(find(&daemon.list(), &id).is_none());
     host_reaped_unless_spare(&daemon, model, pid);
-    let mut control: Vec<_> = fs::read_dir(
-        daemon.dir.join(
-            fs::read_dir(&daemon.dir)
-                .unwrap()
-                .map(|e| e.unwrap().file_name())
-                .find(|name| name.to_string_lossy().starts_with('h'))
-                .unwrap(),
-        ),
-    )
-    .unwrap()
-    .map(|e| e.unwrap().file_name())
-    .collect();
-    control.sort();
-    // Only the spare shard's control socket, and its watchdog's, is left.
-    assert_eq!(
-        control,
-        if model == "shared" {
-            vec!["w1", "w1.cut"]
-        } else {
-            vec![]
-        },
-        "control socket removed"
+    let runtime = daemon.dir.join(
+        fs::read_dir(&daemon.dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .find(|name| name.to_string_lossy().starts_with('h'))
+            .unwrap(),
     );
+    let list = || {
+        let mut control: Vec<_> = fs::read_dir(&runtime)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        control.sort();
+        control
+    };
+    // Only the spare shard's control socket, and its watchdog's, is left. The watchdog brings its socket up in its own
+    // thread, so wait for that one (and only that one) to appear.
+    let expected: Vec<String> = if model == "shared" {
+        until("the spare's cut socket", || list().contains(&"w1.cut".into()));
+        vec!["w1".into(), "w1.cut".into()]
+    } else {
+        vec![]
+    };
+    assert_eq!(list(), expected, "control socket removed");
 }
 
 fn list_status_and_nap_wake_relay_host_control(model: &str) {
