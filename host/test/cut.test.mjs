@@ -172,12 +172,13 @@ test('cut-off: a cut in a microtask that leaves a mid-turn neighbour hung restar
   assert.match(host.stderr(), /the cut-off emptied the microtask queue; session b made no progress in 3 s; restarting/);
 });
 
-test('cut-off: a neighbour that waits on a tool and stays silent past the longer bound restarts the shard', {
+// A long build or test may be as quiet as a tool whose result the cut-off dropped: only logged, never ended.
+test('cut-off: a neighbour that waits on a tool and stays silent past the longer bound is logged, and left running', {
   timeout: 120000,
 }, async t => {
-  const { host, start, cutWhenStuck } = await setup(t, {
+  const { host, start, cutWhenStuck, works } = await setup(t, {
     LIGHT_TEST_CUT_PROGRESS_MS: '3000',
-    LIGHT_TEST_CUT_WAITING_MS: '8000',
+    LIGHT_TEST_CUT_WAITING_MS: '6000',
   });
   const b = await start('b');
   await typeAndSubmit(b, 'fixture quiet held');
@@ -185,12 +186,39 @@ test('cut-off: a neighbour that waits on a tool and stays silent past the longer
   const a = await start('a');
   await typeAndSubmit(a, '/spin microtask');
   assert.deepEqual(await cutWhenStuck('a'), { ok: true, cut: true });
-  await eventually('judged', () => /all made progress or wait on a tool or the model/.test(host.stderr()), {
-    ms: 10000,
+  await eventually('logged', () => /WARNING: .*session b has waited on a tool, .* for 6 s/.test(host.stderr()), {
+    ms: 30000,
+    diagnostic: host.stderr,
   });
   assert.ok(host.alive());
-  assert.deepEqual(await host.exited, { code: null, signal: 'SIGKILL' });
-  assert.match(host.stderr(), /the cut-off emptied the microtask queue; session b made no progress in 8 s; restarting/);
+  b.slot.release('held');
+  await b.slot.waitForProviderEvent(event => event.type === 'settled', 'held settled', { ms: 20000 });
+  await works(b, 'after');
+});
+
+// A turn waiting on the user (a confirm in an input handler) is not mid-turn: it may wait for as long as the user does.
+test('cut-off: a neighbour waiting on a dialog is not judged', { timeout: 120000 }, async t => {
+  const { host, start, cutWhenStuck, works } = await setup(t, {
+    LIGHT_TEST_CUT_PROGRESS_MS: '3000',
+    LIGHT_TEST_CUT_WAITING_MS: '3000',
+  });
+  const b = await start('b');
+  await typeAndSubmit(b, 'confirm-input');
+  await b.waitForScreen('dialog', screen => has(screen, 'Go on?'));
+  const a = await start('a');
+  await typeAndSubmit(a, '/spin microtask');
+  assert.deepEqual(await cutWhenStuck('a'), { ok: true, cut: true });
+  await eventually('judged', () => /the cut-off emptied the microtask queue; no other session/.test(host.stderr()), {
+    ms: 30000,
+    diagnostic: host.stderr,
+  });
+  // Past both bounds.
+  await new Promise(resolve => setTimeout(resolve, 4000));
+  assert.ok(host.alive());
+  assert.doesNotMatch(host.stderr(), /session b (made|has waited)/);
+  b.write('\r');
+  await b.waitForScreen('answered', screen => has(screen, 'confirmed=true'));
+  await works(b, 'after');
 });
 
 test('cut-off: a cut in a microtask keeps the shard while its mid-turn neighbours make progress', {

@@ -1,9 +1,10 @@
-// Test extension: `/spin <how> [ms]` holds the event loop (a minute by default), as a stuck extension would, from
-// the handler itself (sync), a microtask, a tick, a timer, an immediate, a process listener (which the host wraps),
-// or the continuation of an await; submitting `spin-input` holds it from an input handler. `/spin returning` spins in
-// a timer until the host's cut hook has run, then returns, unless the termination the hook sent lands first;
-// `/spin swallow` spins in a timer, making a call after the hook's first answer, which takes the termination that
-// answer sent; `/spin report` (in any session) shows whether `returning` returned and how often the hook ran.
+// Test extension: `/spin <how> [ms]` holds the event loop (a minute by default), as a stuck extension would, from the
+// handler itself (sync), a microtask, a tick, a timer, an immediate, a process listener (which the host wraps), or the
+// continuation of an await; submitting `spin-input` holds it from an input handler, and `confirm-input` waits there on
+// a confirm dialog. `/spin returning` spins in a timer until the host's cut hook has run, then returns, unless the
+// termination the hook sent lands first; `/spin swallow` spins in a timer, making a call after the hook's first answer,
+// which takes the termination that answer sent; `/spin report` (in any session) shows whether `returning` returned and
+// how often the hook ran.
 // LIGHT_TEST_SPIN_HOOK=1 also keeps an async_hooks hook enabled, as some tracing libraries do, and
 // LIGHT_TEST_SPIN_HOLD_TURN=1 never lets a turn end.
 import { createHook } from 'node:async_hooks';
@@ -20,8 +21,13 @@ const spinFor = ms => {
 
 export default function spinner(pi) {
   if (process.env.LIGHT_TEST_SPIN_HOOK === '1') createHook({ init() {} }).enable();
-  pi.on('input', event => {
+  pi.on('input', async (event, ctx) => {
     if (event.text === 'spin-input') spinFor(60000);
+    // A turn waiting on the user.
+    if (event.text === 'confirm-input') {
+      ctx.ui.setStatus('spin', `confirmed=${await ctx.ui.confirm('Go on?', 'spin fixture')}`);
+      return { action: 'handled' };
+    }
   });
   // A turn that never ends, with nothing in flight.
   if (process.env.LIGHT_TEST_SPIN_HOLD_TURN === '1') pi.on('turn_end', () => new Promise(() => {}));

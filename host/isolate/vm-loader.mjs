@@ -322,8 +322,9 @@ function reach(parent, rec) {
   parent?.deps?.add(rec);
   claim(rec, owners.get(parent?.file) ?? [rec.owner]);
 }
-// Whether the loader evaluated file for an extension: each session runs its own instance of such a file.
-export const loaded = file => owners.has(file);
+// Whether the loader evaluated file for session sid's extensions: each session runs its own instance of such a file,
+// and a frame in one another session evaluated may be that session's instance.
+export const loaded = (file, sid) => sessions.get(sid)?.evaluated.has(file) ?? false;
 // The module whose compile or top-level code is running now: what a stall in a cold import is blamed on.
 let evaluating;
 // A cut-off (host/stall-watch.mjs) runs no finally block, so a run() it interrupts would leave its module set.

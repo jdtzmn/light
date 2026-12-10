@@ -317,13 +317,18 @@ function guarded(fn) {
   return result;
 }
 const isolationCode = fileURLToPath(new URL('./isolate/', import.meta.url));
-// Pi and the packages it loads: host/package.json pins Pi, so they are in the host's own node_modules.
-const piCode = fileURLToPath(new URL('./node_modules/', import.meta.url));
+// Pi and the packages it loads: host/package.json pins Pi, so they are in the host's own node_modules, by its real path
+// as Node names their frames.
+const piCode = `${fs.realpathSync(fileURLToPath(new URL('./node_modules/', import.meta.url)))}/`;
 // Node's frames that a termination may unwind, each tested in host/test/cut.test.mjs: the ticks and microtasks
 // processTicksAndRejections runs (queueMicrotask's through runInAsyncScope), and timers, with the ticks and
 // microtasks they drain between callbacks (runNextTicks, which has no finally block). What their skipped finally
 // blocks leave behind is the async id stack, which the cut-off rebalances, and the async context frame, which the
-// next task sets. Not processImmediate, whose skipped finally loses the rest of its batch or throws in the next.
+// next task sets. listOnTimeout's skips its own timer's cleanup, checked and accepted: a repeating timer is not
+// re-armed, and a spent one is not marked destroyed, stays in knownTimersById, keeps its count in the refed-timer
+// total and gets no destroy hook; all of it the ended session's timer, and the count only keeps alive a loop the
+// shard ends with process.exit. Not processImmediate, whose skipped finally loses the rest of its batch or throws in
+// the next.
 // Checked in Node 24.16.0's source; the cut-off tests fail for a Node that renames one or gives it a finally block.
 const nodeFrames = new Set([
   'node:internal/process/task_queues processTicksAndRejections',
@@ -351,21 +356,29 @@ const piFrames = new Set([
   '@earendil-works/pi-coding-agent/dist/core/agent-session-runtime.js dispose',
   '@earendil-works/pi-coding-agent/dist/core/extensions/loader.js registeredHandler',
 ]);
+// The isolation code that serves the whole shard rather than one session: the transform requests and the replies
+// that go to other sessions' imports (transpile-cache.mjs), their prefetch, and the fallback transform that writes the
+// shared cache. A termination in one would lose another session's import, or leave the relay idle for good.
+const shardIsolation = new Set(['transpile-cache.mjs', 'prefetch.mjs', 'transform.mjs']);
 // A frame the termination may drop: one of Node's or Pi's above, an isolation wrapper (whose state
 // isolation.cutting() resets), or a file the isolation loader evaluated for the session's extensions (their own
 // code or a dependency they share, each session running its own instance); never the host's own.
-const droppable = frame => {
+const droppable = (frame, session) => {
   if (frame.file.startsWith('node:')) return nodeFrames.has(`${frame.file} ${frameName(frame)}`);
   if (frame.file.startsWith(piCode)) return piFrames.has(`${frame.file.slice(piCode.length)} ${frameName(frame)}`);
-  return frame.file.startsWith(isolationCode) || isolation.loaded(frame.file);
+  if (frame.file.startsWith(isolationCode)) return !shardIsolation.has(frame.file.slice(isolationCode.length));
+  return isolation.loaded(frame.file, session);
 };
 const frameName = frame => frame.fn ?? '<anonymous>';
 const where = frame => `${frameName(frame)} (${frame.file}:${frame.line})`;
 // A cut-off that empties the microtask queue may take other sessions' jobs with it: a mid-turn session that then
-// shows no progress for this long is taken as hung, and the shard restarts.
+// shows no progress for this long, waiting on nothing that may be quiet that long, is taken as hung, and the shard
+// restarts.
 const PROGRESS_MS = Number(process.env.LIGHT_TEST_CUT_PROGRESS_MS) || 30000;
-// One waiting on a tool call or the model may be quiet for as long as that work takes, and the cut-off may as well
-// have dropped the result it waits for: it is judged the same way, after this much longer.
+// One waiting on a tool call, the model or a compaction may be quiet for as long as that work takes (a long build, a
+// slow provider), and the cut-off may as well have dropped the result it waits for. Nothing tells the two apart, so
+// one still quiet after this much longer is only logged, for `light kill` to end if it is stuck. One waiting on the
+// user (a dialog) is not mid-turn (turn() in host/shared-session.mjs) and is not judged at all.
 const WAITING_MS = Number(process.env.LIGHT_TEST_CUT_WAITING_MS) || 300000;
 
 // frames: the whole stack, innermost first, Node's frames included; an async frame (`async`) is a caller awaiting,
@@ -377,7 +390,7 @@ function cut({ target, frames, samples }) {
   if (!state?.listeners || state.ended) return { refuse: 'the stall is outside any session' };
   if (state.id !== target) return { busy: state.id, ...(blamed.extension && { extension: blamed.extension }) };
   if (critical) return { refuse: 'the host is mid-request' };
-  const blocking = frames.find(frame => !frame.async && !droppable(frame));
+  const blocking = frames.find(frame => !frame.async && !droppable(frame, target));
   if (blocking) return { refuse: `it is stuck under ${where(blocking)}` };
   // Asked again while the first termination is in flight, and still where it may land: send another.
   if (state.cutting) return { cut: true };
@@ -422,22 +435,31 @@ function cutOff(state, { extension, at }, queueRan) {
     .map(other => [other, other.handle?.turn?.()])
     .filter(([, turn]) => turn?.working);
   if (!working.length) return hostLog(`${dropped}; no other session was mid-turn`);
-  const judge = (ms, waiting) =>
-    setTimeout(() => {
-      const [hung] =
-        working.find(([other, before]) => {
-          const turn = !other.ended && other.handle.turn();
-          return turn?.working && (waiting || !turn.waiting) && turn.events === before.events;
-        }) ?? [];
-      if (hung) {
-        hostLog(`${dropped}; session ${hung.id} made no progress in ${ms / 1000} s; restarting the shard`);
-        endGroup();
-        process.kill(process.pid, 'SIGKILL');
-      } else if (!waiting)
-        hostLog(
-          `${dropped}; ${working.length} other session(s) mid-turn all made progress or wait on a tool or the model`,
-        );
-    }, ms).unref();
+  const quiet = waiting =>
+    working
+      .filter(([other, before]) => {
+        const turn = !other.ended && other.handle.turn();
+        return turn?.working && Boolean(turn.waiting) === waiting && turn.events === before.events;
+      })
+      .map(([other]) => other);
+  setTimeout(() => {
+    const [hung] = quiet(false);
+    if (hung) {
+      hostLog(`${dropped}; session ${hung.id} made no progress in ${PROGRESS_MS / 1000} s; restarting the shard`);
+      endGroup();
+      process.kill(process.pid, 'SIGKILL');
+    } else
+      hostLog(
+        `${dropped}; ${working.length} other session(s) mid-turn all made progress or wait on a tool or the model`,
+      );
+  }, PROGRESS_MS).unref();
+  setTimeout(() => {
+    for (const other of quiet(true))
+      hostLog(
+        `WARNING: ${dropped}; session ${other.id} has waited on a tool, the model or a compaction with no progress ` +
+          `for ${WAITING_MS / 1000} s since, and may have lost what it waits for; it is left running (light kill ends it)`,
+      );
+  }, WAITING_MS).unref();
   judge(PROGRESS_MS, false);
   judge(WAITING_MS, true);
 }

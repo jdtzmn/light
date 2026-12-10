@@ -35,9 +35,9 @@ const START_LIMIT: Duration = Duration::from_secs(120);
 const SPAWN_TIMEOUT: Duration = Duration::from_secs(60);
 /// The shard's end of its lifeline, which reaches end of file once lightd is gone, however it died.
 const LIFELINE_FD: libc::c_int = 3;
-/// How long a cut-off may take to answer: the watchdog gives one it cannot make 4 s before it answers that the session
-/// is stuck (host/stall-watch.mjs).
-const CUT_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a cut-off may take to answer: the watchdog answers within about 4 s (host/stall-watch.mjs), its 3.5 s
+/// deadline and the 0.5 s a termination sent just before it has to land, with the rest as slack for a loaded machine.
+const CUT_TIMEOUT: Duration = Duration::from_secs(6);
 /// How long a hung-up shard may take to end its sessions: the hosts' own 5 s deadline, and a second to exit.
 pub const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(6);
 
