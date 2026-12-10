@@ -108,3 +108,15 @@ test('shared: each session sees only its own wrap of a shared Pi prototype metho
   assert.doesNotMatch(host.stderr(), /still reachable/);
   assert.equal(host.stdout().split('\n').includes('retire'), false);
 });
+
+test('shared: a closed session frees its wrap of a shared Pi module it was the first to load', {
+  timeout: 180000,
+}, async t => {
+  // Session a loads pi-ai's Bedrock provider while it runs; its wrap must land in its own layer even so.
+  const { host, close, settled } = await churning(t, ['wrap-lazy-module'], { LIGHT_RETIRE_RETAINED: '1' });
+  await close('a');
+  await close('b');
+  const reply = await settled();
+  assert.deepEqual([reply.closes, reply.retained, reply.watching, reply.retiring], [2, [], 0, false]);
+  assert.doesNotMatch(host.stderr(), /still reachable/);
+});

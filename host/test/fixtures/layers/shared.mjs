@@ -9,3 +9,6 @@ Widget.count = 0;
 export const hooks = { run: () => 'stock', nested: { limit: 1, check: () => true } };
 
 export const data = { limit: 1 };
+
+// A subclass Pi would export alongside its base.
+export class Special extends Widget {}

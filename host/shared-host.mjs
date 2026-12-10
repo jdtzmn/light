@@ -36,6 +36,10 @@ const apiProviders = installApiProviders(() => (current()?.id === undefined ? un
 // Extension isolation hooks Pi's unbundled extension loader, so it must be installed before anything imports Pi.
 const isolation = await installExtensionIsolation({
   sessionOf: () => current()?.id,
+  sessionKeyOf: () => {
+    const state = als.getStore();
+    return state?.id === undefined ? undefined : state;
+  },
   loading: file => current()?.controller?.loading(file),
 });
 // However the host ends, every session's bash commands end with it, as each Pi's own shutdown would end its own.
@@ -189,8 +193,6 @@ const loading = { env: { ...hostEnv, TERM: 'xterm-256color', COLORTERM: 'truecol
 const start = await als.run(loading, async () => (await import(entry)).default(als));
 // The rest of this module would carry on inside the loading store (the await resumes in it); the host is no session.
 als.enterWith(undefined);
-// Pi's shared objects become per-session before any session can write to them (isolate/session-layers.mjs).
-await isolation.layerLoaded();
 
 // One session's synchronous work freezes them all: log every stall with the session and extension behind it,
 // and keep a per-session tally for status replies. Nothing is written into the session: an extension that stalls
@@ -442,7 +444,7 @@ function cutOff(state, { extension, at }, queueRan) {
   );
   if (!state.ended) kill(state);
   if (queueRan) return;
-  for (const id of closing) close(id);
+  for (const state of closing) close(state);
   const dropped = 'the cut-off emptied the microtask queue';
   const working = [...sessions.values()]
     .map(other => [other, other.handle?.turn?.()])
@@ -600,10 +602,10 @@ async function forward(state, op, request = { op }) {
 // Ended sessions whose isolation state is yet to close: a microtask later, once the exiting code has unwound, or by a
 // cut-off that emptied the microtask queue first.
 const closing = new Set();
-function close(id) {
-  if (!closing.delete(id)) return;
+function close(state) {
+  if (!closing.delete(state)) return;
   try {
-    isolation.closeSession(id);
+    isolation.closeSession(state.id, state);
   } catch {}
 }
 
@@ -623,8 +625,8 @@ function finish(state, code) {
     } catch {}
     detachedChildren.close(state);
     apiProviders.close(state);
-    closing.add(state.id);
-    void Promise.resolve().then(() => close(state.id));
+    closing.add(state);
+    void Promise.resolve().then(() => close(state));
     // Work the session left pending (Pi starts a 15 s AbortSignal.timeout as it starts) still holds this store
     // until it runs. Dropping the session from the store, and its terminal with the listeners extensions put on it,
     // leaves that work only the store itself to hold; fresh streams take its late writes and drop them.
@@ -657,8 +659,6 @@ function kill(state) {
 
 async function handle(request, socket) {
   if (request.op === 'spawn') {
-    // Shared modules Pi or an extension loaded since the last session started.
-    await isolation.layerLoaded();
     return spawnSession(request);
   }
   if (request.op === 'list')

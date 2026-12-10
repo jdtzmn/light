@@ -1,60 +1,142 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import test from 'node:test';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { als } from '../isolate/context.mjs';
-import { closeSession, install, layerLoaded } from '../isolate/session-layers.mjs';
+import { closeSession, install } from '../isolate/session-layers.mjs';
 
-const stock = { defineProperty: Object.defineProperty, defineProperties: Object.defineProperties };
+const stock = {
+  defineProperty: Object.defineProperty,
+  defineProperties: Object.defineProperties,
+  reflectDefineProperty: Reflect.defineProperty,
+};
 install(new URL('fixtures/layers/', import.meta.url).href);
-const { Widget, hooks, data } = await import('./fixtures/layers/shared.mjs');
-await layerLoaded();
-const as = (session, fn) => als.run({ session }, fn);
+const { Widget, Special, hooks, data } = await import('./fixtures/layers/shared.mjs');
+setFlagsFromString('--expose-gc');
+const gc = runInNewContext('gc');
+
+// A session: its store, which the default context.mjs keys its layers by. Each test uses sessions of its own.
+const session = id => {
+  const store = { session: id };
+  return { run: fn => als.run(store, fn), close: () => closeSession(store) };
+};
 
 test('layers: a session writes its own layer, dropped when it closes', () => {
+  const [a, b] = [session('a'), session('b')];
   const wrapped = () => 'wrapped';
-  as('a', () => {
+  a.run(() => {
     Widget.prototype.greet = wrapped;
     hooks.run = () => 'a';
     hooks.nested.check = () => false;
     Widget.count = 5;
   });
   assert.deepEqual(
-    as('a', () => [new Widget().greet(), hooks.run(), hooks.nested.check(), Widget.count]),
+    a.run(() => [new Widget().greet(), hooks.run(), hooks.nested.check(), Widget.count]),
     ['wrapped', 'a', false, 5],
   );
   assert.deepEqual(
-    as('b', () => [new Widget().greet(), hooks.run(), hooks.nested.check(), Widget.count]),
+    b.run(() => [new Widget().greet(), hooks.run(), hooks.nested.check(), Widget.count]),
     ['stock', 'stock', true, 0],
   );
   assert.deepEqual([new Widget().greet(), hooks.run(), Widget.count], ['stock', 'stock', 0]);
-  closeSession('a');
+  a.close();
   assert.deepEqual(
-    as('a', () => [new Widget().greet(), hooks.run(), Widget.count]),
+    a.run(() => [new Widget().greet(), hooks.run(), Widget.count]),
     ['stock', 'stock', 0],
   );
 });
 
+test('layers: what a closed session wrote, or writes later, is dropped', async () => {
+  const late = session('late');
+  let payload = { big: new Array(1000).fill(1) };
+  const written = new WeakRef(payload);
+  late.run(() => {
+    hooks.run = () => payload;
+  });
+  payload = undefined;
+  late.close();
+  // Its pending work still runs in its store, after the close.
+  late.run(() => {
+    hooks.run = () => 'late';
+    Widget.count = 9;
+  });
+  assert.deepEqual(
+    late.run(() => [hooks.run(), Widget.count]),
+    ['stock', 0],
+  );
+  assert.deepEqual([hooks.run(), Widget.count], ['stock', 0]);
+  await new Promise(resolve => setImmediate(resolve));
+  gc();
+  assert.equal(written.deref(), undefined);
+});
+
+test('layers: a session sees its layer across timers and awaits, and in what emitters it set up deliver', async () => {
+  const [a, b] = [session('async-a'), session('async-b')];
+  a.run(() => {
+    hooks.run = () => 'a';
+  });
+  const seen = [];
+  const later = (s, label) => s.run(() => new Promise(resolve => setTimeout(() => resolve(`${label}:${hooks.run()}`))));
+  const awaited = (s, label) =>
+    s.run(async () => {
+      await new Promise(resolve => setImmediate(resolve));
+      return `${label}:${hooks.run()}`;
+    });
+  seen.push(...(await Promise.all([later(a, 'a'), later(b, 'b'), awaited(a, 'a'), awaited(b, 'b')])));
+  // An emitter calls its listeners in the context of what emits: here a timer session a set.
+  const emitter = new EventEmitter();
+  const heard = new Promise(resolve => b.run(() => emitter.on('event', () => resolve(`b heard:${hooks.run()}`))));
+  a.run(() => setTimeout(() => emitter.emit('event')));
+  seen.push(await heard);
+  assert.deepEqual(seen, ['a:a', 'b:stock', 'a:a', 'b:stock', 'b heard:a']);
+  a.close();
+});
+
 test('layers: a write outside any session sets what every session sees', () => {
+  const [a, b] = [session('outside-a'), session('outside-b')];
   Widget.count = 7;
-  assert.deepEqual([as('a', () => Widget.count), as('b', () => Widget.count)], [7, 7]);
+  assert.deepEqual([a.run(() => Widget.count), b.run(() => Widget.count)], [7, 7]);
   Widget.count = 0;
 });
 
-test('layers: instances and subclasses assigning a layered name get their own property', () => {
+test('layers: instances and unlayered subclasses assigning a layered name get their own property', () => {
+  const a = session('own-a');
   class Counted extends Widget {
     constructor() {
       super();
       this.greet = () => 'own';
     }
   }
-  as('a', () => {
+  a.run(() => {
     Counted.count = 3;
   });
   const counted = new Counted();
   assert.equal(counted.greet(), 'own');
   assert.ok(Object.hasOwn(counted, 'greet'));
   assert.deepEqual([Counted.count, Object.hasOwn(Counted, 'count'), Widget.count], [3, true, 0]);
-  closeSession('a');
+  a.close();
   assert.equal(Counted.count, 3);
+});
+
+test("layers: a write through a layered subclass lands in the session's layer of that subclass", () => {
+  const [a, b] = [session('sub-a'), session('sub-b')];
+  b.run(() => {
+    Widget.prototype.greet = () => 'b base';
+  });
+  a.run(() => {
+    Special.prototype.greet = () => 'a special';
+    Special.count = 4;
+  });
+  const greet = s => s.run(() => [new Special().greet(), new Widget().greet(), Special.count, Widget.count]);
+  assert.deepEqual(greet(a), ['a special', 'stock', 4, 0]);
+  // Where it has no layer of its own, the subclass still inherits, from the reader's layer of the base.
+  assert.deepEqual(greet(b), ['b base', 'b base', 0, 0]);
+  assert.deepEqual([new Special().greet(), Special.count], ['stock', 0]);
+  assert.ok('get' in Object.getOwnPropertyDescriptor(Special.prototype, 'greet'));
+  a.close();
+  assert.deepEqual(greet(a), ['stock', 'stock', 0, 0]);
+  b.close();
 });
 
 test('layers: a plain object with no code in it stays shared', () => {
@@ -62,22 +144,42 @@ test('layers: a plain object with no code in it stays shared', () => {
   assert.ok('get' in Object.getOwnPropertyDescriptor(hooks.nested, 'limit'));
 });
 
-test('layers: redefining a layered property explains itself', () => {
+test('layers: defining a layered property with a value writes the layer', () => {
+  const [a, b] = [session('define-a'), session('define-b')];
+  a.run(() => {
+    assert.equal(
+      Object.defineProperty(Widget.prototype, 'greet', { value: () => 'defined', writable: true }),
+      Widget.prototype,
+    );
+    assert.equal(Reflect.defineProperty(hooks, 'run', { value: () => 'reflected' }), true);
+    Object.defineProperties(hooks.nested, { check: { value: () => 'many' } });
+    Object.defineProperty(Special.prototype, 'greet', { value: () => 'special' });
+  });
+  const read = s => s.run(() => [new Widget().greet(), hooks.run(), hooks.nested.check(), new Special().greet()]);
+  assert.deepEqual(read(a), ['defined', 'reflected', 'many', 'special']);
+  assert.deepEqual(read(b), ['stock', 'stock', true, 'stock']);
+  a.close();
+  assert.deepEqual(read(a), ['stock', 'stock', true, 'stock']);
+});
+
+test('layers: defining a layered property as an accessor explains itself', () => {
   const message =
     "Light's shared host keeps Widget.prototype.greet per session and cannot redefine it; run this extension with " +
     'LIGHT_HOST_MODEL=dedicated';
-  assert.throws(() => Object.defineProperty(Widget.prototype, 'greet', { value: () => 'x' }), {
+  assert.throws(() => Object.defineProperty(Widget.prototype, 'greet', { get: () => () => 'x' }), {
     name: 'TypeError',
     message,
   });
-  assert.throws(() => Object.defineProperties(Widget.prototype, { other: { value: 1 }, greet: { value: () => 'x' } }), {
-    name: 'TypeError',
-    message,
-  });
+  assert.throws(
+    () => Object.defineProperties(Widget.prototype, { other: { value: 1 }, greet: { get: () => () => 'x' } }),
+    { name: 'TypeError', message },
+  );
   assert.throws(() => Object.defineProperty(hooks, 'run', { get: () => 1 }), /keeps hooks\.run per session/);
+  assert.equal(Reflect.defineProperty(hooks, 'run', { get: () => 1 }), false);
+  assert.equal(new Widget().greet(), 'stock');
 });
 
-test('layers: defineProperty and defineProperties on other objects behave as stock', () => {
+test('layers: defineProperty, defineProperties and Reflect.defineProperty on other objects behave as stock', () => {
   const outcome = (fn, ...args) => {
     try {
       const result = fn(...args);
@@ -106,26 +208,39 @@ test('layers: defineProperty and defineProperties on other objects behave as sto
       outcome(Object.defineProperties, make(), { [key]: descriptor }),
       outcome(stock.defineProperties, make(), { [key]: descriptor }),
     );
+  for (const [make, key, descriptor] of cases)
+    assert.deepEqual(
+      outcome(Reflect.defineProperty, make(), key, descriptor),
+      outcome(stock.reflectDefineProperty, make(), key, descriptor),
+    );
   assert.deepEqual(
     [
       Object.defineProperty.name,
       Object.defineProperty.length,
       Object.defineProperties.name,
       Object.defineProperties.length,
+      Reflect.defineProperty.name,
+      Reflect.defineProperty.length,
     ],
     [
       stock.defineProperty.name,
       stock.defineProperty.length,
       stock.defineProperties.name,
       stock.defineProperties.length,
+      stock.reflectDefineProperty.name,
+      stock.reflectDefineProperty.length,
     ],
   );
 });
 
-test('layers: only modules loaded since the last pass are layered', async () => {
-  const { Later } = await import('./fixtures/layers/later.mjs');
-  assert.ok('value' in Object.getOwnPropertyDescriptor(Later.prototype, 'greet'));
-  await layerLoaded();
+test('layers: a module first loaded under a session is layered as it finishes evaluating', async () => {
+  const a = session('later-a');
+  const { Later } = await a.run(() => import('./fixtures/layers/later.mjs'));
   assert.ok('get' in Object.getOwnPropertyDescriptor(Later.prototype, 'greet'));
   assert.ok(!Object.getOwnPropertyDescriptor(Later.prototype, 'greet').configurable);
+  a.run(() => {
+    Later.prototype.greet = () => 'a';
+  });
+  assert.deepEqual([a.run(() => new Later().greet()), new Later().greet()], ['a', 'stock']);
+  a.close();
 });
