@@ -21,17 +21,21 @@ import { installPatches, PATCHES } from '../pi-patches.mjs';
 
 export const IMPORTER_SYMBOL = Symbol.for('light.extensionImporter');
 export const CLEARED_SYMBOL = Symbol.for('light.extensionCacheCleared');
+export const LOADING_SYMBOL = Symbol.for('light.extensionsLoading');
 
 let hooked;
 
 // importer(resolvedPath, cacheToken) -> Promise<factory | undefined>; cacheToken is Pi's { cwd, generation } for
 // cached loads, undefined otherwise. cleared() runs on every clearExtensionCache(), in the caller's context.
-export function installExtensionImporter(importer, { cleared } = {}) {
+// batch(paths, resolvePath) runs as Pi starts loading a list of extensions, before the first, in the caller's context;
+// resolvePath(path) is Pi's resolution of one of them against its cwd.
+export function installExtensionImporter(importer, { cleared, batch } = {}) {
   globalThis[IMPORTER_SYMBOL] = importer;
   globalThis[CLEARED_SYMBOL] = cleared;
+  globalThis[LOADING_SYMBOL] = batch;
   if (hooked) return;
   hooked = true;
-  installPatches([PATCHES.loadExtensionModule, PATCHES.clearExtensionCache]);
+  installPatches([PATCHES.loadExtensionModule, PATCHES.clearExtensionCache, PATCHES.extensionsLoading]);
 }
 
 // Calls loading(resolvedPath) as Pi's bundle (dist/bundle, which the dedicated and worker hosts run) starts each

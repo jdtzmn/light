@@ -87,19 +87,24 @@ export function formatOf(file) {
   return f;
 }
 
-// Cache misses are transformed in a child process (transform.mjs says why), one at a time and in request order.
-// import() awaits the child (compiling() below), so other sessions keep running while a large extension transforms
-// (#56); require() is synchronous, so compile() blocks in Atomics.wait until the child has written the entry, and
-// the relay takes it next, after the transform in progress, so a require() never waits out queued imports. The
-// relay worker and the child start on the first miss and stop once misses stop for IDLE_MS, so an idle host carries
-// neither. When the transform process fails, the host warns on its stderr (lightd's log) and the next miss starts a
+// Cache misses are transformed in child processes (transform.mjs says why), up to POOL_SIZE at a time. import() awaits
+// the child (compiling() below), so other sessions keep running while a large extension transforms (#56); require() is
+// synchronous, so compile() blocks in Atomics.wait until a child has written the entry, and the relay takes it before
+// any queued import, so a require() never waits out queued imports. prefetch.mjs queues the transforms an extension's
+// static imports will need before they are asked for (#49); the relay starts those largest first and behind the
+// loads that wait. The relay worker and the children start on the first miss and stop once misses stop for IDLE_MS, so
+// an idle host carries neither. When the transform process fails, the host warns on its stderr (lightd's log) and the next miss starts a
 // fresh one. A failure that may be the file's own doing (no reply in TRANSFORM_TIMEOUT_MS, or the process killed by
 // a signal, as the OOM killer does) fails that load: retrying a huge bundle in the host could take the whole shard
-// down. Any other failure (cannot start, exits) transforms that file in the host; after MAX_FAILURES failures in a
+// down. The same failure of a prefetch (#49) is not a load's: it is not counted, and is remembered, by the cache
+// entry's name (so by the file's content), to fail the load that asks for the file the same way, at once. Any other failure (cannot start, exits) transforms that file in the host; after MAX_FAILURES failures in a
 // row the host transforms everything itself, as before #41. A relay worker that dies fails every request it holds,
 // as one failure.
 // LIGHT_TEST_TRANSFORM_IDLE_MS shortens it for tests that wait for the relay to stop.
 const IDLE_MS = Number(process.env.LIGHT_TEST_TRANSFORM_IDLE_MS) || 5000;
+// Three children cover the work: the files that matter are one huge bundle and many small ones (#49). LIGHT_TRANSFORM_
+// WORKERS overrides it (1 is the single child of before #49).
+const POOL_SIZE = Math.max(1, Math.min(Number(process.env.LIGHT_TRANSFORM_WORKERS) || 3, 8));
 // pi-native.js (7 MB, billion-context) takes ~10 s on a loaded machine; allow 12 times that before giving up.
 const TRANSFORM_TIMEOUT_MS = 120_000;
 // A require() gives up on a relay that has not taken its request by then: one that cannot start, for instance.
@@ -110,11 +115,11 @@ const RELAY_START_MS = 10_000;
 const { setTimeout, clearTimeout, setImmediate } = globalThis;
 // The host's own async context, taken as the host starts: the relay, its port and its idle timer start in it, so
 // none of them keeps the store of the session whose load first needed a transform, and with it the closed session.
-const inHost = AsyncLocalStorage.snapshot();
+export const inHost = AsyncLocalStorage.snapshot();
 const writeSync = fs.writeSync;
 const hostEnv = { ...process.env };
 const MAX_FAILURES = 3;
-let relay; // { port, waiting: Map id -> { file, resolve(counted reply) } for awaited requests, idle }
+let relay; // { port, waiting: Map id -> { file, resolve(counted reply), prefetch } for awaited requests, idle }
 let lastId = 0;
 let failures = 0;
 let lastDeath; // the relay death the last failure came from, if any
@@ -128,7 +133,7 @@ function startRelay() {
       // Not the host's flags: some (--input-type) stop a worker from loading its file, and a relay that fails
       // to start is only noticed when the host's wait times out.
       execArgv: [],
-      workerData: { port: port2, env: hostEnv, timeout: TRANSFORM_TIMEOUT_MS },
+      workerData: { port: port2, env: hostEnv, timeout: TRANSFORM_TIMEOUT_MS, workers: POOL_SIZE },
       transferList: [port2],
     });
   } catch (error) {
@@ -153,7 +158,7 @@ function stopRelay(reason) {
   clearTimeout(r.idle);
   r.port.close(); // the relay kills the child, reaps it and ends (transform-relay.mjs)
   const failure = { failed: reason, death: {} };
-  for (const [id, { file, resolve }] of r.waiting) resolve(counted(file, { id, ...failure }));
+  for (const [id, waiting] of r.waiting) waiting.resolve(delivered(waiting, { id, ...failure }));
   return failure;
 }
 
@@ -169,7 +174,7 @@ function settle(r, reply) {
   const waiting = r.waiting.get(reply.id);
   if (!waiting) return;
   r.waiting.delete(reply.id);
-  waiting.resolve(counted(waiting.file, reply));
+  waiting.resolve(delivered(waiting, reply));
   idle(r);
 }
 
@@ -217,7 +222,18 @@ function transformAwaited(request) {
   if (sent.failed) return Promise.resolve(counted(request.file, sent));
   const { r, id } = sent;
   r.port.ref();
-  return new Promise(resolve => r.waiting.set(id, { file: request.file, resolve }));
+  const prefetching = request.priority === 'prefetch';
+  return Object.assign(
+    new Promise(resolve => r.waiting.set(id, { file: request.file, resolve, prefetch: prefetching })),
+    { id },
+  );
+}
+
+// What a load makes of the reply to its request is counted; a prefetch's is only reported (until a load waits for it).
+function delivered({ file, prefetch }, reply) {
+  if (!prefetch || !reply.failed) return counted(file, reply);
+  writeSync(2, `light: transform process failed (${reply.failed}) while prefetching ${file}\n`);
+  return { ...reply, prefetch: true };
 }
 
 // Counts a reply towards MAX_FAILURES and reports a failure, once per transform however many loads wait on it, and
@@ -225,6 +241,10 @@ function transformAwaited(request) {
 function counted(file, reply) {
   // Concurrent imports may hear back after the failures that sent everything to the host.
   if (reply.error || failures >= MAX_FAILURES) return reply;
+  if (reply.uncounted) {
+    writeSync(2, `light: transform process failed (${reply.failed}); transforming ${file} in the host\n`);
+    return reply;
+  }
   if (!reply.failed) {
     failures = 0;
     return reply;
@@ -244,9 +264,12 @@ function counted(file, reply) {
 function entry(file, reply, site) {
   if (reply.error) throw rethrown(reply.error, site);
   if (reply.fatal)
-    throw Object.assign(new Error(`transform process failed (${reply.failed}) on ${file}`), {
-      code: 'ERR_LIGHT_TRANSFORM',
-    });
+    throw Object.assign(
+      new Error(
+        `transform process failed (${reply.failed}) on ${file}${reply.prefetch ? ' while prefetching it' : ''}`,
+      ),
+      { code: 'ERR_LIGHT_TRANSFORM' },
+    );
   return reply.cached;
 }
 
@@ -271,8 +294,10 @@ function transform(file, source, async) {
   const hit = readHit(cached);
   if (hit !== undefined) return hit;
   if (failures < MAX_FAILURES) {
+    const failed = failedPrefetches.size && failedPrefetch(cachePath(file, source, true));
+    if (failed) entry(file, failed, stackHere(transform));
     // The child reads the file again; should it have changed since, the reply names the entry for what it read.
-    const written = entry(file, transformOutOfProcess({ file, async }), stackHere(transform));
+    const written = entry(file, transformOutOfProcess({ file, async, size: source.length }), stackHere(transform));
     if (written) return fs.readFileSync(written, 'utf8');
   }
   return transformToCache(file, source, async).code;
@@ -282,16 +307,48 @@ function transform(file, source, async) {
 // compiled (or rejects with the load's error). Importers of the same source share one transform, keyed like the
 // cache entry, so a changed file is never handed an older transform. The compile runs in its own macrotask, apart
 // from the module's evaluation, so neither adds to the other's block on the host thread.
-const awaited = new Map(); // cache entry -> promise of the counted reply
+const awaited = new Map(); // cache entry -> { promise of the counted reply, id of its request }
+// Prefetches that failed as a load would not be retried (see above): cache entry (async mode) -> the failure's reason.
+// Bounded by the files an extension set can hold.
+const failedPrefetches = new Map();
+const failedPrefetch = cached => {
+  const reason = failedPrefetches.get(cached);
+  return reason && { failed: reason, fatal: true, prefetch: true };
+};
+// Asks for the transform of `file` (async mode) unless the cache holds it or a request for it is out already.
+function requestTransform(file, source, priority) {
+  const cached = cachePath(file, source, true);
+  if (cacheHit(cached)) return { cached, hit: true };
+  let request = awaited.get(cached);
+  const failed = !request && failedPrefetch(cached);
+  if (failed) return { cached, hit: false, reply: Promise.resolve(failed) };
+  if (!request) {
+    const reply = transformAwaited({ file, async: true, priority, size: source.length });
+    request = { reply: reply.finally(() => awaited.delete(cached)), id: reply.id };
+    awaited.set(cached, request);
+  } else if (!priority && request.id !== undefined && relay) {
+    // A load now waits for what was only prefetched: it goes ahead of the prefetches still queued.
+    relay.port.postMessage({ boost: request.id });
+    const waiting = relay.waiting.get(request.id);
+    if (waiting) waiting.prefetch = false; // a failure is now the load's: counted, and fails it
+  }
+  return { cached, hit: false, ...request };
+}
+
+// Queues the transform of `file` ahead of its import, unless the cache holds it. -> whether it missed.
+export function prefetch(file, source) {
+  if (failures >= MAX_FAILURES || compiled.has(`async\0${file}`)) return false;
+  const request = requestTransform(file, source, 'prefetch');
+  // Remembers a failure a load could not recover from, so the load fails without running it again.
+  request.reply?.then(reply => reply.fatal && reply.prefetch && failedPrefetches.set(request.cached, reply.failed));
+  return !request.hit && !failedPrefetches.has(request.cached);
+}
+
 export function compiling(file) {
   if (failures >= MAX_FAILURES || compiled.has(`async\0${file}`)) return;
-  const cached = cachePath(file, readSource(file), true);
-  if (cacheHit(cached)) return;
-  let reply = awaited.get(cached);
-  if (!reply) {
-    reply = transformAwaited({ file, async: true }).finally(() => awaited.delete(cached));
-    awaited.set(cached, reply);
-  }
+  const source = readSource(file);
+  const { hit, reply } = requestTransform(file, source);
+  if (hit) return;
   // Captured now: once the reply is in, the import's frames are gone.
   const site = stackHere(compiling);
   return reply.then(async reply => {

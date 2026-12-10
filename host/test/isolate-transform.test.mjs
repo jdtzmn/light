@@ -89,7 +89,10 @@ test('a cold transform leaves the host as small as a warm load, and the transfor
 for (const imports of [false, true])
   test(`a transform process killed by a signal fails that load only, and the next miss gets a fresh one (${imports ? 'import' : 'require'})`, async () => {
     const cacheDir = cache('killed');
-    const child = spawn(process.execPath, ['--expose-gc', probe, big, ...small], { env: env(cacheDir, imports) });
+    // One transform process, so the one to kill is the one that holds the big module.
+    const child = spawn(process.execPath, ['--expose-gc', probe, big, ...small], {
+      env: { ...env(cacheDir, imports), LIGHT_TRANSFORM_WORKERS: '1' },
+    });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', chunk => (stdout += chunk));
@@ -115,7 +118,7 @@ for (const imports of [false, true])
       `light: transform process failed (exited with SIGKILL) on ${big}; failing that load\n`,
     ]);
     assert.equal(out.busy.length, 1, 'the small modules went to a fresh transform process');
-    assert.notEqual(out.busy[0], transformer);
+    assert.ok(!out.busy.includes(transformer));
     assert.deepEqual(out.idle, []);
     const reference = cache('killed-reference');
     run(reference, small, {}, imports);
@@ -152,9 +155,105 @@ for (const imports of [false, true])
 const medium = ['a', 'b', 'c'].map(name => writeModule(`medium-${name}.ts`, 0.25, code));
 
 test('a require() waits for the transform in progress, not for the imports queued behind it (#56)', () => {
-  const out = run(cache('require-first'), [...medium, small[0]], { PROBE_REQUIRE_LAST: '1' }, true);
+  // One transform process, so the imports do queue.
+  const out = run(
+    cache('require-first'),
+    [...medium, small[0]],
+    { PROBE_REQUIRE_LAST: '1', LIGHT_TRANSFORM_WORKERS: '1' },
+    true,
+  );
   assert.deepEqual(out.errors, {});
   assert.deepEqual(out.written, [medium[0], small[0], medium[1], medium[2]]);
+});
+
+test('concurrent imports are transformed by a pool of processes (#49)', () => {
+  const pooled = run(cache('pool'), medium, {}, true);
+  assert.deepEqual(pooled.errors, {});
+  assert.equal(pooled.busy.length, 3, 'one transform process per import');
+  assert.deepEqual(pooled.idle, []);
+  const single = run(cache('pool-one'), medium, { LIGHT_TRANSFORM_WORKERS: '1' }, true);
+  assert.equal(single.busy.length, 1);
+});
+
+const hugeFiles = ['a', 'b'].map(name => writeModule(`huge-${name}.ts`, 1.2, code));
+
+test('at most one file over 1 MiB is transformed at a time, whatever the pool size (#49)', () => {
+  const out = run(cache('huge'), [...hugeFiles, small[0]], {}, true);
+  assert.deepEqual(out.errors, {});
+  // The second huge file waits for the first's process; the small file does not.
+  assert.equal(out.busy.length, 2);
+  assert.equal(out.written.length, 3);
+});
+
+test('a prefetch queues behind loads and starts largest first, and a load of a prefetched file moves it up (#49)', () => {
+  const files = [medium[0], small[0], medium[1], small[1]];
+  const out = run(cache('prefetch'), files, { PROBE_PREFETCH: '1', LIGHT_TRANSFORM_WORKERS: '1' }, true);
+  assert.deepEqual(out.errors, {});
+  // The first request starts at once; the load of the last file jumps the queue, then the largest comes first.
+  assert.deepEqual(out.written, [medium[0], small[1], medium[1], small[0]]);
+});
+
+test('prefetches leave a transform process for loads: a require() is not queued behind them (#49)', () => {
+  // Two processes: one for prefetches, one kept for loads. medium[1] is prefetched but never loaded, medium[2] is
+  // loaded (so promoted), and small[0] is required; it starts before the prefetch that was left.
+  const out = run(
+    cache('prefetch-reserve'),
+    [...medium, small[0]],
+    { PROBE_PREFETCH: '1', PROBE_REQUIRE_LAST: '1', LIGHT_TRANSFORM_WORKERS: '2' },
+    true,
+  );
+  assert.deepEqual(out.errors, {});
+  assert.equal(out.written.length, 4);
+  assert.ok(out.written.indexOf(small[0]) < out.written.indexOf(medium[1]), out.written.join());
+});
+
+test('a transform process killed in a pool fails the load that held it, and the others carry on (#49)', async () => {
+  const cacheDir = cache('pool-killed');
+  const child = spawn(process.execPath, ['--expose-gc', probe, big, ...small], { env: env(cacheDir, true) });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', chunk => (stdout += chunk));
+  child.stderr.on('data', chunk => (stderr += chunk));
+  const exited = new Promise(resolve => child.on('exit', resolve));
+  // The one that holds the big module is the one that has grown big (1.4 GB for 7 MB, #41; the others stay near 100 MB).
+  let transformer;
+  while (!transformer) {
+    await new Promise(resolve => setTimeout(resolve, 100));
+    assert.equal(child.exitCode, null, `the probe exited before its transform process grew: ${stderr}`);
+    const pids = spawnSync('pgrep', ['-P', String(child.pid)], { encoding: 'utf8' })
+      .stdout.trim()
+      .split('\n')
+      .filter(Boolean);
+    if (!pids.length) continue;
+    const sizes = execFileSync('ps', ['-o', 'pid=,rss=', '-p', pids.join(',')], { encoding: 'utf8' })
+      .trim()
+      .split('\n')
+      .map(line => line.trim().split(/\s+/).map(Number));
+    const [pid, rss] = sizes.sort((a, b) => b[1] - a[1])[0];
+    if (rss > 500 * 1024) transformer = pid;
+  }
+  process.kill(transformer, 'SIGKILL');
+  assert.equal(await exited, 0, stderr);
+  const out = JSON.parse(stdout);
+  assert.deepEqual(out.errors, { [big]: `transform process failed (exited with SIGKILL) on ${big}` });
+  assert.deepEqual(warnings(stderr), [
+    `light: transform process failed (exited with SIGKILL) on ${big}; failing that load\n`,
+  ]);
+  const reference = cache('pool-killed-reference');
+  run(reference, small, {}, true);
+  assert.deepEqual(entries(cacheDir), entries(reference), 'the small modules were transformed all the same');
+});
+
+test('a prefetch that failed fatally fails its load at once, uncounted, without another transform (#49)', () => {
+  const out = run(cache('prefetch-killed'), [big, ...small], { PROBE_KILLED_PREFETCH: '1' }, true);
+  assert.deepEqual(out.errors, {
+    [big]: `transform process failed (exited with SIGKILL) on ${big} while prefetching it`,
+  });
+  assert.equal(out.spawnedForFailedPrefetch, 0, 'the load did not start a transform process');
+  assert.deepEqual(warnings(out.stderr), [
+    `light: transform process failed (exited with SIGKILL) while prefetching ${big}\n`,
+  ]);
+  assert.equal(out.written.length, small.length, 'the other files were transformed in processes, not by the host');
 });
 
 test('a relay worker that dies fails the imports it holds as one failure, and the host transforms them', () => {
