@@ -2,7 +2,7 @@
 // its node_modules) reaches fs, then chdirs into `sub` and records where it ended up, into
 // $PI_TEST_CONTROL/relative.json. Stock Pi resolves all of these against the session's directory.
 import { execFileSync } from 'node:child_process';
-import fs, { createReadStream, createWriteStream, readFileSync, writeFileSync } from 'node:fs';
+import fs, { createReadStream, createWriteStream, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
@@ -58,7 +58,10 @@ export default function relative(pi) {
         resolved: resolve('x'),
         pwd: execFileSync('pwd', { encoding: 'utf8' }).trim(),
       });
-      writeFileSync(join(process.env.PI_TEST_CONTROL, 'relative.json'), JSON.stringify(record));
+      // Atomic: the test polls for relative.json and must never read it half-written.
+      const file = join(process.env.PI_TEST_CONTROL, 'relative.json');
+      writeFileSync(`${file}.tmp`, JSON.stringify(record));
+      renameSync(`${file}.tmp`, file);
     },
   });
 }
