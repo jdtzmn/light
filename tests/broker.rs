@@ -2124,8 +2124,32 @@ fn shim_dir(dir: &Path) -> PathBuf {
         let path = shims.join(name);
         fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        settle(&path);
     }
     shims
+}
+
+/// Execs the script just written at `path` once and kills it, so no forked child still holds its write descriptor
+/// when lightd execs it. On Linux, another test's forked child briefly inherits that descriptor, and exec
+/// fails with "Text file busy" until it is gone (#124); one exec succeeding means it is.
+fn settle(path: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let mut command = Command::new(path);
+    command
+        .current_dir(path.parent().unwrap())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = loop {
+        match command.spawn() {
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            result => break result.unwrap(),
+        }
+    };
+    let _ = child.kill();
+    child.wait().unwrap();
 }
 
 #[test]
