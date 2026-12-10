@@ -4,6 +4,7 @@
 // env and process). setup(als) runs once and returns start(state) for each session.
 import { fileURLToPath } from 'node:url';
 import { HostController } from './controller.mjs';
+import { shardCollector } from './idle-collect.mjs';
 import { relaunchArgs } from './relaunch.mjs';
 import { SessionClaims, installClaims } from './session-claim.mjs';
 import { disableSuspend } from './session-shims.mjs';
@@ -75,6 +76,7 @@ export default async function setup(als) {
 
   return state => {
     state.controller = new HostController();
+    state.controller.collector = shardCollector;
     if (state.claim && checked) state.controller.claims = new SessionClaims(state.claim, state.controller);
     state.controller.progress = state.progress;
     if (state.notice) state.controller.notices.push(state.notice);

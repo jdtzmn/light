@@ -1,12 +1,7 @@
 import { createServer } from 'node:net';
 import { rmSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
-import { setFlagsFromString } from 'node:v8';
-import { runInNewContext } from 'node:vm';
-
-// The broker starts hosts without --expose-gc; napping still wants one full collection.
-setFlagsFromString('--expose-gc');
-const collect = runInNewContext('gc');
+import { Collector } from './idle-collect.mjs';
 
 // Owns one InteractiveMode's renderer lifecycle. Napping stops only the view: the mode stays
 // subscribed to the session, so the agent loop, extensions and dialogs keep their normal paths.
@@ -27,6 +22,10 @@ export class HostController {
   step = undefined;
   // Where a step goes: the dedicated host's `events` stream; the shard hosts pass it to their `wait`.
   progress = step => this.emit({ progress: step });
+
+  // Collects the old view's memory after a nap; the shared host swaps in one that waits for the shard to be idle.
+  collector = new Collector();
+  cancelCollect = undefined;
 
   // Broker notices for whoever is looking, held while the view is not drawn.
   notices = [];
@@ -127,8 +126,7 @@ export class HostController {
     this.hideWidgets();
     this.releaseView();
     // Collect once the current render and event stacks have unwound, so the old view is unreachable.
-    // A plain gc() frees the heap but V8 keeps the pages; last-resort compacts and returns them.
-    setTimeout(() => collect({ type: 'major', execution: 'sync', flavor: 'last-resort' }), 0);
+    this.cancelCollect = this.collector.request();
     // A worker's stdout reaches the host after a reply would, so reply once stop()'s restore has gone out.
     await this.flushOutput();
     return this.status();
@@ -155,6 +153,8 @@ export class HostController {
     const mode = this.mode;
     if (this.renderer === 'awake') return this.status();
     if (this.renderer !== 'napped') return this.refuse('renderer is starting');
+    // The view is about to be rebuilt, so there is nothing left to free.
+    this.cancelCollection();
     // handleEvent kept the live assistant message and its tool rows while napped; keep them.
     const live = mode.streamingComponent ? [...mode.pendingTools] : [];
     // Pi's rebuildChatFromMessages, with launch notices first: the transcript spaces itself from them as at launch.
@@ -176,6 +176,12 @@ export class HostController {
     this.showNotices();
     this.redraw();
     return this.status();
+  }
+
+  // Withdraw the collection a nap asked for: a wake rebuilds the view, and a closed session has none to free.
+  cancelCollection() {
+    this.cancelCollect?.();
+    this.cancelCollect = undefined;
   }
 
   // Terminal setup as Pi's switchTuiMode restarts it: alternate screen, keyboard protocol, paste, progress.

@@ -17,6 +17,7 @@ import tty from 'node:tty';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { installApiProviders } from './api-providers.mjs';
 import { installDetachedChildren } from './detached-children.mjs';
+import { shardCollector } from './idle-collect.mjs';
 import { PATCHES, patchFileUrl } from './pi-patches.mjs';
 import { installExtensionIsolation } from './isolate/index.mjs';
 import { endGroup, onLightdGone } from './lifeline.mjs';
@@ -672,6 +673,7 @@ function attach(state, socket) {
   // Keystrokes are delivered inside the session's store: pi-tui's input handlers run in the push. None once its move
   // is announced: a prompt submitted then would start a turn that lightd's quit aborts.
   socket.on('data', data => {
+    shardCollector.touch();
     if (!state.ended && !state.cutting && !state.announced) als.run(state, () => state.stdin.push(data));
   });
   socket.on('close', () => {
@@ -680,6 +682,7 @@ function attach(state, socket) {
 }
 
 async function forward(state, op, request = { op }) {
+  shardCollector.touch();
   if (state.cutting) return { ok: false, renderer: 'exited', activity: 'idle', reason: 'it is being cut off' };
   try {
     const reply = await als.run(state, () => guarded(() => state.handle.dispatch(op, request)));
@@ -705,6 +708,7 @@ function finish(state, code) {
   if (state.ended) return;
   state.ended = true;
   guarded(() => {
+    state.controller?.cancelCollection();
     sessions.delete(state.id);
     for (const [event, , wrapper] of state.listeners) removeListener.call(process, event, wrapper);
     state.listeners = [];
