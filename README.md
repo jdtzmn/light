@@ -39,6 +39,18 @@ install it with `light-<version>-<target>/bin/lightd install PREFIX`. Each relea
 `share/light/<version>/host`, so upgrading leaves a running `lightd` on its own release's files; an install removes
 the releases no `lightd` runs.
 
+**With Nix** (macOS arm64, Linux x86_64/arm64), built from source at the revision you name, so `main` works between releases:
+
+```sh
+nix run github:jdtzmn/light                          # run it once
+nix profile install github:jdtzmn/light              # or install `light` and `lightd`
+nix run github:jdtzmn/light/v0.1.0-beta.3            # or pin a release tag
+```
+
+The package brings its own Node 24 (`LIGHT_NODE` is set to it unless you set one), so nothing else is needed. Each
+store path is one release, so upgrading leaves a running `lightd` on its own files until you garbage-collect it.
+nixpkgs dropped Intel Macs in 26.11, so there the flake does not build; use a release archive.
+
 **From source** (needs Rust):
 
 ```sh

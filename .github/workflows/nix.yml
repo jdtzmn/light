@@ -1,0 +1,68 @@
+name: Nix
+
+# The flake builds Light from source, so it is checked when what it builds from changes, on main, and nightly (a
+# nixpkgs update can break it with no change here).
+on:
+  pull_request:
+    # labeled: the `macos` label adds the macOS job to a PR.
+    types: [opened, synchronize, reopened, labeled]
+    paths:
+      - flake.nix
+      - flake.lock
+      - nix/**
+      - Cargo.toml
+      - Cargo.lock
+      - src/**
+      - host/**
+      - "!host/test/**"
+      - tests/harness/**
+      - tests/fixtures/**
+      - tests/real-extensions/installed.mjs
+      - .github/workflows/nix.yml
+  push:
+    branches: [main]
+  schedule:
+    - cron: "47 7 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: >-
+    nix-${{ github.event_name == 'schedule' && 'nightly'
+    || (github.event.action == 'labeled' && github.event.label.name != 'macos') && github.run_id
+    || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  nix:
+    # Only the `macos` label is worth a run; other labels skip it.
+    if: github.event.action != 'labeled' || github.event.label.name == 'macos'
+    strategy:
+      fail-fast: false
+      matrix:
+        # Linux every time. macOS minutes cost 10x, so macOS runs nightly and on PRs labelled `macos`, like ci.yml.
+        os: >-
+          ${{ fromJSON(
+          github.event_name == 'schedule'
+          && '["ubuntu-24.04","macos-15"]'
+          || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'macos'))
+          && '["ubuntu-24.04","macos-15"]'
+          || '["ubuntu-24.04"]') }}
+    name: nix (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      # The session test below runs on the runner's own Node: it drives the pty. light itself must find the package's.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.16.0
+      - run: npm ci --prefix tests/harness
+      # Builds every output for this system, and runs the smoke check: `light --version` and `light ls` in the sandbox.
+      - run: nix flake check --print-build-logs
+      - run: nix build --print-build-logs --out-link result
+      # What the README's `nix run github:jdtzmn/light` runs.
+      - run: nix run . -- --version
+      - run: node tests/real-extensions/installed.mjs result/bin/light
