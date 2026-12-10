@@ -21,7 +21,8 @@ The default host is **one dedicated Pi Node process per session, on its own PTY,
 
 ## Wire / CLI contract
 
-- Socket: `$LIGHT_SOCKET`, else `$XDG_RUNTIME_DIR/light/light.sock`, else `/tmp/light-<uid>/light.sock` (dir 0700).
+- Socket: `$LIGHT_SOCKET`, else `$XDG_RUNTIME_DIR/light/light-<release>.sock`, else `/tmp/light-<uid>/light-<release>.sock`
+  (dir 0700). Each release's `lightd` has its own; `light` lists and controls the sessions of every `*.sock` beside it.
 - Frames: 4-byte big-endian length + JSON, max 1 MiB (`src/wire.rs`).
 - Messages: `hello{version:1}` → `hello{version:1,model}` (the daemon's host model); `create{cwd,env,argv,cols,rows,progress?}` →
   `grant{id,epoch,hostPid}`; `attach{id,cols,rows}`; `input{epoch,data(base64)}` / `output{epoch,data(base64)}`;
@@ -44,7 +45,7 @@ The default host is **one dedicated Pi Node process per session, on its own PTY,
   `PI_CODING_AGENT_SESSION_DIR` > settings > `~/.pi/agent/sessions/<cwd>`).
   `LIGHT_ID_FD=<fd≥3>` makes a new session or attach write the granted id to that fd (for scripts/tests).
 - Daemon lifecycle: a create with no broker listening starts `lightd` (setsid, cwd `/`, stderr appended to
-  `lightd.log` beside the socket, which the lightd that wins the socket lock empties). Concurrent starters race on
+  `lightd-<release>.log` beside the socket, which the lightd that wins the socket lock empties). Concurrent starters race on
   the socket's lock; losers exit 3 and their clients connect to the winner. Once it has had a create, `lightd` exits `IDLE_EXIT` (3 s) after it last had no sessions and
   no clients, stopping the spare shard.
 - Attach semantics: a new attach redraws for the new client **before** revoking the old writer (old client gets `revoke`).

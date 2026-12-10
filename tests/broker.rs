@@ -1,6 +1,6 @@
 // End-to-end tests: a real lightd on a private temp socket, hosting tests/fixtures/stub-host.mjs.
 use base64::{Engine, engine::general_purpose::STANDARD};
-use light::wire;
+use light::{daemons, wire};
 use serde_json::{Value, json};
 use std::fs::{self, DirBuilder, File};
 use std::io::{Read, Write};
@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const WAIT: Duration = Duration::from_secs(10);
+const RELEASE: &str = env!("CARGO_PKG_VERSION");
 static SEQUENCE: AtomicUsize = AtomicUsize::new(0);
 
 fn node() -> PathBuf {
@@ -76,8 +77,13 @@ fn alive(pid: u64) -> bool {
 struct Daemon {
     dir: PathBuf,
     model: String,
+    socket: PathBuf,
+    /// The release this lightd and the `light`s talking to it pretend to be (LIGHT_RELEASE).
+    release: String,
     /// The lightd this test started; `None` when `light` starts its own.
     child: Option<Child>,
+    /// `dir` belongs to another Daemon, which removes it.
+    guest: bool,
 }
 
 impl Daemon {
@@ -113,7 +119,7 @@ impl Daemon {
             command.env("LIGHT_HOST_MODEL", model);
         }
         command
-            .env("LIGHT_SOCKET", dir.join("s"))
+            .env("LIGHT_SOCKET", dir.join("s.sock"))
             .env("LIGHT_NODE", node())
             .env("LIGHT_PI_HOST", fixtures.join("stub-host.mjs"))
             .env("LIGHT_WORKER_HOST", fixtures.join("stub-shard.mjs"))
@@ -123,10 +129,14 @@ impl Daemon {
 
     /// No lightd yet: the first `light` that needs one starts it.
     fn absent(model: &str) -> Self {
+        let dir = Self::dir(0o700);
         Self {
-            dir: Self::dir(0o700),
+            socket: dir.join("s.sock"),
+            dir,
             model: model.to_owned(),
+            release: RELEASE.to_owned(),
             child: None,
+            guest: false,
         }
     }
 
@@ -150,17 +160,43 @@ impl Daemon {
     fn launch(dir: PathBuf, model: &str, mut command: Command) -> Self {
         let child = command.spawn().unwrap();
         let daemon = Self {
+            socket: dir.join("s.sock"),
             dir,
             model: model.to_owned(),
+            release: RELEASE.to_owned(),
             child: Some(child),
+            guest: false,
         };
         // The socket file appears at bind(), slightly before listen() accepts connections.
         until("lightd socket", || UnixStream::connect(daemon.socket()).is_ok());
         daemon
     }
 
+    /// lightd of `release` beside this one: in the same directory, as another release's would be.
+    fn beside(&self, release: &str, model: &str) -> Self {
+        let socket = self.dir.join(format!("light-{release}.sock"));
+        let mut command = Self::command(&self.dir, model);
+        command.env("LIGHT_SOCKET", &socket).env("LIGHT_RELEASE", release);
+        let daemon = Self {
+            dir: self.dir.clone(),
+            model: model.to_owned(),
+            socket,
+            release: release.to_owned(),
+            child: Some(command.spawn().unwrap()),
+            guest: true,
+        };
+        until("lightd socket", || UnixStream::connect(daemon.socket()).is_ok());
+        // A connection succeeds from the backlog before lightd serves; its hello reply says it does.
+        daemon.connect();
+        daemon
+    }
+
     fn socket(&self) -> PathBuf {
-        self.dir.join("s")
+        self.socket.clone()
+    }
+
+    fn log(&self) -> PathBuf {
+        self.dir.join(format!("lightd-{}.log", self.release))
     }
 
     fn connect(&self) -> Conn {
@@ -170,8 +206,13 @@ impl Daemon {
         let mut conn = Conn { stream, epoch: 0 };
         let hello = conn.next();
         assert_eq!(
-            (&hello["op"], &hello["version"], &hello["model"]),
-            (&json!("hello"), &json!(wire::VERSION), &json!(self.model))
+            (&hello["op"], &hello["version"], &hello["model"], &hello["release"]),
+            (
+                &json!("hello"),
+                &json!(wire::VERSION),
+                &json!(self.model),
+                &json!(self.release)
+            )
         );
         assert!(hello["sessionsPerHost"].as_u64() > Some(0), "{hello}");
         conn
@@ -201,14 +242,20 @@ impl Daemon {
         serde_json::from_str(&self.light_text(args)).unwrap()
     }
 
-    fn light_text(&self, args: &[&str]) -> String {
-        let output = Command::new(env!("CARGO_BIN_EXE_light"))
+    /// `light args` as this lightd's release, with no terminal.
+    fn light_output(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_light"))
             .env_clear()
             .env("LIGHT_SOCKET", self.socket())
+            .env("LIGHT_RELEASE", &self.release)
             .args(args)
             .stdin(Stdio::null())
             .output()
-            .unwrap();
+            .unwrap()
+    }
+
+    fn light_text(&self, args: &[&str]) -> String {
+        let output = self.light_output(args);
         assert!(
             output.status.success(),
             "light {args:?}: {}",
@@ -272,7 +319,9 @@ impl Drop for Daemon {
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
-        let _ = fs::remove_dir_all(&self.dir);
+        if !self.guest {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
     }
 }
 
@@ -820,6 +869,48 @@ fn a_worker_host_warning_reaches_lightds_log_once() {
     a_host_warning_reaches_lightds_log_once("worker");
 }
 
+/// An upgrade leaves the older release's lightd running its sessions; the new release's `light` starts its own beside
+/// it, and either release's `light ls` lists both.
+fn a_new_release_runs_beside_the_older_lightd(model: &str) {
+    let new = Daemon::absent(model);
+    let old = new.beside("0.9", model);
+    let (mut conn, old_id, _) = old.create(&[], json!({}), 80, 24);
+    let mut pty = Pty::open();
+    let client = pty.spawn(&new, &[], None);
+    pty.wait_for("ready size 77x22");
+    assert!(new.pid().is_some_and(|pid| Some(pid) != old.pid()));
+
+    conn.input("still here\r");
+    conn.output_until(b"echo:still here");
+    pty.type_keys(b"typed\r");
+    pty.wait_for("echo:typed");
+    for daemon in [&old, &new] {
+        let listed: Vec<_> = daemon
+            .list()
+            .iter()
+            .map(|session| (session["number"].clone(), session["release"].clone()))
+            .collect();
+        assert_eq!(listed, [(json!(1), json!("0.9")), (json!(2), json!(RELEASE))]);
+    }
+    let table = new.light_text(&["ls"]);
+    assert!(
+        table.starts_with("SESSION ") && table.lines().next().unwrap().ends_with("RELEASE"),
+        "{table}"
+    );
+
+    // The older lightd exits after its last session, as any lightd does; the new one carries on.
+    conn.input("exit 0\r");
+    assert_eq!(conn.next_control(), json!({"op":"exit", "code":0}));
+    drop(conn);
+    until("the older lightd to exit", || !old.socket().exists());
+    assert!(find(&new.list(), &old_id).is_none());
+    pty.type_keys(b"again\r");
+    pty.wait_for("echo:again");
+    pty.type_keys(b"exit 0\r");
+    let output = finish(client);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}
+
 macro_rules! all_hosts {
     ($($name:ident),* $(,)?) => {$(
         mod $name {
@@ -849,6 +940,7 @@ all_hosts!(
     cli_new_runs_a_session_in_the_terminal,
     final_burst_reaches_the_terminal,
     sessions_are_numbered_and_resolved_by_reference,
+    a_new_release_runs_beside_the_older_lightd,
     lightd_exits_after_its_last_session,
     light_starts_lightd_and_numbering_restarts_with_it,
     opening_a_session_open_elsewhere_is_refused,
@@ -887,7 +979,7 @@ fn pi_commands_and_non_interactive_modes_run_pi_directly() {
     let pi_with = |args: &[&str], env: &[(&str, &str)]| {
         Command::new(env!("CARGO_BIN_EXE_light"))
             .env_clear()
-            .env("LIGHT_SOCKET", dir.join("s"))
+            .env("LIGHT_SOCKET", dir.join("s.sock"))
             .env("LIGHT_NODE", node())
             .env(
                 "LIGHT_PI_HOST",
@@ -944,7 +1036,10 @@ fn pi_commands_and_non_interactive_modes_run_pi_directly() {
         String::from_utf8(output.stdout).unwrap(),
         format!("light {}\npi 9.9.9\n", env!("CARGO_PKG_VERSION"))
     );
-    assert!(!dir.join("s").exists(), "running Pi directly must not start lightd");
+    assert!(
+        !dir.join("s.sock").exists(),
+        "running Pi directly must not start lightd"
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -1090,6 +1185,8 @@ impl Pty {
     ) -> Child {
         let mut command = Command::new(light);
         Daemon::environment(&mut command, &daemon.dir, &daemon.model)
+            .env("LIGHT_SOCKET", daemon.socket())
+            .env("LIGHT_RELEASE", &daemon.release)
             .current_dir(&daemon.dir)
             .envs(env.iter().copied())
             .args(args)
@@ -1153,7 +1250,7 @@ fn light_starts_lightd_and_numbering_restarts_with_it(model: &str) {
         .unwrap();
     assert!(String::from_utf8_lossy(&output.stderr).contains("lightd is not running"));
     assert!(!daemon.socket().exists(), "only a new session starts lightd");
-    let log = daemon.dir.join("lightd.log");
+    let log = daemon.log();
     for _ in 0..2 {
         fs::write(&log, "lightd: stale\n").unwrap();
         let pty = Pty::open();
@@ -1175,7 +1272,7 @@ fn light_starts_lightd_and_numbering_restarts_with_it(model: &str) {
 #[test]
 fn a_light_whose_lightd_loses_the_race_keeps_the_winners_log() {
     let daemon = Daemon::absent("dedicated");
-    let log = daemon.dir.join("lightd.log");
+    let log = daemon.log();
     fs::write(&log, "lightd: the winner's error\n").unwrap();
     // Another lightd owns the socket but has not bound it yet.
     let lock = fs::OpenOptions::new()
@@ -1239,7 +1336,7 @@ fn concurrent_lights_share_the_lightd_one_of_them_starts() {
                 String::from_utf8_lossy(&output.stderr)
             );
         }
-        let log = fs::read_to_string(daemon.dir.join("lightd.log")).unwrap_or_default();
+        let log = fs::read_to_string(daemon.log()).unwrap_or_default();
         panic!("not every light started:{report}\nlightd.log: {log}");
     }
     let mut numbers: Vec<_> = daemon.list().iter().map(|session| session["number"].as_u64()).collect();
@@ -1263,7 +1360,7 @@ fn light_reports_why_lightd_did_not_start() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success());
     assert!(stderr.contains("lightd exited"), "{stderr}");
-    assert!(stderr.contains("lightd.log"), "{stderr}");
+    assert!(stderr.contains(&format!("lightd-{RELEASE}.log")), "{stderr}");
     assert!(stderr.contains("LIGHT_HOST_MODEL must be"), "{stderr}");
 }
 
@@ -1799,7 +1896,7 @@ fn a_shard_that_cannot_start_names_its_model_and_the_log() {
             ("LIGHT_TEST_START_TIMEOUT_MS", "1000"),
         ],
     );
-    create_waiting(&daemon).output_until(b"light: could not launch Pi host: shared host did not start; see lightd.log");
+    create_waiting(&daemon).output_until(b"light: could not launch Pi host: shared host did not start; see lightd-");
 }
 
 fn create_frame(daemon: &Daemon, argv: &[&str]) -> Value {
@@ -2338,4 +2435,215 @@ fn inherit(fd: RawFd, target: RawFd) -> libc::c_int {
     } else {
         unsafe { libc::dup2(fd, target) }
     }
+}
+
+#[test]
+fn controls_reach_a_session_whichever_lightd_runs_it() {
+    let new = Daemon::start("dedicated");
+    let old = new.beside("0.9", "worker");
+    let (alpha, beta) = (new.dir.join("alpha"), new.dir.join("beta"));
+    fs::create_dir(&alpha).unwrap();
+    fs::create_dir(&beta).unwrap();
+    let (mut fixer, first, _) = old.create_in(&alpha, &["-n", "fixer"], json!({}), 80, 24);
+    let (_two, second, _) = new.create_in(&beta, &[], json!({}), 80, 24);
+    let (_three, third, _) = old.create_in(&beta, &[], json!({}), 80, 24);
+
+    // References resolve over every lightd's sessions, from either release's `light`.
+    for daemon in [&new, &old] {
+        let status = |reference: &str| daemon.light(&["status", reference])["id"].clone();
+        assert_eq!(status("fixer"), first.as_str());
+        assert_eq!(status("alpha"), first.as_str());
+        assert_eq!(status("2"), second.as_str());
+        assert_eq!(status("3"), third.as_str());
+        assert_eq!(status(&second[..second.find('-').unwrap() + 1]), second.as_str());
+        let failure = |reference: &str| String::from_utf8(daemon.light_output(&["status", reference]).stderr).unwrap();
+        let ambiguous = failure("beta");
+        assert!(
+            ambiguous.starts_with("light: ambiguous session \"beta\"")
+                && ambiguous.contains(&second)
+                && ambiguous.contains(&third),
+            "{ambiguous}"
+        );
+        assert_eq!(failure("9"), "light: unknown session \"9\"\n");
+    }
+
+    // kill goes to the lightd that runs the session; nap and wake, which are not admin ops, only to light's own.
+    let napped = String::from_utf8(new.light_output(&["nap", "fixer"]).stderr).unwrap();
+    assert!(
+        napped.contains("unknown session") && napped.contains("fixer"),
+        "{napped}"
+    );
+    old.light(&["nap", "fixer"]);
+    assert_eq!(find(&new.list(), &first).unwrap()["renderer"], "napped");
+    old.light(&["wake", "1"]);
+    fixer.output_until(b"[woke]");
+    assert_eq!(new.light(&["kill", "fixer"])["id"], first.as_str());
+    assert_eq!(fixer.next_control()["op"], "exit");
+    assert_eq!(old.light(&["kill", "2"])["id"], second.as_str());
+    let ended = String::from_utf8(new.light_output(&["status", "1"]).stderr).unwrap();
+    assert_eq!(ended, "light: session 1 has ended\n");
+    let left: Vec<_> = new.list().iter().map(|session| session["id"].clone()).collect();
+    assert_eq!(left, [json!(third)]);
+}
+
+#[test]
+fn a_crashed_older_lightd_leaves_the_new_one_serving() {
+    let new = Daemon::start("dedicated");
+    let mut old = new.beside("0.9", "dedicated");
+    let (_one, _, _) = old.create(&[], json!({}), 80, 24);
+    let (_two, second, _) = new.create(&[], json!({}), 80, 24);
+    let mut child = old.child.take().unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(old.socket().exists(), "a crash leaves its socket behind");
+
+    let output = new.light_output(&["ls", "--json"]);
+    assert!(output.stderr.is_empty(), "{}", String::from_utf8_lossy(&output.stderr));
+    let listed: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(listed["sessions"].as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(listed["sessions"][0]["id"], second.as_str());
+    let (_three, third, _) = new.create(&[], json!({}), 80, 24);
+    assert_eq!(find(&new.list(), &third).unwrap()["number"], 3);
+}
+
+#[test]
+fn numbering_restarts_past_a_stale_socket_but_not_beside_a_running_lightd() {
+    let new = Daemon::absent("dedicated");
+    // A crashed lightd's socket, which nothing answers, and the counter it left.
+    drop(private_listener(&new.dir.join("light-0.8.sock")));
+    fs::write(new.dir.join("numbers"), "7\n").unwrap();
+    let session = |expected: u64| {
+        let mut pty = Pty::open();
+        let client = pty.spawn(&new, &[], None);
+        pty.wait_for("ready size 77x22");
+        assert_eq!(
+            new.list()
+                .iter()
+                .map(|session| session["number"].clone())
+                .collect::<Vec<_>>(),
+            [json!(expected)]
+        );
+        pty.type_keys(b"exit 0\r");
+        assert!(finish(client).status.success());
+        until("lightd to exit", || !new.socket().exists());
+    };
+    session(1);
+    assert!(
+        new.dir.join("light-0.8.sock").exists(),
+        "light never removes another lightd's socket"
+    );
+
+    // A lightd that exits beside one still running leaves numbering to continue.
+    let old = new.beside("0.9", "dedicated");
+    let (_one, _, _) = old.create(&[], json!({}), 80, 24);
+    let mut pty = Pty::open();
+    let client = pty.spawn(&new, &[], None);
+    pty.wait_for("ready size 77x22");
+    pty.type_keys(b"exit 0\r");
+    assert!(finish(client).status.success());
+    until("lightd to exit", || !new.socket().exists());
+    let mut pty = Pty::open();
+    let client = pty.spawn(&new, &[], None);
+    pty.wait_for("ready size 77x22");
+    let numbers: Vec<_> = new.list().iter().map(|session| session["number"].clone()).collect();
+    // The older lightd started alone and restarted numbering; the new one's second session is 3, not 1.
+    assert_eq!(numbers, [json!(1), json!(3)]);
+    pty.type_keys(b"exit 0\r");
+    assert!(finish(client).status.success());
+}
+
+/// A listening socket only its user may use, as lightd's is.
+fn private_listener(path: &Path) -> std::os::unix::net::UnixListener {
+    let listener = std::os::unix::net::UnixListener::bind(path).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    listener
+}
+
+/// A lightd from before releases had their own sockets: light.sock, a plain hello, its own numbering.
+fn legacy_lightd(dir: &Path, number: u64) {
+    let listener = private_listener(&dir.join("light.sock"));
+    let cwd = dir.to_owned();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let cwd = cwd.clone();
+            std::thread::spawn(move || {
+                while let Ok(Some(frame)) = wire::read_frame(&mut stream) {
+                    let reply = match frame["op"].as_str() {
+                        Some("hello") => json!({"op":"hello", "version":wire::VERSION, "model":"dedicated"}),
+                        Some("list") => json!({"op":"list", "sessions":[{
+                            "id":"legacy-1", "number":number, "cwd":cwd, "age":1, "renderer":"awake",
+                            "activity":"idle", "hostPid":1, "model":"dedicated"
+                        }]}),
+                        _ => json!({"op":"ok", "id":"legacy-1"}),
+                    };
+                    if wire::write_frame(&mut stream, &reply).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn sessions_of_a_legacy_lightd_are_listed_and_numbered_past() {
+    let new = Daemon::absent("dedicated");
+    legacy_lightd(&new.dir, 4);
+    let mut pty = Pty::open();
+    let client = pty.spawn(&new, &[], None);
+    pty.wait_for("ready size 77x22");
+    let listed: Vec<_> = new
+        .list()
+        .iter()
+        .map(|session| (session["number"].clone(), session["release"].clone()))
+        .collect();
+    assert_eq!(listed, [(json!(4), Value::Null), (json!(5), json!(RELEASE))]);
+    let table = new.light_text(&["ls"]);
+    assert!(table.lines().nth(1).unwrap().ends_with("legacy"), "{table}");
+    assert_eq!(new.light(&["status", "4"])["id"], "legacy-1");
+    pty.type_keys(b"exit 0\r");
+    assert!(finish(client).status.success());
+}
+
+#[test]
+fn lightds_beside_that_never_answer_hold_up_start_and_ls_by_one_timeout_at_most() {
+    let new = Daemon::absent("dedicated");
+    // Connections to these succeed from the backlog and then hear nothing, as from a lightd that is itself starting.
+    let _hung = ["light-0.8.sock", "light-0.9.sock"].map(|name| private_listener(&new.dir.join(name)));
+    let started = Instant::now();
+    let mut pty = Pty::open();
+    let client = pty.spawn(&new, &[], None);
+    pty.wait_for("ready size 77x22");
+    assert!(
+        started.elapsed() < daemons::TIMEOUT,
+        "start took {:?}",
+        started.elapsed()
+    );
+    let started = Instant::now();
+    let output = new.light_output(&["ls"]);
+    // Asked one after another, they would take twice the timeout.
+    assert!(
+        started.elapsed() < daemons::TIMEOUT * 8 / 5,
+        "ls took {:?}",
+        started.elapsed()
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(stderr.matches("light: skipped").count(), 2, "{stderr}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout).lines().count(), 2);
+    pty.type_keys(b"exit 0\r");
+    assert!(finish(client).status.success());
+}
+
+#[test]
+fn a_pinned_socket_of_another_release_is_refused_with_its_release() {
+    let daemon = Daemon::start_with("dedicated", &[("LIGHT_RELEASE", "0.9")]);
+    let pty = Pty::open();
+    let output = finish(pty.spawn(&daemon, &[], None));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("is from Light 0.9; set LIGHT_SOCKET to another path"),
+        "{stderr}"
+    );
 }

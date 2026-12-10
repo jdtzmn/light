@@ -53,13 +53,26 @@ impl Broker {
         stream
     }
 
+    /// The request after a hello, the admin one for controls.
     fn request(&self) -> (UnixStream, Value) {
         let mut socket = self.accept();
-        let hello = receive(&mut socket);
+        let mut hello = receive(&mut socket);
+        let admin = hello.as_object_mut().unwrap().remove("admin");
         assert_eq!(hello, json!({"op":"hello", "version":wire::VERSION}));
-        send(&mut socket, hello);
+        assert!(matches!(admin, None | Some(Value::Bool(_))), "{admin:?}");
+        send(
+            &mut socket,
+            json!({"op":"hello", "version":wire::VERSION, "release":env!("CARGO_PKG_VERSION")}),
+        );
         let request = receive(&mut socket);
         (socket, request)
+    }
+
+    /// Answers the list a control looks its session up in.
+    fn list(&self, sessions: Value) {
+        let (mut socket, request) = self.request();
+        assert_eq!(request, json!({"op":"list"}));
+        send(&mut socket, json!({"op":"list", "sessions":sessions}));
     }
 }
 
@@ -295,11 +308,21 @@ fn list_and_every_control_keep_broker_json() {
             )
         };
         let client = Client::spawn(&mut broker.client(&args));
+        // nap and wake go straight to this release's lightd.
+        if matches!(op, "status" | "kill") {
+            broker.list(json!([{"id":"slot-A", "number":1}]));
+        }
         let (mut socket, received) = broker.request();
         assert_eq!(received, request);
         send(&mut socket, reply.clone());
         let output = client.finish();
-        assert_eq!(serde_json::from_slice::<Value>(&output.stdout).unwrap(), reply);
+        let mut printed: Value = serde_json::from_slice(&output.stdout).unwrap();
+        if op == "list" {
+            // Each session names the release of the lightd running it.
+            assert_eq!(printed["sessions"][0]["release"], env!("CARGO_PKG_VERSION"));
+            printed["sessions"][0].as_object_mut().unwrap().remove("release");
+        }
+        assert_eq!(printed, reply);
         code(output, 0);
     }
 }
@@ -335,28 +358,42 @@ fn rejects_invalid_invocation_or_insecure_socket_before_connecting() {
 }
 
 #[test]
-fn rejects_wrong_version_oversize_or_broker_error() {
+fn admin_requests_reach_any_wire_version_and_report_refusal_oversize_or_broker_error() {
     let broker = Broker::fixture();
-    // Another Light's lightd: a newer one says hello at its version, the beta.1 one refuses ours.
-    for reply in [
-        Some(json!({"op":"hello", "version":wire::VERSION + 1})),
-        Some(json!({"op":"error", "message":"expected hello version 1"})),
-        None,
-    ] {
+    let admin = json!({"op":"hello", "version":wire::VERSION, "admin":true});
+    // A later release's lightd serves the admin ops at whatever wire version it speaks.
+    let client = Client::spawn(&mut broker.client(&["ls", "--json"]));
+    let mut socket = broker.accept();
+    assert_eq!(receive(&mut socket), admin);
+    send(
+        &mut socket,
+        json!({"op":"hello", "version":wire::VERSION + 1, "release":"9.0"}),
+    );
+    assert_eq!(receive(&mut socket), json!({"op":"list"}));
+    send(&mut socket, json!({"op":"list", "sessions":[{"id":"slot-A"}]}));
+    let output = client.finish();
+    let printed: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(printed["sessions"], json!([{"id":"slot-A", "release":"9.0"}]));
+    code(output, 0);
+    // The beta.1 lightd refuses every hello but its own.
+    for reply in [Some(json!({"op":"error", "message":"expected hello version 1"})), None] {
         let client = Client::spawn(&mut broker.client(&["ls"]));
         let mut socket = broker.accept();
-        assert_eq!(receive(&mut socket), json!({"op":"hello", "version":wire::VERSION}));
-        let other = reply.is_some();
+        assert_eq!(receive(&mut socket), admin);
+        let refused = reply.is_some();
         if let Some(reply) = reply {
             send(&mut socket, reply);
         } else {
             socket.write_all(&((wire::MAX_FRAME + 1) as u32).to_be_bytes()).unwrap();
         }
         let output = client.finish();
-        if other {
+        if refused {
             assert_eq!(
                 String::from_utf8_lossy(&output.stderr),
-                format!("light: {}\n", wire::OTHER_VERSION)
+                format!(
+                    "light: lightd at {} is from a Light release that does not answer this light\n",
+                    broker.dir.join("s").display()
+                )
             );
         }
         code(output, 1);
@@ -374,9 +411,10 @@ fn rejects_wrong_version_oversize_or_broker_error() {
 #[test]
 fn a_reply_that_never_comes_reports_a_timeout() {
     let broker = Broker::fixture();
-    let mut client = Client::spawn(&mut broker.client(&["nap", "1"]));
+    let mut client = Client::spawn(&mut broker.client(&["status", "1"]));
+    broker.list(json!([{"id":"slot-A", "number":1}]));
     let (_socket, request) = broker.request();
-    assert_eq!(request["op"], "nap");
+    assert_eq!(request, json!({"op":"status", "id":"slot-A"}));
     let output = client.0.take().unwrap().wait_with_output().unwrap();
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
@@ -389,6 +427,7 @@ fn a_reply_that_never_comes_reports_a_timeout() {
 fn busy_host_control_is_retried() {
     let broker = Broker::fixture();
     let client = Client::spawn(&mut broker.client(&["status", "slot-A"]));
+    broker.list(json!([{"id":"slot-A", "number":1}]));
     let (mut socket, _) = broker.request();
     send(&mut socket, json!({"op":"error", "message":wire::BUSY}));
     let (mut socket, request) = broker.request();
@@ -521,7 +560,10 @@ fn resizes_while_a_new_session_starts_are_harmless() {
     let mut socket = broker.accept();
     assert_eq!(receive(&mut socket), json!({"op":"hello", "version":wire::VERSION}));
     winch();
-    send(&mut socket, json!({"op":"hello", "version":wire::VERSION}));
+    send(
+        &mut socket,
+        json!({"op":"hello", "version":wire::VERSION, "release":env!("CARGO_PKG_VERSION")}),
+    );
     assert_eq!(receive(&mut socket)["op"], "create");
     winch();
     grant(&mut socket);
@@ -660,7 +702,7 @@ fn new_against_lightd(broker: &Broker, model: &str, per_host: u64, env: &[(&str,
     receive(&mut socket);
     send(
         &mut socket,
-        json!({"op":"hello", "version":wire::VERSION, "model":model, "sessionsPerHost":per_host}),
+        json!({"op":"hello", "version":wire::VERSION, "model":model, "sessionsPerHost":per_host, "release":env!("CARGO_PKG_VERSION")}),
     );
     assert_eq!(receive(&mut socket)["op"], "create");
     grant(&mut socket);

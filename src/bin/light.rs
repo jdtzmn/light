@@ -13,7 +13,7 @@ use client_terminal::TtyWriter;
 use light::{
     broker::{QUIT_TIMEOUT, pi_command},
     config::{Config, default_sessions_per_host},
-    socket_path, wire,
+    daemons, socket_path, wire,
 };
 use serde_json::{Map, Value, json};
 use std::env;
@@ -21,10 +21,10 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{self, IsTerminal, Write};
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
@@ -73,9 +73,13 @@ fn run() -> io::Result<u8> {
             eprintln!("light: {verb} removed: a Light session ends with its terminal (#88)");
             return Ok(1);
         }
-        Route::Verb(Verb::Ls { json: true }) => return print_json(&sessions()?),
-        Route::Verb(Verb::Ls { json: false }) => {
-            print_table(sessions()?["sessions"].as_array().unwrap());
+        Route::Verb(Verb::Ls { json }) => {
+            let mut sessions: Vec<Value> = daemons()?.into_iter().flat_map(|daemon| daemon.sessions).collect();
+            sessions.sort_by_key(|session| session["number"].as_u64());
+            if json {
+                return print_json(&json!({"op":"list", "sessions":sessions}));
+            }
+            print_table(&sessions);
             return Ok(0);
         }
         Route::Verb(Verb::Kill { session }) => ("kill", session),
@@ -83,8 +87,7 @@ fn run() -> io::Result<u8> {
         Route::Verb(Verb::Wake { session }) => ("wake", session),
         Route::Verb(Verb::Status { session }) => ("status", session),
     };
-    let (_, response) = exchange(&json!({"op":op, "id":session}), "ok", None)?;
-    print_json(&response)
+    print_json(&control(op, &session)?)
 }
 
 fn version() -> io::Result<u8> {
@@ -97,25 +100,96 @@ fn version() -> io::Result<u8> {
     Ok(0)
 }
 
-/// The broker's session list, checked to name every session.
-fn sessions() -> io::Result<Value> {
-    let (_, response) = match exchange(&json!({"op":"list"}), "list", None) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(json!({"op":"list", "sessions":[]})),
-        exchanged => exchanged?,
-    };
-    let valid = response["sessions"].as_array().is_some_and(|sessions| {
-        sessions
+/// A running lightd, ours or another release's, and its sessions, each marked with that release.
+struct Daemon {
+    socket: PathBuf,
+    sessions: Vec<Value>,
+}
+
+/// Every lightd in the socket's directory, ours first, asked all at once so one that hangs delays the rest by its
+/// timeout at most. One gone since its socket was made is skipped; one that fails to answer is reported and skipped,
+/// unless it is ours.
+fn daemons() -> io::Result<Vec<Daemon>> {
+    let own = socket_path()?;
+    let sockets: Vec<PathBuf> = std::iter::once(own.clone()).chain(daemons::siblings(&own)).collect();
+    let listed: Vec<_> = std::thread::scope(|scope| {
+        let asked: Vec<_> = sockets
             .iter()
-            .all(|session| session["id"].as_str().is_some_and(|id| !id.is_empty()))
+            .map(|socket| scope.spawn(|| daemons::list(socket, daemons::TIMEOUT)))
+            .collect();
+        asked
+            .into_iter()
+            .map(|thread| thread.join().expect("list thread"))
+            .collect()
     });
-    if !valid {
-        return Err(protocol("invalid sessions in list response"));
+    let mut daemons = Vec::new();
+    for (socket, listed) in sockets.into_iter().zip(listed) {
+        let (release, mut sessions) = match listed {
+            Ok(listed) => listed,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) if socket == own => return Err(error),
+            Err(error) => {
+                eprintln!("light: skipped {}: {error}", socket.display());
+                continue;
+            }
+        };
+        for session in &mut sessions {
+            session["release"] = json!(release);
+        }
+        daemons.push(Daemon { socket, sessions });
     }
-    Ok(response)
+    Ok(daemons)
+}
+
+/// Sends a control to whichever lightd runs the session `reference` names among all of theirs.
+fn control(op: &str, reference: &str) -> io::Result<Value> {
+    if matches!(op, "nap" | "wake") {
+        // Not admin ops (#97 removes both), so this release's lightd takes them and resolves the reference itself.
+        return send(&socket_path()?, false, &json!({"op":op, "id":reference}));
+    }
+    let daemons = daemons()?;
+    if daemons.is_empty() {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "lightd is not running"));
+    }
+    let sessions: Vec<(&Daemon, &Value)> = daemons
+        .iter()
+        .flat_map(|daemon| daemon.sessions.iter().map(move |session| (daemon, session)))
+        .collect();
+    let named: Vec<_> = sessions
+        .iter()
+        .map(|(_, session)| daemons::Named {
+            id: session["id"].as_str().unwrap(),
+            number: session["number"].as_u64().unwrap_or(0),
+            name: session["name"].as_str(),
+            cwd: Path::new(session["cwd"].as_str().unwrap_or("")),
+        })
+        .collect();
+    let numbered = daemons::numbered(socket_path()?.parent().expect("validated socket path"))?;
+    let found = daemons::resolve(reference, &named, |number| number <= numbered).map_err(io::Error::other)?;
+    let (daemon, session) = sessions[found];
+    send(&daemon.socket, true, &json!({"op":op, "id":session["id"]}))
+}
+
+/// Sends a control to the lightd at `path`, after the admin hello or this release's, retrying while another control
+/// holds the session.
+fn send(path: &Path, admin: bool, request: &Value) -> io::Result<Value> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let (mut socket, _) = daemons::hello(path, admin, daemons::TIMEOUT)?;
+        if request["op"] == "kill" {
+            socket.set_read_timeout(Some(KILL_TIMEOUT))?;
+        }
+        let reply = daemons::ask(&mut socket, request)?;
+        if reply["op"] == "error" && reply["message"] == wire::BUSY && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+            continue;
+        }
+        return expect(reply, "ok");
+    }
 }
 
 fn print_table(sessions: &[Value]) {
-    for line in client_table::lines(sessions, env::var("HOME").ok().as_deref()) {
+    for line in client_table::lines(sessions, env::var("HOME").ok().as_deref(), &light::release()) {
         println!("{line}");
     }
 }
@@ -138,7 +212,7 @@ fn new(mut request: Value, config: &Config) -> io::Result<u8> {
     // Now, so that Ctrl-C while lightd starts leaves through the spinner's erase.
     client_terminal::install_signals()?;
     let mut spinner = Spinner::new(tty.writer()?, Instant::now(), cols, "Starting light…");
-    let (socket, grant) = match exchange(&request, "grant", Some((&mut spinner, config))) {
+    let (socket, grant) = match create(&request, &mut spinner, config) {
         Ok(granted) => granted,
         Err(error) => return client_terminal::interrupted().ok_or(error),
     };
@@ -203,68 +277,43 @@ fn id_fd() -> io::Result<Option<fs::File>> {
     Ok(Some(unsafe { fs::File::from_raw_fd(fd) }))
 }
 
-/// Sends one request and returns its first reply, retrying while another control holds the session.
-/// With a spinner, a missing lightd is started first (with the config's daemon-wide settings), and the
-/// spinner shows it starting.
-fn exchange(
-    request: &Value,
-    expected: &str,
-    launch: Option<(&mut Spinner<TtyWriter>, &Config)>,
-) -> io::Result<(UnixStream, Value)> {
-    let (mut spinner, config) = launch.unzip();
-    let start = spinner.is_some();
+/// Sends a create request to this release's lightd, started first when none is running, and returns the grant;
+/// with the config's daemon-wide settings; the spinner shows lightd and the host starting.
+fn create(request: &Value, spinner: &mut Spinner<TtyWriter>, config: &Config) -> io::Result<(UnixStream, Value)> {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        let mut socket = match spinner.as_deref_mut() {
-            Some(spinner) => start_or_connect(spinner, config.unwrap())?,
-            None => connect()?,
-        };
-        let greeting = wire::write_frame(&mut socket, &json!({"op":"hello", "version":wire::VERSION}))
-            .and_then(|()| wire::read_frame(&mut socket)?.ok_or_else(disconnected));
-        let hello = match greeting {
+        let mut socket = start_or_connect(spinner, config)?;
+        let hello = match daemons::ask(&mut socket, &json!({"op":"hello", "version":wire::VERSION})) {
             // A lightd exiting idle closes connections it never answered; the next try starts another.
-            Err(error) if start && gone(&error) && Instant::now() < deadline => continue,
-            greeting => greeting?,
+            Err(error) if gone(&error) && Instant::now() < deadline => continue,
+            hello => hello?,
         };
-        // An older lightd answers "expected hello version 1"; the installer leaves a running one in place.
+        // Only at a LIGHT_SOCKET path can another release's lightd answer: older ones refuse this hello as
+        // "expected hello version 1", and later ones name their release.
         let refused = hello["op"] == "error"
             && hello["message"]
                 .as_str()
                 .is_some_and(|message| message.starts_with("expected hello version"));
-        if refused || (hello["op"] == "hello" && hello["version"].as_u64() != Some(wire::VERSION)) {
-            if let Some(spinner) = spinner.as_deref_mut() {
-                spinner.clear();
-            }
-            return Err(io::Error::other(wire::OTHER_VERSION));
+        let ours = hello["version"].as_u64() == Some(wire::VERSION) && hello["release"] == light::release().as_str();
+        if refused || (hello["op"] == "hello" && !ours) {
+            spinner.clear();
+            return Err(other_release(hello["release"].as_str()));
         }
         let hello = expect(hello, "hello")?;
-        if let Some(config) = config {
-            let differences = hello_differences(&hello, config);
-            if !differences.is_empty() {
-                if let Some(spinner) = spinner.as_deref_mut() {
-                    spinner.clear();
-                }
-                // lightd takes its settings from whichever `light` started it.
-                eprintln!(
-                    "light: lightd is running {}; its settings apply when it next starts",
-                    differences.join(" and ")
-                );
-            }
+        let differences = hello_differences(&hello, config);
+        if !differences.is_empty() {
+            spinner.clear();
+            // lightd takes its settings from whichever `light` started it.
+            eprintln!(
+                "light: lightd is running {}; its settings apply when it next starts",
+                differences.join(" and ")
+            );
         }
         wire::write_frame(&mut socket, request)?;
-        if request["op"] == "kill" {
-            socket.set_read_timeout(Some(KILL_TIMEOUT))?;
-        }
-        if let Some(spinner) = spinner.as_deref_mut() {
-            // A create's reply waits for its host to start, which the spinner shows too.
-            await_reply(&socket, spinner)?;
-        }
+        // A create's reply waits for its host to start, which the spinner shows too.
+        await_reply(&socket, spinner)?;
         let reply = wire::read_frame(&mut socket)?.ok_or_else(disconnected)?;
-        if reply["op"] == "error" && reply["message"] == wire::BUSY && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-            continue;
-        }
-        return Ok((socket, expect(reply, expected)?));
+        return Ok((socket, expect(reply, "grant")?));
     }
 }
 
@@ -297,6 +346,16 @@ fn hello_differences(hello: &Value, config: &Config) -> Vec<String> {
     differences
 }
 
+/// Another release's lightd holds the LIGHT_SOCKET path, which stays its until it exits.
+fn other_release(release: Option<&str>) -> io::Error {
+    let path = socket_path().map(|path| path.display().to_string()).unwrap_or_default();
+    let release = release.map_or("another Light release".into(), |release| format!("Light {release}"));
+    io::Error::other(format!(
+        "lightd at {path} is from {release}; set LIGHT_SOCKET to another path, use the light installed with it, \
+         or stop it with `pkill -x lightd` (its sessions quit as with /quit; `light -r` resumes them)"
+    ))
+}
+
 /// Turns the spinner until the socket has something to read; the read that follows reports any error.
 fn await_reply(socket: &UnixStream, spinner: &mut Spinner<TtyWriter>) -> io::Result<()> {
     let mut poll = libc::pollfd {
@@ -318,7 +377,7 @@ fn await_reply(socket: &UnixStream, spinner: &mut Spinner<TtyWriter>) -> io::Res
 /// Connects to lightd, starting it when none is running; of several starting at once, one wins the socket.
 fn start_or_connect(spinner: &mut Spinner<TtyWriter>, config: &Config) -> io::Result<UnixStream> {
     let deadline = Instant::now() + START_TIMEOUT;
-    let log = socket_path()?.with_file_name("lightd.log");
+    let log = daemons::log(&socket_path()?);
     let mut daemon: Option<Child> = None;
     loop {
         match connect() {
@@ -420,81 +479,7 @@ fn insecure() -> io::Error {
 }
 
 fn connect() -> io::Result<UnixStream> {
-    let not_running = |error: io::Error| match error.kind() {
-        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => {
-            io::Error::new(io::ErrorKind::NotFound, "lightd is not running")
-        }
-        _ => error,
-    };
-    let path = socket_path()?;
-    let directory = fs::symlink_metadata(path.parent().expect("validated socket parent")).map_err(not_running)?;
-    let node = fs::symlink_metadata(&path).map_err(not_running)?;
-    if !directory.is_dir() || !private(&directory) || !node.file_type().is_socket() || !private(&node) {
-        return Err(insecure());
-    }
-    let socket = UnixStream::connect(&path).map_err(not_running)?;
-    if peer_uid(&socket)? != unsafe { libc::geteuid() } {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "light broker is not running as the current user",
-        ));
-    }
-    let timeout = Some(Duration::from_secs(5));
-    socket.set_read_timeout(timeout)?;
-    socket.set_write_timeout(timeout)?;
-    Ok(socket)
-}
-
-#[cfg(any(
-    target_os = "macos",
-    target_os = "freebsd",
-    target_os = "openbsd",
-    target_os = "netbsd",
-    target_os = "dragonfly"
-))]
-fn peer_uid(socket: &UnixStream) -> io::Result<libc::uid_t> {
-    let (mut uid, mut gid) = (0, 0);
-    if unsafe { libc::getpeereid(socket.as_raw_fd(), &mut uid, &mut gid) } == -1 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(uid)
-}
-
-#[cfg(target_os = "linux")]
-fn peer_uid(socket: &UnixStream) -> io::Result<libc::uid_t> {
-    let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
-    let mut len = std::mem::size_of_val(&cred) as libc::socklen_t;
-    if unsafe {
-        libc::getsockopt(
-            socket.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            (&mut cred as *mut libc::ucred).cast(),
-            &mut len,
-        )
-    } == -1
-    {
-        return Err(io::Error::last_os_error());
-    }
-    if len as usize != std::mem::size_of_val(&cred) {
-        return Err(protocol("invalid broker peer credentials"));
-    }
-    Ok(cred.uid)
-}
-
-#[cfg(not(any(
-    target_os = "linux",
-    target_os = "macos",
-    target_os = "freebsd",
-    target_os = "openbsd",
-    target_os = "netbsd",
-    target_os = "dragonfly"
-)))]
-fn peer_uid(_: &UnixStream) -> io::Result<libc::uid_t> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "cannot authenticate a local broker on this platform",
-    ))
+    daemons::connect(&socket_path()?, daemons::TIMEOUT)
 }
 
 fn expect(frame: Value, expected: &str) -> io::Result<Value> {
