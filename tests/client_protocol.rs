@@ -7,7 +7,7 @@ use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -86,7 +86,7 @@ struct Client(Option<Child>);
 
 impl Client {
     fn spawn(cmd: &mut Command) -> Self {
-        Self(Some(cmd.spawn().unwrap()))
+        Self(Some(spawn(cmd)))
     }
 
     fn pid(&self) -> libc::pid_t {
@@ -259,6 +259,34 @@ fn ready(fd: RawFd, events: libc::c_short) {
         1,
         "fixture I/O deadline"
     );
+}
+
+/// Spawns `cmd`, retrying while exec fails with "Text file busy": on Linux, another test's forked child briefly
+/// inherits the write descriptor of an executable a test has just written (#124).
+fn spawn(cmd: &mut Command) -> Child {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        match cmd.spawn() {
+            Err(error) if error.kind() == io::ErrorKind::ExecutableFileBusy && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            result => return result.unwrap(),
+        }
+    }
+}
+
+/// Execs the executable just written at `path` once and kills it, so no forked child is left holding its write
+/// descriptor when another process execs it: one exec succeeding means none was.
+fn settle(path: &Path) {
+    let mut command = Command::new(path);
+    command
+        .current_dir(path.parent().unwrap())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = spawn(&mut command);
+    let _ = child.kill();
+    child.wait().unwrap();
 }
 
 fn until(mut predicate: impl FnMut() -> bool) {
@@ -655,6 +683,8 @@ fn ctrl_c_while_lightd_starts_erases_the_spinner() {
     fs::copy(env!("CARGO_BIN_EXE_light"), bin.join("light")).unwrap();
     fs::write(bin.join("lightd"), "#!/bin/sh\nexec sleep 5\n").unwrap();
     fs::set_permissions(bin.join("lightd"), Permissions::from_mode(0o755)).unwrap();
+    // `light` execs it, where the test cannot retry.
+    settle(&bin.join("lightd"));
     let mut pty = Pty::open();
     let mut command = Command::new(bin.join("light"));
     command

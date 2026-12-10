@@ -28,6 +28,29 @@ fn node() -> PathBuf {
         .expect("set LIGHT_NODE to a Node executable")
 }
 
+/// Execs the script just written at `path` once and kills it, so no forked child still holds its write descriptor
+/// when install.sh execs it. On Linux, another test's forked child briefly inherits that descriptor, and exec
+/// fails with "Text file busy" until it is gone (#124); one exec succeeding means it is.
+fn settle(path: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let mut command = Command::new(path);
+    command
+        .current_dir(path.parent().unwrap())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = loop {
+        match command.spawn() {
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            result => break result.unwrap(),
+        }
+    };
+    let _ = child.kill();
+    child.wait().unwrap();
+}
+
 fn until(what: &str, mut predicate: impl FnMut() -> bool) {
     let deadline = Instant::now() + WAIT;
     while !predicate() {
@@ -481,6 +504,7 @@ fn install_sh_of_a_flat_release_leaves_the_versioned_directories() {
     )
     .unwrap();
     fs::set_permissions(bin.join("gh"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    settle(&bin.join("gh"));
 
     let output = Command::new("sh")
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/install.sh"))
