@@ -7,7 +7,9 @@
 // any session) shows whether `returning` returned and how often the hook ran, and `/spin late [ms]` appends an entry to
 // the session file once a request it makes fails (it times out after ms).
 // LIGHT_TEST_SPIN_HOOK=1 also keeps an async_hooks hook enabled, as some tracing libraries do,
-// LIGHT_TEST_SPIN_HOLD_TURN=1 never lets a turn end, and LIGHT_TEST_SPIN_LOAD=<ms> holds the loop while it loads.
+// LIGHT_TEST_SPIN_HOLD_TURN=1 never lets a turn end, and LIGHT_TEST_SPIN_LOAD=<ms> holds the loop in its factory
+// (LIGHT_TEST_SPIN_LOAD_IDLE=<ms> without spinning),
+// and LIGHT_TEST_SPIN_IMPORT=<ms> while its module is evaluated.
 import { createHook } from 'node:async_hooks';
 import { createServer } from 'node:net';
 
@@ -20,10 +22,13 @@ const CALLS = host.Symbol.for('light.test.spin-hook-calls');
 const spinFor = ms => {
   for (const end = Date.now() + Number(ms); Date.now() < end; );
 };
+if (process.env.LIGHT_TEST_SPIN_IMPORT) spinFor(process.env.LIGHT_TEST_SPIN_IMPORT);
 
 export default function spinner(pi) {
   if (process.env.LIGHT_TEST_SPIN_HOOK === '1') createHook({ init() {} }).enable();
   if (process.env.LIGHT_TEST_SPIN_LOAD) spinFor(process.env.LIGHT_TEST_SPIN_LOAD);
+  if (process.env.LIGHT_TEST_SPIN_LOAD_IDLE)
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.env.LIGHT_TEST_SPIN_LOAD_IDLE));
   pi.on('input', async (event, ctx) => {
     if (event.text === 'spin-input') spinFor(60000);
     // A turn waiting on the user.

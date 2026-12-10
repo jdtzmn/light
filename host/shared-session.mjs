@@ -56,7 +56,11 @@ export default async function setup(als) {
   };
   const rebind = InteractiveMode.prototype.rebindCurrentSession;
   InteractiveMode.prototype.rebindCurrentSession = async function (...args) {
+    const state = als.getStore();
     const result = await rebind.apply(this, args);
+    // A /resume or /fork that finishes once the session has ended installs a manager end() never saw.
+    const manager = this.session?.sessionManager;
+    if (state?.ended && manager) manager.persist = false;
     reportRelaunch();
     return result;
   };

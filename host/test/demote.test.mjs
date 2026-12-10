@@ -40,15 +40,19 @@ async function setup(t, env) {
   t.after(() => sandbox.dispose());
   const host = await startSharedHost({ env });
   t.after(() => host.dispose());
-  const start = async (label, sessionEnv = {}) => {
+  const spawn = async (label, sessionEnv = {}) => {
     const slot = sandbox.session(label);
     const args = [...slot.args, '--extension', spinFixture];
     const tty = await host.spawn(label, { ...slot, env: { ...slot.env, ...sessionEnv }, args });
     t.after(() => tty.dispose());
-    await tty.waitForScreen(`${label} ready`, screen => has(screen, 'FIXTURE-READY'), { ms: 20000 });
     return Object.assign(tty, { slot, moves: watchMoves(host.socket, label, t) });
   };
-  return { host, start };
+  const start = async (label, sessionEnv) => {
+    const tty = await spawn(label, sessionEnv);
+    await tty.waitForScreen(`${label} ready`, screen => has(screen, 'FIXTURE-READY'), { ms: 20000 });
+    return tty;
+  };
+  return { host, spawn, start };
 }
 
 test('demotion: a session that froze others past the limit moves once nothing is typed', {
@@ -74,6 +78,9 @@ test('demotion: a session that froze others past the limit moves once nothing is
   assert.deepEqual(b.moves, []);
   assert.equal((await b.request('status')).ok, true);
   // Once the move is announced, a prompt submitted before lightd quits the session does not start a turn there.
+  await a.waitForScreen('input paused', screen =>
+    has(screen, 'moving this session to its own process; input is paused'),
+  );
   const before = a.slot.events().length;
   a.write('fixture fast after\r');
   await sleep(2000);
@@ -94,12 +101,35 @@ test('demotion: a stall that lasts STUCK_MS is cut off and the session moves', {
 });
 
 // Start-up's stalls are the same wherever a session runs, so moving it would not help (onStall in host/shared-host.mjs).
-test('demotion: a session stuck while it starts is not cut off unasked', { timeout: 120000 }, async t => {
-  const { host, start } = await setup(t, { LIGHT_TEST_STUCK_MS: '1000' });
-  const a = await start('a', { LIGHT_TEST_SPIN_LOAD: '6000' });
-  assert.match(host.stderr(), /could not cut off a stuck session: it is still starting; leaving it stuck/);
+// A heavy extension load on a loaded machine may take longer than STUCK_MS; it has LOAD_STUCK_MS (4 s here), counted
+// by CPU time as well, so a load waiting off the CPU (on the network, say) is not cut off at all.
+for (const [kind, ms] of [
+  ['spinning past STUCK_MS', { LIGHT_TEST_SPIN_LOAD: '3000' }],
+  ['waiting past LOAD_STUCK_MS', { LIGHT_TEST_SPIN_LOAD_IDLE: '6000' }],
+])
+  test(`demotion: an extension load ${kind} is not cut off unasked`, { timeout: 120000 }, async t => {
+    const { host, start } = await setup(t, { LIGHT_TEST_STUCK_MS: '1000' });
+    const a = await start('a', ms);
+    assert.match(host.stderr(), /event loop blocked [0-9]{4} ms/);
+    assert.doesNotMatch(host.stderr(), /cut off/);
+    assert.deepEqual(a.moves, []);
+    assert.equal((await a.request('status')).ok, true);
+  });
+
+// One that hangs as it loads would hang again wherever it reopened: it ends, and its neighbours carry on.
+test('demotion: an extension that hangs while it loads is cut off after LOAD_STUCK_MS, and its session ends', {
+  timeout: 120000,
+}, async t => {
+  const { host, spawn, start } = await setup(t, { LIGHT_TEST_STUCK_MS: '1000' });
+  const b = await start('b');
+  const a = await spawn('a', { LIGHT_TEST_SPIN_LOAD: '60000' });
+  assert.deepEqual(await a.waitForExit({ ms: 30000 }), { ok: true, exitCode: 1 });
+  assert.match(a.screen().rows.join(''), /light ended this session: \S*spin\.mjs hung while loading \(stuck for 4 s\)/);
+  assert.match(host.stderr(), /cut off session a, stuck in extension \S*spin\.mjs/);
   assert.deepEqual(a.moves, []);
-  assert.equal((await a.request('status')).ok, true);
+  assert.deepEqual(b.moves, []);
+  assert.equal((await b.request('status')).ok, true);
+  assert.ok(host.alive());
 });
 
 // Wall time a stall spent off the CPU (a slow disk, a loaded machine) does not make it stuck: past STUCK_MS and the

@@ -14,6 +14,9 @@ export const HARM_OTHERS = 9;
 // main-thread CPU time as well (host/stall-watch.mjs): on a loaded machine wall time overstates a stall.
 // Wall time alone measures harm: the stalls that hurt most, sync writes and Atomics.wait, use almost no CPU.
 export const STUCK_MS = Number(process.env.LIGHT_TEST_STUCK_MS) || 15 * 1000;
+// A session still starting may load for longer (a heavy extension on a loaded machine), but one stuck this long hangs
+// as it loads: it ends, as it would only hang again wherever it reopened.
+export const LOAD_STUCK_MS = 4 * STUCK_MS;
 
 // Adds `stall` ({at, ms, others, extension}: when it ended, how long, how many other sessions it froze, whose it
 // was) to a session's `window`, drops what has aged out of it, and returns why the session moves once the
@@ -30,6 +33,9 @@ export function harm(window, stall) {
 }
 
 const harmOf = stalls => stalls.reduce((sum, { ms, others }) => sum + ms * Math.min(others, HARM_OTHERS), 0);
+
+export const hungLoading = extension =>
+  `light ended this session: ${extension} hung while loading (stuck for ${Math.round(LOAD_STUCK_MS / 1000)} s)`;
 
 export const stuck = extension =>
   `light moved this session to its own process: ${extension ?? 'Pi'} was stuck for ${Math.round(STUCK_MS / 1000)} s, so its turn was stopped`;

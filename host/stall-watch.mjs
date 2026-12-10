@@ -78,7 +78,7 @@ setInterval(() => {
     stuck = tick;
     // Not stuck yet by its CPU time: looked at again a stall's length later.
     cut(null, reply => {
-      if (reply.early) [stuck, stuckAgain] = [undefined, performance.now() - since + stallMs];
+      if (reply.early) [stuck, stuckAgain] = [undefined, performance.now() - since + Math.max(stallMs, reply.again ?? 0)];
     });
   }
   // One sample in flight: a main thread blocked outside JavaScript would answer queued ones all at once.
@@ -259,11 +259,12 @@ export function watchStalls({ sample, onStall, onError, cutSocket, cut, stuckMs 
   globalThis[CUT] = (tick, ticket, target) => {
     if (tick !== Atomics.load(beat, 0) || Atomics.compareExchange(beat, 1, ticket, -ticket) !== ticket)
       return { stale: true };
-    if (target === null && Math.min(performance.now() - last, ((cpuTime() - cpu) / 1000) * STUCK_CPU) < stuckMs)
-      return { early: true };
+    const stalled = target === null ? Math.min(performance.now() - last, ((cpuTime() - cpu) / 1000) * STUCK_CPU) : 0;
+    if (stalled < stuckMs && target === null) return { early: true };
     const frames = callsites({ internal: true });
     const own = frames.filter(frame => !frame.file.startsWith('node:'));
-    const answer = cut({ target, frames, samples: [...samples, sample(own)] });
+    const answer = cut({ target, frames, samples: [...samples, sample(own)], ...(target === null && { stalled }) });
+    if (answer?.early) return answer;
     if (!answer?.cut) return answer;
     // Sent from inside the stuck code, as the last thing this hook runs: the termination lands at the interrupt check
     // this hook ran at, before the stuck code runs on (host/test/cut.test.mjs). Sent from the watchdog once this

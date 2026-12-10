@@ -23,7 +23,7 @@ import { endGroup, onLightdGone } from './lifeline.mjs';
 import { installSessionChdir, installSessionShims } from './session-shims.mjs';
 import { verdict, watchStalls } from './stall-watch.mjs';
 import { watchClosed } from './close-sentinel.mjs';
-import { STUCK_MS, harm, stuck } from './harm.mjs';
+import { LOAD_STUCK_MS, STUCK_MS, harm, hungLoading, stuck } from './harm.mjs';
 import { trackAsyncHooks } from './tracked-hooks.mjs';
 
 // Before Pi loads, so the hooks Pi and extensions enable are tracked for the cut-off.
@@ -336,6 +336,11 @@ function move(state, message, restart = false) {
   if (state.ended) return;
   state.announced = true;
   hostLog(`session ${state.id}: ${message}`);
+  // Its input stops here (attach), and lightd may take a moment to reopen it: say so in its own terminal.
+  output(
+    state,
+    `\r\nlight: ${restart ? 'restarting this session' : 'moving this session to its own process'}; input is paused\r\n`,
+  );
   const line = `${JSON.stringify({ move: { message, ...(restart && { restart }) } })}\n`;
   if (state.waiters.size === 0) return state.unsent.push(line);
   for (const socket of state.waiters) socket.write(line);
@@ -410,7 +415,8 @@ const nodeFrames = new Set([
 // or lock beyond the session's own objects with the termination may be dropped (prompt's restores a counter on the
 // session's AgentSession): the path from Pi's input loop to an extension command, and from a prompt to an input
 // handler (host/test/cut.test.mjs), and from Pi's quit to a session_shutdown handler, whose skipped dispose the
-// session's kill does (`light kill` in tests/harness/sessions.test.mjs).
+// session's kill does (`light kill` in tests/harness/sessions.test.mjs), and from loading an extension to its factory,
+// whose skipped catch would only discard the session's own half-loaded extension (host/test/demote.test.mjs).
 const piFrames = new Set([
   '@earendil-works/pi-coding-agent/dist/modes/interactive/interactive-mode.js run',
   '@earendil-works/pi-coding-agent/dist/core/agent-session.js prompt',
@@ -422,6 +428,8 @@ const piFrames = new Set([
   '@earendil-works/pi-coding-agent/dist/core/extensions/runner.js emitSessionShutdownEvent',
   '@earendil-works/pi-coding-agent/dist/core/agent-session-runtime.js dispose',
   '@earendil-works/pi-coding-agent/dist/core/extensions/loader.js registeredHandler',
+  '@earendil-works/pi-coding-agent/dist/core/extensions/loader.js initializeExtension',
+  '@earendil-works/pi-coding-agent/dist/core/extensions/loader.js loadExtension',
 ]);
 // The isolation code that serves the whole shard rather than one session: the transform requests and the replies
 // that go to other sessions' imports (transpile-cache.mjs), their prefetch, and the fallback transform that writes the
@@ -452,17 +460,19 @@ const WAITING_MS = Number(process.env.LIGHT_TEST_CUT_WAITING_MS) || 300000;
 
 // frames: the whole stack, innermost first, Node's frames included; an async frame (`async`) is a caller awaiting,
 // not on the stack. {cut: true} has the caller terminate the task at once (host/stall-watch.mjs).
-function cut({ target, frames, samples }) {
+// stalled: for a stall cut unasked, how long it has been stuck by min(wall, 2 × CPU) time (host/stall-watch.mjs).
+function cut({ target, frames, samples, stalled }) {
   const own = frames.filter(frame => !frame.file.startsWith('node:'));
   const state = current();
   const blamed = isolation.blame(own) ?? {};
   if (!state?.listeners || state.ended) return { refuse: 'the stall is outside any session' };
   const auto = target === null;
   if (auto) target = state.id;
-  // Unasked, only a started session's extension is cut off: Pi's own stalls and start-up's do not move a session
-  // either (onStall above), being the same wherever it runs.
+  // Unasked, only an extension is cut off: Pi's own stalls do not move a session either (onStall above), being the
+  // same wherever it runs, and one still starting is given LOAD_STUCK_MS.
   if (auto && !blamed.extension) return { refuse: 'it is stuck in Pi, not in an extension' };
-  if (auto && state.controller?.renderer === 'starting') return { refuse: 'it is still starting' };
+  const loading = auto && state.controller?.renderer === 'starting';
+  if (loading && stalled < LOAD_STUCK_MS) return { early: true, again: LOAD_STUCK_MS - stalled };
   if (state.id !== target) return { busy: state.id, ...(blamed.extension && { extension: blamed.extension }) };
   if (critical) return { refuse: 'the host is mid-request' };
   const blocking = frames.find(frame => !frame.async && !droppable(frame, target));
@@ -493,7 +503,7 @@ function cut({ target, frames, samples }) {
       });
     }
     // A turn of the loop later, every microtask checkpoint the canary could run in has.
-    setImmediate(() => setImmediate(() => cutOff(state, blamed, canary.ran, auto)));
+    setImmediate(() => setImmediate(() => cutOff(state, blamed, canary.ran, loading ? 'loading' : auto && 'stuck')));
   });
   return { cut: true };
 }
@@ -502,8 +512,12 @@ function cutOff(state, { extension, at }, queueRan, auto) {
   hostLog(
     `cut off session ${state.id}, stuck in ${extension ? `extension ${extension}` : 'Pi'}${at ? ` at ${at}` : ''}`,
   );
-  // Nobody asked to end it: it moves, as one that keeps freezing the others would.
-  if (auto) {
+  // Nobody asked to end it: it moves, as one that keeps freezing the others would, or ends if it hung as it loaded.
+  if (auto === 'loading') {
+    const message = hungLoading(extension);
+    hostLog(`session ${state.id}: ${message}`);
+    output(state, `\r\n${message}\r\n`);
+  } else if (auto) {
     move(state, stuck(extension));
     state.leaving = state.announced;
   }
@@ -694,7 +708,11 @@ function finish(state, code) {
     const roots = state.handle?.roots?.();
     try {
       als.run(state, () => state.handle?.end?.());
-    } catch {}
+    } catch (error) {
+      hostLog(
+        `session ${state.id}: ending it failed, and it may still write its session file: ${error?.stack ?? error}`,
+      );
+    }
     detachedChildren.close(state);
     apiProviders.close(state);
     closing.add(state.id);
