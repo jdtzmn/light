@@ -76,7 +76,7 @@ if [ "$version" != "$pinned" ]; then
   # LIGHT_*_HOST), so the binaries built here serve both.
   root=$work/light
   mkdir -p "$root"
-  rsync -a --exclude node_modules --exclude artifacts host tests scripts "$root/"
+  rsync -a --exclude /host/node_modules --exclude /tests/harness/node_modules --exclude artifacts host tests scripts "$root/"
   ln -s "$repo/target" "$root/target"
   node -e 'const fs = require("fs"), [file, from, to] = process.argv.slice(1), text = fs.readFileSync(file, "utf8");
     if (!text.includes(from)) throw new Error(file + " has no " + from);
