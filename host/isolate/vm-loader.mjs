@@ -528,6 +528,20 @@ setDynamicImport(async (file, specifier) => {
 // Pi's jiti.import(path) resolves the path first: a package directory ("extensions": ["./"]) means its index.
 export const entryOf = extensionPath => fs.realpathSync(fileURLToPath(piJiti.esmResolve(extensionPath)));
 
+// Pi loads a session's extensions one after another, each load awaiting the last: left alone the whole chain (ten
+// extensions, 50-100 ms) runs before the event loop takes another turn, so on a shared shard the neighbours' input
+// and timers wait it out. A load that finds the thread busy for SLICE_MS since it last gave a turn yields one first,
+// so the longest stall is one extension's load. Order and results are untouched. Captured before the session ledger
+// and session globals wrap the timers, as in prefetch.mjs.
+const { setImmediate } = globalThis;
+const SLICE_MS = 8;
+let sliceStart = performance.now();
+async function sliced() {
+  if (performance.now() - sliceStart < SLICE_MS) return;
+  await new Promise(resolve => setImmediate(resolve));
+  sliceStart = performance.now();
+}
+
 // Step 1 of Pi's loader, per session: path -> factory (loader.js loadExtensionModule: jiti.import(path, { default: true })),
 // with Pi's factory cache kept per session: cached loads (a cacheToken) hit until the session clears it or its cwd changes.
 export async function loadFactory(sid, extensionPath, cacheToken) {
@@ -538,6 +552,12 @@ export async function loadFactory(sid, extensionPath, cacheToken) {
   }
   const cached = cacheToken && S.factories.get(extensionPath);
   if (cached) return cached;
+  await sliced();
+  // A session closed meanwhile loads nothing more: its registry is gone, and the load would make it again.
+  if (sessions.get(sid) !== S)
+    throw Object.assign(new Error(`session closed before ${extensionPath} was loaded`), {
+      code: 'ERR_LIGHT_SESSION_CLOSED',
+    });
   const file = entryOf(extensionPath);
   const rec = await importFile(S, file, undefined, new Map());
   const exports = rec.module.exports;
