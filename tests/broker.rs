@@ -1725,24 +1725,36 @@ fn create_waiting(daemon: &Daemon) -> Conn {
 fn shard_reporting_progress_may_start_slower_than_the_start_timeout() {
     let cold = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/stub-shared-cold.mjs");
     let started = Instant::now();
-    let daemon = Daemon::start_with("shared", &[("LIGHT_SHARED_HOST", cold.to_str().unwrap())]);
-    // The spare shard reports its session program's loads for 12 s, then listens.
+    let daemon = Daemon::start_with(
+        "shared",
+        &[
+            ("LIGHT_SHARED_HOST", cold.to_str().unwrap()),
+            ("LIGHT_TEST_START_TIMEOUT_MS", "2000"),
+        ],
+    );
+    // The spare shard reports its session program's loads for 4 s, twice the start timeout, then listens.
     create_waiting(&daemon).output_until(b"ready ");
-    assert!(started.elapsed() > Duration::from_secs(12), "{:?}", started.elapsed());
+    assert!(started.elapsed() > Duration::from_secs(4), "{:?}", started.elapsed());
 }
 
 #[test]
 fn silent_shard_is_reported_after_the_start_timeout() {
     let silent = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/silent-shard.mjs");
-    let daemon = Daemon::start_with("worker", &[("LIGHT_WORKER_HOST", silent.to_str().unwrap())]);
+    let daemon = Daemon::start_with(
+        "worker",
+        &[
+            ("LIGHT_WORKER_HOST", silent.to_str().unwrap()),
+            ("LIGHT_TEST_START_TIMEOUT_MS", "2000"),
+        ],
+    );
     let started = Instant::now();
     let mut conn = create_waiting(&daemon);
     conn.output_until(b"light: could not launch Pi host: worker host did not start");
     assert_eq!(conn.next_control()["op"], "exit");
-    // START_TIMEOUT is 10 s; the rest is a margin for a loaded machine.
+    // The start timeout is 2 s here; the rest is a margin for a loaded machine.
     let elapsed = started.elapsed();
     assert!(
-        elapsed > Duration::from_secs(9) && elapsed < Duration::from_secs(20),
+        elapsed > Duration::from_secs(1) && elapsed < Duration::from_secs(10),
         "{elapsed:?}"
     );
 }
@@ -1780,7 +1792,13 @@ fn shards_run_the_real_node_behind_a_launcher_shim() {
 #[test]
 fn a_shard_that_cannot_start_names_its_model_and_the_log() {
     let silent = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/silent-shard.mjs");
-    let daemon = Daemon::start_with("shared", &[("LIGHT_SHARED_HOST", silent.to_str().unwrap())]);
+    let daemon = Daemon::start_with(
+        "shared",
+        &[
+            ("LIGHT_SHARED_HOST", silent.to_str().unwrap()),
+            ("LIGHT_TEST_START_TIMEOUT_MS", "1000"),
+        ],
+    );
     create_waiting(&daemon).output_until(b"light: could not launch Pi host: shared host did not start; see lightd.log");
 }
 

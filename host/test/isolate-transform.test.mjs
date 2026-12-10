@@ -18,6 +18,7 @@ const env = (cacheDir, imports) => ({
   ...process.env,
   NODE_OPTIONS: '',
   LIGHT_VM_CACHE: cacheDir,
+  LIGHT_TEST_TRANSFORM_IDLE_MS: '1000', // the probe waits for the transform process to exit on this
   PROBE_IMPORT: imports ? '1' : '',
 });
 
@@ -65,8 +66,10 @@ const entries = cacheDir =>
 
 test('a cold transform leaves the host as small as a warm load, and the transform process exits when idle', () => {
   const cacheDir = cache('cold');
-  const cold = run(cacheDir, [types]);
-  const warm = run(cacheDir, [types]);
+  // The footprint is read PROBE_SETTLE_MS after the transform process has gone, for V8's memory reducer.
+  const settle = { PROBE_SETTLE_MS: '3000' };
+  const cold = run(cacheDir, [types], settle);
+  const warm = run(cacheDir, [types], settle);
   assert.equal(cold.busy.length, 1, 'the transform ran in a child process');
   assert.deepEqual(cold.idle, [], 'the transform process exited once idle');
   assert.deepEqual(warm.busy, [], 'a warm cache starts no transform process');

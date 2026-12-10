@@ -4,7 +4,8 @@
 // the host thread posted to the relay, the loads that failed and the order the cache entries were written in, as
 // JSON. With PROBE_IMPORT, PROBE_REQUIRE_LAST=1 requires the last file once the others' imports are queued, and
 // PROBE_STOP_RELAY=1 stops the relay worker once a transform process runs. PROBE_CHILD_NODE_OPTIONS becomes the
-// host's NODE_OPTIONS, which the transform process inherits.
+// host's NODE_OPTIONS, which the transform process inherits. PROBE_SETTLE_MS waits that long after the transform
+// process exits, before memory is read.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -67,8 +68,11 @@ if (process.env.PROBE_IMPORT) {
     }
     busy.push(...children().filter(pid => !busy.includes(pid)));
   }
-// The relay and its child stop 5 s after the last miss (IDLE_MS); leave time for the exit and V8's memory reducer.
-await new Promise(resolve => setTimeout(resolve, 8000));
+// The relay and its child stop IDLE_MS after the last miss: wait for them, then PROBE_SETTLE_MS for V8's memory reducer.
+// A relay stopped by PROBE_STOP_RELAY leaves its transform process running, so there is nothing to wait for.
+for (let waited = 0; !process.env.PROBE_STOP_RELAY && children().length && waited < 10_000; waited += 50)
+  await new Promise(resolve => setTimeout(resolve, 50));
+await new Promise(resolve => setTimeout(resolve, Number(process.env.PROBE_SETTLE_MS) || 0));
 globalThis.gc();
 globalThis.gc();
 let footprint;

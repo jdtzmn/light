@@ -90,7 +90,11 @@ jobs:
         working-directory: tests/harness
       - run: npm ci
         working-directory: host
+      # The broker tests mostly wait on sleeps and sockets, so more threads than the runner's 2 cores cut the wall
+      # time. 4, not more: the real-Pi tests have 10 s waits, and oversubscribing the runner would make them flaky.
       - run: cargo test --locked
+        env:
+          RUST_TEST_THREADS: 4
       - run: npm test
         working-directory: host
       # Real Pi through light (cargo test built it) and stock pi: where sessions live, -c/-r/--session, one writer.
