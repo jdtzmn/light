@@ -173,6 +173,9 @@ fs.writeFileSync(
 );
 const closing = load('C', cold);
 while (!vmLoader.liveSessions().includes('C')) await new Promise(resolve => setImmediate(resolve));
+// A load first gives the event loop a turn when it has run long (vm-loader.mjs, sliced()): let that pass, so it is the
+// cold transform the session closes during.
+for (let turn = 0; turn < 2; turn++) await new Promise(resolve => setImmediate(resolve));
 isolation.closeSession('C', keyOf('C'));
 out.closedDuringLoad = {
   errors: (await closing).errors,
