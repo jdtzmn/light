@@ -8,8 +8,10 @@
 //
 // The accessors are not configurable, so nothing can swap one back for a process-wide data property; the
 // Object.defineProperty and Object.defineProperties that would throw on them throw an explanation instead.
-// Known gaps: classes and objects a module keeps private, exported Maps, Sets and arrays, the own fields of exported
-// instances, and new keys added to an exported object.
+// Known gaps, which stay process-wide: new keys added to a shared object (by assignment or Object.defineProperty),
+// what is put inside shared collections (exported Maps, Sets and arrays) and in the own fields of exported instances,
+// and classes and objects a module keeps private. A closed session they keep reachable is caught by the close
+// sentinel (host/close-sentinel.mjs), which retires the host.
 import { registerHooks } from 'node:module';
 import util from 'node:util';
 import { sessionOf } from './context.mjs';
