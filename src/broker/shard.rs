@@ -94,6 +94,12 @@ impl Shard {
         if let Some(dir) = crate::vm_cache_dir() {
             command.env("LIGHT_VM_CACHE", dir);
         }
+        // Shorten when a session moves to its own process (host/harm.mjs), for tests.
+        for key in ["LIGHT_TEST_HARM_LIMIT", "LIGHT_TEST_STUCK_MS"] {
+            if let Some(value) = std::env::var_os(key) {
+                command.env(key, value);
+            }
+        }
         // Both ends are close-on-exec, so only this shard inherits the read end and no other process the write end.
         // macOS sets that flag just after pipe(), so lightd must keep spawning from its main thread only.
         let (reader, lifeline) = io::pipe()?;
@@ -176,6 +182,11 @@ impl Shard {
 
     pub fn retiring(&self) -> bool {
         self.retiring.load(Ordering::Relaxed)
+    }
+
+    /// Takes no new sessions from now on, as when the host asks to retire.
+    pub fn retire(&self) {
+        self.retiring.store(true, Ordering::Relaxed);
     }
 
     pub fn pid(&self) -> u32 {
@@ -311,6 +322,16 @@ fn handshake(control: &Path, id: &str, request: &Value, deadline: Instant, model
             if host::warn(&value) {
                 continue;
             }
+            if let Some(message) = value["move"]["message"].as_str() {
+                let to = Move {
+                    message: message.into(),
+                    restart: value["move"]["restart"] == true,
+                };
+                if sender.send(Event::Move(to)).is_err() {
+                    break;
+                }
+                continue;
+            }
             let event = match (&value["relaunch"], value["exitCode"].as_i64()) {
                 (Value::Object(relaunch), _) => match (
                     relaunch.get("session").and_then(Value::as_str),
@@ -319,8 +340,8 @@ fn handshake(control: &Path, id: &str, request: &Value, deadline: Instant, model
                     (Some(session), Ok(args)) => Event::Relaunch(session.into(), args),
                     _ => continue,
                 },
-                (_, Some(code)) => Event::Exit(code as i32),
-                _ => Event::Exit(1),
+                (_, Some(code)) => Event::Exit(code as i32, value["moved"] == true),
+                _ => Event::Exit(1, false),
             };
             if sender.send(event).is_err() {
                 break;
@@ -333,7 +354,9 @@ fn handshake(control: &Path, id: &str, request: &Value, deadline: Instant, model
         progress,
         relaunch: None,
         claims: Vec::new(),
+        moving: None,
         exit: None,
+        left: false,
     })
 }
 
@@ -354,10 +377,21 @@ fn cut_socket(control: &Path) -> PathBuf {
     path.into()
 }
 
+/// A host's ask to reopen a session elsewhere from its session file, once lightd has ended it there.
+pub(super) struct Move {
+    /// What the session's terminal shows once it is reopened.
+    pub message: String,
+    /// Into a shard that takes sessions, as it was, rather than into its own process: the host lost work the
+    /// session was waiting on (host/shared-host.mjs, cutOff), and retires.
+    pub restart: bool,
+}
+
 enum Event {
     Relaunch(PathBuf, Vec<String>),
     Claim(host::Claim),
-    Exit(i32),
+    Move(Move),
+    /// The exit code, and whether the session ended for the move it asked for.
+    Exit(i32, bool),
 }
 
 /// One session in a shard: its terminal connection and what its host reported about it.
@@ -369,7 +403,11 @@ pub(super) struct Remote {
     /// The session file and argv that resume this session, once Pi has one.
     pub relaunch: Option<(PathBuf, Vec<String>)>,
     claims: Vec<host::Claim>,
+    /// The move the host asks for (host/harm.mjs, host/shared-host.mjs), until taken.
+    moving: Option<Move>,
     exit: Option<i32>,
+    /// It ended for the move it asked for (lightd ended it, or a cut-off did), not by itself.
+    pub left: bool,
 }
 
 impl Remote {
@@ -379,7 +417,8 @@ impl Remote {
             match self.events.try_recv() {
                 Ok(Event::Relaunch(session, args)) => self.relaunch = Some((session, args)),
                 Ok(Event::Claim(claim)) => self.claims.push(claim),
-                Ok(Event::Exit(code)) => self.exit = Some(code),
+                Ok(Event::Move(message)) => self.moving = Some(message),
+                Ok(Event::Exit(code, left)) => (self.exit, self.left) = (Some(code), left),
                 // A lost wait means the shard died; its sessions are relaunched, not exited.
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
             }
@@ -391,6 +430,12 @@ impl Remote {
     pub fn claims(&mut self) -> Vec<host::Claim> {
         self.exit_code();
         std::mem::take(&mut self.claims)
+    }
+
+    /// The move the host asks for, once, if it has since last asked.
+    pub fn moving(&mut self) -> Option<Move> {
+        self.exit_code();
+        self.moving.take()
     }
 
     /// The relaunch argv, if the session has a file on disk to resume from.

@@ -56,7 +56,11 @@ export default async function setup(als) {
   };
   const rebind = InteractiveMode.prototype.rebindCurrentSession;
   InteractiveMode.prototype.rebindCurrentSession = async function (...args) {
+    const state = als.getStore();
     const result = await rebind.apply(this, args);
+    // A /resume or /fork that finishes once the session has ended installs a manager end() never saw.
+    const manager = this.session?.sessionManager;
+    if (state?.ended && manager) manager.persist = false;
     reportRelaunch();
     return result;
   };
@@ -73,6 +77,7 @@ export default async function setup(als) {
     state.controller = new HostController();
     if (state.claim && checked) state.controller.claims = new SessionClaims(state.claim, state.controller);
     state.controller.progress = state.progress;
+    if (state.notice) state.controller.notices.push(state.notice);
     live.add(state);
     setupCli();
     // main() returns only for one-shot modes (print, --help); interactive sessions leave via process.exit.
@@ -96,6 +101,21 @@ export default async function setup(als) {
         events: state.controller.progressed,
         waiting: state.controller.toolsRunning > 0 || state.controller.awaitingModel || state.controller.compacting,
       }),
+      // Whether the session is between turns, with nothing to lose by moving it: no run, compaction or dialog,
+      // no queued message, and nothing typed.
+      boundary() {
+        const { mode } = state.controller;
+        const session = mode?.session;
+        return (
+          state.controller.renderer !== 'starting' &&
+          ['idle', 'error'].includes(state.controller.status().activity) &&
+          !session.isStreaming &&
+          !session.isCompacting &&
+          session.pendingMessageCount === 0 &&
+          mode.editor === mode.defaultEditor &&
+          mode.editor.getText() === ''
+        );
+      },
       // Forced end: stop the terminal and the agent without Pi's shutdown (no session_shutdown).
       kill() {
         const mode = state.controller.mode;
@@ -112,6 +132,10 @@ export default async function setup(als) {
       // Pi's runtime host holds callbacks into the ended view; drop them so it can be collected.
       end() {
         live.delete(state);
+        // Work it left pending may still finish, a hung neighbour's late hook say, while lightd reopens its file in
+        // another host after a move or restart: it appends nothing more to it (Pi's SessionManager checks persist).
+        const manager = state.controller.mode?.session?.sessionManager;
+        if (manager) manager.persist = false;
         const host = state.controller.mode?.runtimeHost;
         host?.setRebindSession(undefined);
         host?.setBeforeSessionInvalidate(undefined);

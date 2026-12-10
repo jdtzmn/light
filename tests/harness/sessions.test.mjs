@@ -414,3 +414,45 @@ for (const hostModel of models) {
     assert.deepEqual(prompts(file), ['fixture fast One', 'fixture fast Two', 'fixture fast Four']);
   });
 }
+
+// A shared session stuck in its extension for LIGHT_TEST_STUCK_MS is cut off and resumes in its own Pi host, in the
+// same terminal (host/harm.mjs, relocate in src/broker.rs).
+if (models.includes('shared'))
+  test('shared: a session stuck in its extension moves to its own process and carries on', async t => {
+    const spin = join(repo, 'host/test/fixtures/spin.mjs');
+    const w = world(t, 'shared', { LIGHT_TEST_STUCK_MS: '2000' });
+    const neighbour = w.light([]);
+    await say(neighbour, 'Ten');
+    const tty = w.light(['--extension', spin]);
+    await say(tty, 'Eleven');
+    const [{ hostPid: shard }, { id, hostPid }] = await w.list();
+    assert.equal(hostPid, shard);
+    await typeAndSubmit(tty, '/spin sync');
+    // The notice names the extension's full path, so it wraps where that path's length puts it: read it as one line.
+    await tty.waitForScreen(
+      'the move notice',
+      screen =>
+        /light moved this session to its own process: \S*spin\.mjs was stuck for 2 s, so its turn was stopped/.test(
+          screen.rows.map(row => row.trim()).join(' '),
+        ),
+      slow,
+    );
+    await shows(tty, 'Eleven-complete');
+    const [kept, moved] = await w.list();
+    assert.equal(moved.id, id);
+    assert.notEqual(moved.hostPid, hostPid);
+    assert.match(moved.moved, /spin\.mjs was stuck for 2 s/);
+    // The neighbour stays in the shard and is told nothing.
+    assert.equal(kept.hostPid, shard);
+    assert.ok(!kept.moved);
+    await say(neighbour, 'Thirteen');
+    assert.ok(!neighbour.screen().rows.some(row => row.includes('moved')));
+    await say(tty, 'Twelve');
+    await quit(tty);
+    await quit(neighbour);
+    const files = w.files().map(prompts);
+    assert.deepEqual(files.sort(), [
+      ['fixture fast Eleven', 'fixture fast Twelve'],
+      ['fixture fast Ten', 'fixture fast Thirteen'],
+    ]);
+  });

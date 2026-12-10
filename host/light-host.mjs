@@ -10,6 +10,9 @@ if (control) {
   const { PATCHES } = await import('./pi-patches.mjs');
   const { HostController } = await import('./controller.mjs');
   const controller = new HostController();
+  // Set by lightd for a session it moved out of a shared host, shown once Pi draws; Pi's children do not inherit it.
+  if (process.env.LIGHT_HOST_NOTICE) controller.notices.push(process.env.LIGHT_HOST_NOTICE);
+  delete process.env.LIGHT_HOST_NOTICE;
   const patched = installBundleImporter(file => controller.loading(file));
   // Same chunk as the CLI's main, so wrapping its prototype sees the instance main() creates.
   const pi = await import(`${bundle}index.js`);

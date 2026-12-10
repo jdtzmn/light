@@ -39,6 +39,7 @@ export default function setup() {
       const loads = process.env.STUB_PROGRESS?.split(',') ?? [];
       for (const [i, name] of loads.entries()) session.progress({ index: i + 1, name });
       if (!loads.length) say(`ready ${size()} argv=${JSON.stringify(argv)}`);
+      if (session.notice) say(`notice ${session.notice}`);
       if (fs.existsSync(transcript))
         say(`history ${JSON.stringify(fs.readFileSync(transcript, 'utf8').split('\n').filter(Boolean))}`);
     };
@@ -81,6 +82,15 @@ export default function setup() {
           const end = Date.now() + Number(arg);
           while (Date.now() < end);
           say('spun');
+        } else if (command === 'move') session.move(`light moved this session to its own process: ${arg}`);
+        // Asks to move, then ends by itself before lightd can quit it.
+        else if (command === 'move-exit') {
+          session.move('light moved this session to its own process: leaving');
+          process.exit(Number(arg));
+        } else if (command === 'restart') session.restart(`light restarted this session: ${arg}`);
+        else if (command === 'restart-exit') {
+          session.restart('light restarted this session: leaving');
+          process.exit(Number(arg));
         } else if (command === 'flood') say(`${'x'.repeat(Number(arg))}<flood-end>`);
         else if (command === 'tick') {
           for (let n = 1; n <= Number(arg); n++) setTimeout(() => say(`tick ${n}`), n * 100);
@@ -133,6 +143,7 @@ export default function setup() {
           Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
         }
         if (op === 'quit' && !process.env.STUB_IGNORE_QUIT) setImmediate(() => process.exit(0));
+        else if (op === 'quit') say('quit ignored');
         return { ok: true, renderer: state.renderer, activity: state.activity, reason: `stub ${op}` };
       },
     };
