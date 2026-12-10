@@ -5,7 +5,7 @@ use light::broker::PI_VALUE_FLAGS;
 use std::ffi::{OsStr, OsString};
 
 /// Light's verbs; any other first argument belongs to Pi.
-const VERBS: [&str; 5] = ["ls", "kill", "nap", "wake", "status"];
+const VERBS: [&str; 6] = ["ls", "kill", "nap", "wake", "status", "reload"];
 /// Verbs gone with detaching (#88), still reserved so that `light attach` does not start a session with that prompt.
 const REMOVED: [&str; 2] = ["attach", "detach"];
 /// Pi's own subcommands, which never start an interactive session.
@@ -66,6 +66,8 @@ pub(super) enum Verb {
     Wake { session: String },
     /// Print one session's status as JSON
     Status { session: String },
+    /// Apply host.* config changes to the running lightd, for the sessions and hosts it starts next
+    Reload,
 }
 
 #[derive(Debug, PartialEq)]

@@ -82,12 +82,99 @@ fn run() -> io::Result<u8> {
             print_table(&sessions);
             return Ok(0);
         }
+        Route::Verb(Verb::Reload) => return reload(),
         Route::Verb(Verb::Kill { session }) => ("kill", session),
         Route::Verb(Verb::Nap { session }) => ("nap", session),
         Route::Verb(Verb::Wake { session }) => ("wake", session),
         Route::Verb(Verb::Status { session }) => ("status", session),
     };
     print_json(&control(op, &session)?)
+}
+
+/// Sends lightd the daemon-wide settings a fresh launch from here would start it with, and says what changed.
+fn reload() -> io::Result<u8> {
+    let config = Config::load(&env::current_dir()?)?;
+    for warning in &config.warnings {
+        eprintln!("light: {warning}");
+    }
+    let settings = config.daemon()?;
+    let request = json!({"op":"reload", "model":settings.model, "sessionsPerHost":settings.sessions_per_host,
+        "workerHeapMb":settings.worker_heap_mb});
+    // Only this release's lightd: settings are per daemon, and another release's has its own socket.
+    let reply = daemons::hello(&socket_path()?, false, daemons::TIMEOUT).and_then(|(mut socket, _)| {
+        let reply = daemons::ask(&mut socket, &request)?;
+        expect(reply, "reload")
+    });
+    let reply = match reply {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            println!("lightd is not running; nothing to reload (settings are read when it starts)");
+            return Ok(0);
+        }
+        // A lightd from before reload existed answers like this to any operation it lacks.
+        Err(error) if error.to_string().contains("unknown light operation") => {
+            return Err(io::Error::other(
+                "lightd is too old to reload; stop it with `pkill -x lightd` (its sessions quit as with /quit)",
+            ));
+        }
+        reply => reply?,
+    };
+    let lines = reload_lines(&reply);
+    if lines.is_empty() {
+        println!("lightd: settings unchanged");
+    }
+    for line in lines {
+        println!("{line}");
+    }
+    Ok(0)
+}
+
+/// One line per setting lightd changed, with where the change applies.
+fn reload_lines(reply: &Value) -> Vec<String> {
+    let change = |key: &str| {
+        let pair = reply["changed"][key].as_array()?;
+        let show = |value: &Value| match value {
+            Value::Null => "default".into(),
+            value => value.as_str().map_or_else(|| value.to_string(), str::to_owned),
+        };
+        Some((show(&pair[0]), show(&pair[1])))
+    };
+    let mut lines = Vec::new();
+    if let Some((from, to)) = change("model") {
+        let stay: Vec<String> = reply["left"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(model, count)| {
+                let count = count.as_u64()?;
+                Some(format!(
+                    "{count} session{} on {model} hosts",
+                    if count == 1 { " stays" } else { "s stay" }
+                ))
+            })
+            .collect();
+        let stay = if stay.is_empty() {
+            String::new()
+        } else {
+            format!("; {}", stay.join(", "))
+        };
+        lines.push(format!(
+            "lightd: host.model {from} → {to} (applies to new sessions{stay})"
+        ));
+    }
+    if let Some((from, to)) = change("sessionsPerHost") {
+        lines.push(format!(
+            "lightd: host.sessionsPerShard {from} → {to} (applies to new hosts)"
+        ));
+    }
+    if let Some((from, to)) = change("workerHeapMb") {
+        lines.push(format!(
+            "lightd: host.workerHeapMb {from} → {to} (applies to new worker hosts)"
+        ));
+    }
+    if let Some(warning) = reply["spare"].as_str() {
+        lines.push(format!("lightd: warning: {warning}; see lightd.log"));
+    }
+    lines
 }
 
 fn version() -> io::Result<u8> {
@@ -305,7 +392,7 @@ fn create(request: &Value, spinner: &mut Spinner<TtyWriter>, config: &Config) ->
             spinner.clear();
             // lightd takes its settings from whichever `light` started it.
             eprintln!(
-                "light: lightd is running {}; its settings apply when it next starts",
+                "light: lightd is running {}; run light reload to apply",
                 differences.join(" and ")
             );
         }

@@ -779,3 +779,150 @@ fn a_bad_config_stops_light_before_it_connects() {
     broker.listener.set_nonblocking(true).unwrap();
     assert_eq!(broker.listener.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
 }
+
+/// `light reload` against a fake lightd that answers with `reply`; returns the request it got and the output.
+fn reload_against(broker: &Broker, env: &[(&str, &str)], reply: Value) -> (Value, Output) {
+    let client = Client::spawn(
+        broker
+            .client(&["reload"])
+            .env("HOME", &broker.dir)
+            .envs(env.iter().copied()),
+    );
+    let (mut socket, request) = broker.request();
+    send(&mut socket, reply);
+    (request, client.finish())
+}
+
+#[test]
+fn reload_sends_the_resolved_settings_and_says_what_changed() {
+    let broker = Broker::fixture();
+    write_config(
+        broker.dir.join(".config/light/config.json"),
+        r#"{"host":{"model":"worker","sessionsPerShard":3,"workerHeapMb":512}}"#,
+    );
+    write_config(broker.dir.join(".light/config.json"), r#"{"host":{"model":"shared"}}"#);
+    // The environment beats the user file; the project file cannot set a daemon-wide key.
+    let (request, output) = reload_against(
+        &broker,
+        &[("LIGHT_SESSIONS_PER_HOST", "9")],
+        json!({"op":"reload", "changed":{"model":["shared", "worker"], "sessionsPerHost":[10, 9], "workerHeapMb":[null, 512]},
+            "left":{"shared":12}}),
+    );
+    assert_eq!(
+        request,
+        json!({"op":"reload", "model":"worker", "sessionsPerHost":9, "workerHeapMb":512})
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        stdout,
+        "lightd: host.model shared → worker (applies to new sessions; 12 sessions stay on shared hosts)\n\
+         lightd: host.sessionsPerShard 10 → 9 (applies to new hosts)\n\
+         lightd: host.workerHeapMb default → 512 (applies to new worker hosts)\n"
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains(".light/config.json: host.model is ignored"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    code(output, 0);
+}
+
+#[test]
+fn reload_with_no_defaults_asks_for_the_defaults_and_reports_no_change() {
+    let broker = Broker::fixture();
+    let (request, output) = reload_against(&broker, &[], json!({"op":"reload", "changed":{}, "left":{}}));
+    assert_eq!(
+        request,
+        json!({"op":"reload", "model":"dedicated", "sessionsPerHost":5, "workerHeapMb":null})
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "lightd: settings unchanged\n");
+    code(output, 0);
+}
+
+#[test]
+fn reload_without_a_lightd_says_so_and_starts_nothing() {
+    let broker = Broker::fixture();
+    let missing = broker.dir.join("none/s");
+    let mut command = broker.client(&["reload"]);
+    command.env("LIGHT_SOCKET", &missing).env("HOME", &broker.dir);
+    DirBuilder::new().mode(0o700).create(broker.dir.join("none")).unwrap();
+    let output = Client::spawn(&mut command).finish();
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "lightd is not running; nothing to reload (settings are read when it starts)\n"
+    );
+    assert!(!missing.exists());
+    code(output, 0);
+}
+
+#[test]
+fn reload_with_a_bad_config_fails_before_connecting() {
+    let broker = Broker::fixture();
+    for (env, message) in [
+        (&[][..], "host.model must be dedicated, worker or shared"),
+        (
+            &[("LIGHT_HOST_MODEL", "worker"), ("LIGHT_WORKER_HEAP_MB", "big")][..],
+            "LIGHT_WORKER_HEAP_MB must be a positive integer",
+        ),
+    ] {
+        write_config(
+            broker.dir.join(".config/light/config.json"),
+            if env.is_empty() {
+                r#"{"host":{"model":"mixed"}}"#
+            } else {
+                "{}"
+            },
+        );
+        let output = Client::spawn(
+            broker
+                .client(&["reload"])
+                .env("HOME", &broker.dir)
+                .envs(env.iter().copied()),
+        )
+        .finish();
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(message),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.stdout.is_empty());
+        code(output, 1);
+    }
+    broker.listener.set_nonblocking(true).unwrap();
+    assert_eq!(broker.listener.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+}
+
+#[test]
+fn reload_says_when_the_spare_host_did_not_start() {
+    let broker = Broker::fixture();
+    let (_, output) = reload_against(
+        &broker,
+        &[],
+        json!({"op":"reload", "changed":{}, "left":{}, "spare":"spare host did not start: out of memory"}),
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "lightd: warning: spare host did not start: out of memory; see lightd.log\n"
+    );
+    code(output, 0);
+}
+
+#[test]
+fn reload_against_a_lightd_that_predates_it_says_to_restart() {
+    let broker = Broker::fixture();
+    let (_, output) = reload_against(&broker, &[], json!({"op":"error", "message":"unknown light operation"}));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("lightd is too old to reload"));
+    code(output, 1);
+}
+
+#[test]
+fn the_mismatch_warning_points_to_reload() {
+    let broker = Broker::fixture();
+    let stderr = new_against_lightd(&broker, "worker", 5, &[("LIGHT_HOST_MODEL", "shared")]);
+    assert!(
+        stderr.contains(
+            "lightd is running worker hosts, not shared (host.model, LIGHT_HOST_MODEL); run light reload to apply"
+        ),
+        "{stderr}"
+    );
+}
