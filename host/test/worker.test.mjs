@@ -22,8 +22,9 @@ async function started(after, host, id, slot) {
 }
 
 // A napped worker must send nothing; anything sent would land on the client's screen behind Pi's back.
+// The host sends the nap's terminal restore before its reply, so it has been read once this turn's I/O is done.
 async function silentWhile(tty, action) {
-  await new Promise(resolve => setTimeout(resolve, 100));
+  await new Promise(resolve => setImmediate(resolve));
   const before = tty.output();
   await action();
   assert.equal(tty.output(), before, 'napped worker wrote to its terminal');

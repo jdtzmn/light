@@ -114,7 +114,7 @@ export class HostController {
     return { ...this.status(), ok: false, reason };
   }
 
-  nap() {
+  async nap() {
     const mode = this.mode;
     if (this.renderer === 'napped') return this.status();
     if (this.renderer !== 'awake') return this.refuse('renderer is starting');
@@ -129,6 +129,8 @@ export class HostController {
     // Collect once the current render and event stacks have unwound, so the old view is unreachable.
     // A plain gc() frees the heap but V8 keeps the pages; last-resort compacts and returns them.
     setTimeout(() => collect({ type: 'major', execution: 'sync', flavor: 'last-resort' }), 0);
+    // A worker's stdout reaches the host after a reply would, so reply once stop()'s restore has gone out.
+    await this.flushOutput();
     return this.status();
   }
 
@@ -215,6 +217,14 @@ export class HostController {
         return true;
       };
     }
+  }
+
+  // Resolves once the muted streams have written out what they took before the mute.
+  flushOutput() {
+    const streams = [process.stdout, process.stderr];
+    return Promise.all(
+      streams.map((stream, i) => new Promise(resolve => this.writes[i].call(stream, '', () => resolve()))),
+    );
   }
 
   restoreOutput() {
