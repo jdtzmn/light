@@ -333,8 +333,9 @@ const nodeFrames = new Set([
 ]);
 // Pi and what it loads are one instance for the whole shard, so only Pi's frames checked to skip no finally block
 // or lock beyond the session's own objects with the termination may be dropped (prompt's restores a counter on the
-// session's AgentSession), each tested in host/test/cut.test.mjs: the path from Pi's input loop to an extension
-// command, and from a prompt to an input handler.
+// session's AgentSession): the path from Pi's input loop to an extension command, and from a prompt to an input
+// handler (host/test/cut.test.mjs), and from Pi's quit to a session_shutdown handler, whose skipped dispose the
+// session's kill does (`light kill` in tests/harness/sessions.test.mjs).
 const piFrames = new Set([
   '@earendil-works/pi-coding-agent/dist/modes/interactive/interactive-mode.js run',
   '@earendil-works/pi-coding-agent/dist/core/agent-session.js prompt',
@@ -342,6 +343,9 @@ const piFrames = new Set([
   '@earendil-works/pi-coding-agent/dist/core/agent-session.js _preparePrompt',
   '@earendil-works/pi-coding-agent/dist/core/agent-session.js _runInputHandlers',
   '@earendil-works/pi-coding-agent/dist/core/extensions/runner.js emitInput',
+  '@earendil-works/pi-coding-agent/dist/core/extensions/runner.js emit',
+  '@earendil-works/pi-coding-agent/dist/core/extensions/runner.js emitSessionShutdownEvent',
+  '@earendil-works/pi-coding-agent/dist/core/agent-session-runtime.js dispose',
   '@earendil-works/pi-coding-agent/dist/core/extensions/loader.js registeredHandler',
 ]);
 // A frame the termination may drop: one of Node's or Pi's above, an isolation wrapper (whose state
