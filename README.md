@@ -113,7 +113,10 @@ The broker has no cap on sessions or clients. When it runs out of file descripto
 Upgrading Light leaves the older release's `lightd` running its sessions on that release's host files. The new
 `light` starts its own `lightd` beside it. `light ls`, `status` and `kill` cover the sessions of both,
 and session numbers never repeat between them. `light ls` adds a `RELEASE` column while sessions of another release run,
-and marks those of a `lightd` from 0.1.0-beta.2 or earlier `legacy`. Each `lightd` exits after its last session.
+and marks those of a `lightd` from 0.1.0-beta.2 or earlier `legacy`. A session file open in one release's session
+is refused to the other's, as within one release. A `legacy` `lightd` takes no part in that check, so while one runs,
+`light -c`, `--session` and `-r` warn that its sessions' files can be opened twice. Each `lightd` exits after its last
+session.
 
 If `light` says `lightd at … is from Light …`, `LIGHT_SOCKET` names a socket another release's `lightd` serves. Unset
 it, point it elsewhere, or stop that `lightd` with `pkill -x lightd` (this stops every release's): its sessions quit as

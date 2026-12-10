@@ -9,6 +9,8 @@ pub const VERSION: u64 = 2;
 /// What lightd answers a non-admin hello of another version; clients match its start, "expected hello version".
 pub const HELLO_REFUSED: &str = "expected hello version 2: this lightd is from another Light version; \
     use the light installed with it, or stop it with `pkill -x lightd` (its sessions quit as with /quit)";
+/// What a stopping lightd answers a create: it serves its ending sessions until they exit, and starts none.
+pub const STOPPING: &str = "lightd is stopping; start the session again once it has exited";
 /// The broker runs one host control per session at a time and refuses the rest with this message.
 pub const BUSY: &str = "host control is busy; retry";
 

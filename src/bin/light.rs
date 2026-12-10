@@ -62,6 +62,9 @@ fn run() -> io::Result<u8> {
             return Err(io::Error::new(error.kind(), format!("could not run Pi: {error}")));
         }
         Route::New(args) => {
+            if args.iter().any(|arg| opens_a_saved_session(&arg.to_string_lossy())) {
+                warn_of_unchecked_lightds();
+            }
             let request = launch(args)?;
             let config = Config::load(&env::current_dir()?)?;
             for warning in &config.warnings {
@@ -187,6 +190,26 @@ fn version() -> io::Result<u8> {
     Ok(0)
 }
 
+/// Pi's flags that open a session file that may already be open.
+fn opens_a_saved_session(arg: &str) -> bool {
+    matches!(arg, "-c" | "--continue" | "-r" | "--resume" | "--session") || arg.starts_with("--session=")
+}
+
+/// lightds from before releases shared session-file claims (#94) neither take part in them nor are checked by them.
+fn warn_of_unchecked_lightds() {
+    let Ok(own) = socket_path() else { return };
+    let siblings = daemons::siblings(&own);
+    let listed = daemons::each(&siblings, |socket| daemons::list(socket, daemons::TIMEOUT));
+    for (socket, listed) in siblings.iter().zip(listed) {
+        if let Ok((None, _)) = listed {
+            eprintln!(
+                "light: the lightd at {} is from an older Light release; a session file open there can be opened here too",
+                socket.display()
+            );
+        }
+    }
+}
+
 /// A running lightd, ours or another release's, and its sessions, each marked with that release.
 struct Daemon {
     socket: PathBuf,
@@ -199,16 +222,7 @@ struct Daemon {
 fn daemons() -> io::Result<Vec<Daemon>> {
     let own = socket_path()?;
     let sockets: Vec<PathBuf> = std::iter::once(own.clone()).chain(daemons::siblings(&own)).collect();
-    let listed: Vec<_> = std::thread::scope(|scope| {
-        let asked: Vec<_> = sockets
-            .iter()
-            .map(|socket| scope.spawn(|| daemons::list(socket, daemons::TIMEOUT)))
-            .collect();
-        asked
-            .into_iter()
-            .map(|thread| thread.join().expect("list thread"))
-            .collect()
-    });
+    let listed = daemons::each(&sockets, |socket| daemons::list(socket, daemons::TIMEOUT));
     let mut daemons = Vec::new();
     for (socket, listed) in sockets.into_iter().zip(listed) {
         let (release, mut sessions) = match listed {
@@ -400,6 +414,11 @@ fn create(request: &Value, spinner: &mut Spinner<TtyWriter>, config: &Config) ->
         // A create's reply waits for its host to start, which the spinner shows too.
         await_reply(&socket, spinner)?;
         let reply = wire::read_frame(&mut socket)?.ok_or_else(disconnected)?;
+        // Once the stopping lightd exits, the next try starts another.
+        if reply["message"] == wire::STOPPING && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        }
         return Ok((socket, expect(reply, "grant")?));
     }
 }

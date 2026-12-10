@@ -113,13 +113,22 @@ impl Socket {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
-        let listener = UnixListener::bind(&path)?;
+        // Bound under another name and moved into place once it is 0600: a light that finds the socket while it still
+        // has the umask's mode refuses it as not private.
+        let binding = path.with_extension("binding");
+        let _ = fs::remove_file(&binding);
+        let listener = UnixListener::bind(&binding)?;
+        if let Err(error) =
+            fs::set_permissions(&binding, Permissions::from_mode(0o600)).and_then(|()| fs::rename(&binding, &path))
+        {
+            let _ = fs::remove_file(&binding);
+            return Err(error);
+        }
         let socket = Self {
             listener,
             path,
             _lock: lock,
         };
-        fs::set_permissions(&socket.path, Permissions::from_mode(0o600))?;
         socket.listener.set_nonblocking(true)?;
         Ok(socket)
     }

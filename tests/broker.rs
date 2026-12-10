@@ -74,6 +74,60 @@ fn alive(pid: u64) -> bool {
     unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
 }
 
+/// Every process but this one whose arguments or environment mention `dir`: a test's lightds, hosts and clients,
+/// including the lightds that `light` starts, which no test holds a handle to. Exited ones show neither.
+fn mentioning(dir: &Path) -> Vec<u64> {
+    let needle = format!("{}/", dir.display());
+    #[cfg(target_os = "linux")]
+    let pids: Vec<u64> = fs::read_dir("/proc")
+        .unwrap()
+        .flatten()
+        .filter_map(|entry| {
+            let pid = entry.file_name().to_str()?.parse().ok()?;
+            let mentions = |file| {
+                fs::read(entry.path().join(file))
+                    .is_ok_and(|bytes| bytes.windows(needle.len()).any(|window| window == needle.as_bytes()))
+            };
+            (mentions("cmdline") || mentions("environ")).then_some(pid)
+        })
+        .collect();
+    // -E appends the environment of the user's own processes to the command.
+    #[cfg(target_os = "macos")]
+    let pids: Vec<u64> = {
+        let ps = Command::new("ps")
+            .args(["-axwwE", "-o", "pid=,command="])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&ps.stdout)
+            .lines()
+            .filter(|line| line.contains(&needle))
+            .filter_map(|line| line.split_whitespace().next()?.parse().ok())
+            .collect()
+    };
+    pids.into_iter()
+        .filter(|&pid| pid != u64::from(std::process::id()))
+        .collect()
+}
+
+/// Kills whatever still mentions `dir`, until nothing does: a `light` killed mid-start may have started a lightd.
+fn sweep(dir: &Path) {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let left = mentioning(dir);
+        if left.is_empty() {
+            return;
+        }
+        if Instant::now() >= deadline {
+            eprintln!("could not end processes of {}: {left:?}", dir.display());
+            return;
+        }
+        for pid in left {
+            unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 struct Daemon {
     dir: PathBuf,
     model: String,
@@ -331,6 +385,8 @@ impl Drop for Daemon {
             }
         }
         if !self.guest {
+            // Whatever the test left, failing or not, ends with the directory it runs in.
+            sweep(&self.dir);
             let _ = fs::remove_dir_all(&self.dir);
         }
     }
@@ -748,6 +804,48 @@ fn opening_a_session_open_elsewhere_is_refused(model: &str) {
     assert_ne!(second, id);
 }
 
+/// Starts a session on `daemon` that opens `file` as it starts, which `number` has open: it is told so and ends.
+fn refused_at_start(daemon: &Daemon, argv: Value, number: u64) {
+    let mut conn = daemon.connect();
+    conn.send(
+        json!({"op":"create", "cwd":daemon.dir.canonicalize().unwrap(), "env":{}, "argv":argv, "cols":80, "rows":24}),
+    );
+    assert_eq!(conn.next()["op"], "grant");
+    assert_eq!(
+        conn.next_control(),
+        json!({"op":"error", "message":format!("this session is already open in light session {number}")})
+    );
+}
+
+/// One writer per session file across releases (#94): each lightd refuses its sessions a file a session of the other
+/// has open, naming that session, whether they open it as they start (`-c`, `--session`) or later (`/resume`).
+fn lightds_side_by_side_refuse_each_others_session_files(model: &str) {
+    let new = Daemon::start(model);
+    let old = new.beside("0.9", model);
+    let (first, second) = (new.dir.join("first.jsonl"), new.dir.join("second.jsonl"));
+    let (first, second) = (first.to_str().unwrap(), second.to_str().unwrap());
+    let (mut on_old, _, _) = old.create(&["--session", first], json!({}), 80, 24);
+    let (mut on_new, _, _) = new.create(&["--session", second], json!({}), 80, 24);
+    for (daemon, file, number) in [(&new, first, 1), (&old, second, 2)] {
+        refused_at_start(daemon, json!(["-c", "--session", file]), number);
+        refused_at_start(daemon, json!(["--session", file]), number);
+        let (mut resuming, _, _) = daemon.create(&[], json!({}), 80, 24);
+        resuming.input(&format!("claim {file}\r"));
+        resuming.output_until(format!("verdict {number}").as_bytes());
+    }
+    on_old.input("kept\r");
+    on_old.output_until(b"echo:kept");
+    on_new.input("kept\r");
+    on_new.output_until(b"echo:kept");
+
+    // Once its session ends, the other lightd's sessions may open the file.
+    on_old.input("exit 0\r");
+    assert_eq!(on_old.next_control(), json!({"op":"exit", "code":0}));
+    let (mut resuming, _, _) = new.create(&[], json!({}), 80, 24);
+    resuming.input(&format!("claim {first}\r"));
+    resuming.output_until(b"verdict none");
+}
+
 /// A client back from a suspend resends its size, then has the host set its terminal up anew.
 fn a_resumed_client_has_the_host_redraw(model: &str) {
     let daemon = Daemon::start(model);
@@ -959,6 +1057,7 @@ all_hosts!(
     switching_to_a_session_open_elsewhere_is_refused,
     a_session_holds_the_file_it_switches_to_until_it_settles,
     a_session_file_is_matched_through_symlinks,
+    lightds_side_by_side_refuse_each_others_session_files,
 );
 
 #[test]
@@ -2497,12 +2596,98 @@ fn controls_reach_a_session_whichever_lightd_runs_it() {
     assert_eq!(left, [json!(third)]);
 }
 
+/// A failing test leaves nothing running: not a lightd that `light` started, nor one that a stop does not end.
+#[test]
+fn a_failing_test_leaves_nothing_running() {
+    let mut dir = PathBuf::new();
+    let mut started = Vec::new();
+    let mut client = None;
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let daemon = Daemon::absent("shared");
+        dir = daemon.dir.clone();
+        let pty = Pty::open();
+        let light = Path::new(env!("CARGO_BIN_EXE_light"));
+        let hang = daemon.dir.join("quit");
+        let hang = [("STUB_HANG_ON_QUIT", hang.to_str().unwrap())];
+        client = Some(pty.spawn_light(light, &daemon, &[], None, &hang));
+        pty.wait_for("ready size 77x22");
+        started = mentioning(&daemon.dir);
+        let lightd = daemon.pid().unwrap() as u64;
+        assert!(started.contains(&lightd), "{started:?} has lightd {lightd}");
+        assert!(started.len() >= 3, "light, lightd and the host: {started:?}");
+        panic!("failing on purpose");
+    }));
+    assert!(failed.is_err());
+    outlive_none(&started);
+    assert_eq!(mentioning(&dir), Vec::<u64>::new());
+    client.unwrap().wait().unwrap();
+}
+
+/// A stopping lightd still has the session files of the sessions it is ending, until their hosts exit.
+#[test]
+fn a_stopping_lightd_keeps_its_session_files_until_its_hosts_exit() {
+    let new = Daemon::start("dedicated");
+    let mut old = new.beside("0.9", "shared");
+    let file = new.dir.join("open.jsonl");
+    let file = file.to_str().unwrap();
+    // The shared host hangs at the quit, so it misses the kill after the quit deadline too, and only a second stop
+    // ends it.
+    let quit = new.dir.join("quit");
+    let (_on_old, _, _) = old.create(&["--session", file], json!({"STUB_HANG_ON_QUIT":quit}), 80, 24);
+    let pid = old.child.as_ref().unwrap().id() as libc::pid_t;
+    unsafe { libc::kill(pid, libc::SIGTERM) };
+    // lightd asks its sessions to quit once it is stopping.
+    until("the older lightd stopping", || quit.exists());
+    assert_eq!(
+        old.request(json!({"op":"create", "cwd":old.dir, "env":{}, "argv":[], "cols":80, "rows":24})),
+        json!({"op":"error", "message":wire::STOPPING})
+    );
+    // Nor does `light` open a session there: it tries until lightd should have exited, then says why it could not.
+    let output = finish(Pty::open().spawn(&old, &["--session", file], None));
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        format!("light: broker error: {:?}\n", wire::STOPPING)
+    );
+    refused_at_start(&new, json!(["--session", file]), 1);
+    let (mut resuming, _, _) = new.create(&[], json!({}), 80, 24);
+    resuming.input(&format!("claim {file}\r"));
+    resuming.output_until(b"verdict 1");
+
+    unsafe { libc::kill(pid, libc::SIGTERM) };
+    old.child.take().unwrap().wait().unwrap();
+    resuming.input(&format!("claim {file}\r"));
+    resuming.output_until(b"verdict none");
+}
+
+/// The host waits 15 s for a claim's verdict and then writes anyway, so lightds beside that never answer must not
+/// hold the verdict up that long, however many there are.
+#[test]
+fn a_claim_the_lightds_beside_never_answer_is_refused_in_good_time() {
+    let daemon = Daemon::start("dedicated");
+    let _hung = ["light-0.8.sock", "light-0.9.sock"].map(|name| private_listener(&daemon.dir.join(name)));
+    let file = daemon.dir.join("open.jsonl");
+    fs::write(&file, "").unwrap();
+    // Held by another lightd, which neither of these names.
+    let _held = daemons::hold(&daemon.dir.join("light-0.7.sock"), daemons::canonical(&file)).unwrap();
+    let (mut conn, _, _) = daemon.create(&[], json!({}), 80, 24);
+    let started = Instant::now();
+    conn.input(&format!("claim {}\r", file.display()));
+    conn.output_until(b"verdict unnamed");
+    // Asked one after another, they would take twice the 5 s a light waits on a lightd.
+    assert!(started.elapsed() < Duration::from_secs(6), "{:?}", started.elapsed());
+}
+
 #[test]
 fn a_crashed_older_lightd_leaves_the_new_one_serving() {
     let new = Daemon::start("dedicated");
     let mut old = new.beside("0.9", "dedicated");
-    let (_one, _, _) = old.create(&[], json!({}), 80, 24);
-    let (_two, second, _) = new.create(&[], json!({}), 80, 24);
+    let file = new.dir.join("open.jsonl");
+    let file = file.to_str().unwrap();
+    let (_one, _, _) = old.create(&["--session", file], json!({}), 80, 24);
+    let (mut two, second, _) = new.create(&[], json!({}), 80, 24);
+    two.input(&format!("claim {file}\r"));
+    two.output_until(b"verdict 1");
     let mut child = old.child.take().unwrap();
     child.kill().unwrap();
     child.wait().unwrap();
@@ -2515,6 +2700,9 @@ fn a_crashed_older_lightd_leaves_the_new_one_serving() {
     assert_eq!(listed["sessions"][0]["id"], second.as_str());
     let (_three, third, _) = new.create(&[], json!({}), 80, 24);
     assert_eq!(find(&new.list(), &third).unwrap()["number"], 3);
+    // The crash let go of its session files.
+    two.input(&format!("claim {file}\r"));
+    two.output_until(b"verdict none");
 }
 
 #[test]
@@ -2602,7 +2790,8 @@ fn sessions_of_a_legacy_lightd_are_listed_and_numbered_past() {
     let new = Daemon::absent("dedicated");
     legacy_lightd(&new.dir, 4);
     let mut pty = Pty::open();
-    let client = pty.spawn(&new, &[], None);
+    // Its sessions take no part in session-file claims, so a session that may open one of their files hears so.
+    let client = pty.spawn(&new, &["-c"], None);
     pty.wait_for("ready size 77x22");
     let listed: Vec<_> = new
         .list()
@@ -2614,7 +2803,13 @@ fn sessions_of_a_legacy_lightd_are_listed_and_numbered_past() {
     assert!(table.lines().nth(1).unwrap().ends_with("legacy"), "{table}");
     assert_eq!(new.light(&["status", "4"])["id"], "legacy-1");
     pty.type_keys(b"exit 0\r");
-    assert!(finish(client).status.success());
+    let output = finish(client);
+    assert!(output.status.success());
+    let warning = format!(
+        "light: the lightd at {} is from an older Light release; a session file open there can be opened here too\n",
+        new.dir.join("light.sock").display()
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stderr), warning);
 }
 
 #[test]

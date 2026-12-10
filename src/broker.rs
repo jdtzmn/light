@@ -24,7 +24,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicUsize, Ordering},
-        mpsc::{Receiver, TryRecvError},
+        mpsc::{self, Receiver, TryRecvError},
     },
     time::{Duration, Instant},
 };
@@ -159,6 +159,13 @@ enum Action {
     Quit,
 }
 
+/// A claim waiting on the lightds beside this one to say which of their sessions has its file.
+struct Asking {
+    slot: SessionId,
+    claim: Claim,
+    answer: Receiver<Option<(u64, String)>>,
+}
+
 struct Work {
     client: Option<ClientId>,
     action: Action,
@@ -226,7 +233,7 @@ struct Session {
     /// The client is back from a suspend, so Pi should set the terminal up again once it is free to.
     redraw: bool,
     /// The session files Pi has open, as its host claimed them: one, or two while it switches.
-    files: Vec<PathBuf>,
+    files: Vec<daemons::Held>,
     /// The grant of the client that asked to hear the start, until Pi first draws; a regrant never hears of it.
     progress: Option<u64>,
 }
@@ -353,6 +360,8 @@ struct Broker {
     serial: u64,
     /// The numbers this lightd gave its sessions, from the counter it shares with other releases' lightds.
     numbers: BTreeSet<u64>,
+    /// Claims of session files another lightd holds, waiting to hear which of its sessions has the file.
+    asking: Vec<Asking>,
     stopping: bool,
     // Set by the first create, so a hand-started lightd waits for its first session.
     used: bool,
@@ -429,6 +438,7 @@ pub fn run() -> io::Result<()> {
         socket,
         serial: 0,
         numbers: BTreeSet::new(),
+        asking: Vec::new(),
         stopping: false,
         used: false,
         idle_since: None,
@@ -516,7 +526,8 @@ impl Broker {
                 poll.push(libc::pollfd { fd, events, revents: 0 });
                 sources.push(source);
             };
-            if !self.stopping && !self.accept_paused() {
+            // A stopping lightd still answers, so the lightds beside it learn who has the session files it holds.
+            if !self.accept_paused() {
                 watch(Source::Listener, self.socket.listener.as_raw_fd(), libc::POLLIN);
             }
             for (&id, client) in &self.clients {
@@ -760,7 +771,7 @@ impl Broker {
                 self.used = true;
                 self.create(client, frame)
             }
-            "create" => Err("broker is shutting down".into()),
+            "create" => Err(wire::STOPPING.into()),
             "input" | "resize" | "redraw" => self.terminal(client, op, &frame),
             "list" => {
                 let sessions: Vec<_> = self
@@ -782,6 +793,13 @@ impl Broker {
             "kill" => self.kill(client, &frame),
             "reload" if !self.stopping => self.reload(client, &frame),
             "reload" => Err("broker is shutting down".into()),
+            "owner" => {
+                let file = frame["file"].as_str().map(Path::new);
+                let owner = file.and_then(|file| self.holder(file, None));
+                let owner = owner.map(|(number, id)| json!({"number":number,"id":id}));
+                self.send(client, json!({"op":"owner","owner":owner}));
+                Ok(())
+            }
             _ => Err("unknown light operation".into()),
         };
         if let Err(reason) = result {
@@ -1293,12 +1311,17 @@ impl Broker {
         }
         self.retire();
         self.start_shards();
+        self.answered();
         let slots: Vec<_> = self.sessions.keys().copied().collect();
         for slot in slots {
             for claim in self.sessions.get_mut(&slot).unwrap().claims() {
-                self.claim(slot, claim);
+                self.claim(slot, claim, true);
             }
             let session = self.sessions.get_mut(&slot).unwrap();
+            // A dedicated host whose terminal closed writes no more (a shard session's may yet be relaunched).
+            if session.pty_closed && matches!(session.term, Term::Pty { .. }) {
+                session.files.clear();
+            }
             // No Pi yet to quit gracefully.
             if session.quit.is_some() && session.starting() {
                 self.finish(slot, 1);
@@ -1341,47 +1364,78 @@ impl Broker {
         }
     }
 
-    /// One writer per session file: a session that opens a file another live session has is told which one; if it
-    /// opened it as it started, its client is refused and it ends (its host exits on hearing the owner).
-    fn claim(
-        &mut self,
-        slot: SessionId,
-        Claim {
-            serial,
-            file,
-            attach,
-            keep,
-        }: Claim,
-    ) {
-        let file = canonical(&file);
-        // A session keeps its files until it is removed, unless its dedicated host is gone (a shard session whose
-        // terminal closed may yet be relaunched).
-        let owner = self
-            .sessions
-            .iter()
-            .find(|&(&other, session)| {
-                other != slot
-                    && session.files.contains(&file)
-                    && !(session.pty_closed && matches!(session.term, Term::Pty { .. }))
-            })
-            .map(|(_, session)| (session.number, session.id.clone()));
+    /// One writer per session file, across this user's lightds: a session that opens a file another live session has
+    /// is told which one; if it opened it as it started, its client is refused and it ends (its host exits on hearing
+    /// the owner). Another lightd's session is found by asking the lightds beside this one, off the event loop.
+    fn claim(&mut self, slot: SessionId, claim: Claim, ask: bool) {
+        let file = daemons::canonical(&claim.file);
+        if let Some(owner) = self.holder(&file, Some(slot)) {
+            return self.refuse_claim(slot, claim, Some(owner));
+        }
         let session = self.sessions.get_mut(&slot).unwrap();
-        let Some((number, id)) = owner else {
-            if !keep {
-                session.files.clear();
-            }
-            if !session.files.contains(&file) {
-                session.files.push(file);
-            }
-            session
-                .control
-                .notify(json!({"op":"claimed","serial":serial,"owner":null}));
-            return;
+        let held = match session.files.iter().position(|held| held.file == file) {
+            Some(index) => session.files.remove(index),
+            None => match daemons::hold(&self.socket.path, file.clone()) {
+                Some(held) => held,
+                None if ask => {
+                    let (tell, answer) = mpsc::channel();
+                    let socket = self.socket.path.clone();
+                    let asked = std::thread::Builder::new()
+                        .name("owner".into())
+                        .spawn(move || tell.send(daemons::owner(&socket, &file)));
+                    if asked.is_err() {
+                        return self.claim(slot, claim, false);
+                    }
+                    self.asking.push(Asking { slot, claim, answer });
+                    return;
+                }
+                // Its holder let it go and another took it at once, or it does not say which session has it.
+                None => return self.refuse_claim(slot, claim, None),
+            },
         };
+        if !claim.keep {
+            session.files.clear();
+        }
+        session.files.push(held);
         session
             .control
-            .notify(json!({"op":"claimed","serial":serial,"owner":{"number":number,"id":id}}));
-        if !attach {
+            .notify(json!({"op":"claimed","serial":claim.serial,"owner":null}));
+    }
+
+    /// Claims whose owners other lightds have named. One no lightd names has let the file go: claimed again.
+    fn answered(&mut self) {
+        for Asking { slot, claim, answer } in std::mem::take(&mut self.asking) {
+            match answer.try_recv() {
+                Err(TryRecvError::Empty) => self.asking.push(Asking { slot, claim, answer }),
+                _ if !self.sessions.contains_key(&slot) => {}
+                Ok(Some(owner)) => self.refuse_claim(slot, claim, Some(owner)),
+                Ok(None) | Err(TryRecvError::Disconnected) => self.claim(slot, claim, false),
+            }
+        }
+    }
+
+    /// The session of this lightd's, other than `except`, that has `file` open, as `(number, id)`.
+    fn holder(&self, file: &Path, except: Option<SessionId>) -> Option<(u64, String)> {
+        self.sessions
+            .iter()
+            .find(|&(&other, session)| {
+                Some(other) != except
+                    // A dedicated host whose terminal closed writes no more, though its files go only later this tick.
+                    && !(session.pty_closed && matches!(session.term, Term::Pty { .. }))
+                    && session.files.iter().any(|held| held.file == file)
+            })
+            .map(|(_, session)| (session.number, session.id.clone()))
+    }
+
+    /// Tells the session the file is open in the session `owner` (one of another lightd that did not say which, if
+    /// None), and ends it if it opened the file as it started.
+    fn refuse_claim(&mut self, slot: SessionId, claim: Claim, owner: Option<(u64, String)>) {
+        let session = self.sessions.get_mut(&slot).unwrap();
+        let (number, id) = owner.map_or((None, None), |(number, id)| (Some(number), Some(id)));
+        session
+            .control
+            .notify(json!({"op":"claimed","serial":claim.serial,"owner":{"number":number,"id":id}}));
+        if !claim.attach {
             return;
         }
         // One terminal per session file (#88): the second open is refused, and its host ends without a write.
@@ -1389,10 +1443,10 @@ impl Broker {
             return;
         };
         self.release(slot);
-        self.error(
-            writer.client,
-            format!("this session is already open in light session {number}"),
-        );
+        let session = number.map_or("another light session".into(), |number| {
+            format!("light session {number}")
+        });
+        self.error(writer.client, format!("this session is already open in {session}"));
     }
 
     fn complete(&mut self, slot: SessionId, result: io::Result<Report>) {
@@ -1585,17 +1639,6 @@ fn launch_error(error: &io::Error) -> String {
     } else {
         format!("could not launch Pi host: {error}")
     }
-}
-
-/// Where a session file is, however it was spelled: resolved, or its directory resolved when Pi has not created it
-/// yet.
-fn canonical(file: &Path) -> PathBuf {
-    file.canonicalize().unwrap_or_else(|_| {
-        file.parent()
-            .and_then(|parent| parent.canonicalize().ok())
-            .zip(file.file_name())
-            .map_or_else(|| file.to_owned(), |(parent, name)| parent.join(name))
-    })
 }
 
 /// Pi's session display name, from the last `--name NAME` or `-n NAME` before any `--`.

@@ -444,7 +444,8 @@ pub const PI_VALUE_FLAGS: [&str; 22] = [
 ];
 
 /// A host's report that its Pi opened a session file, `{"claim":{serial, file, attach, keep}}`. The broker answers
-/// `{"op":"claimed", serial, owner}`, owner naming the live session that already has the file, if one does. With
+/// `{"op":"claimed", serial, owner}`, owner naming the live session that already has the file, if one does, as
+/// `{number, id}`; both are null for a session of another lightd that does not say which it is. With
 /// `attach` (the file Pi opened as it started), the claiming session's client is refused. A claim replaces
 /// the files the session holds, unless `keep` (a switch not yet made) adds to them.
 pub(super) struct Claim {

@@ -104,7 +104,9 @@ process.stdin.on('data', chunk => {
     } else if (command === 'size') say(size());
     else if (command === 'flood') say(`${'x'.repeat(Number(arg))}<flood-end>`);
     else if (command === 'claim' || command === 'keep')
-      claim(arg, false, command === 'keep').then(owner => say(`verdict ${owner?.number ?? 'none'}`));
+      claim(arg, false, command === 'keep').then(owner =>
+        say(`verdict ${owner ? (owner.number ?? 'unnamed') : 'none'}`),
+      );
     else say(`echo:${command}${arg === undefined ? '' : ` ${arg}`}`);
   }
 });

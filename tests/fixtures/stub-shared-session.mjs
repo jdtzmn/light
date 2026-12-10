@@ -107,6 +107,12 @@ export default function setup() {
         } else if (op === 'focus' && process.env.STUB_REFUSE_FOCUS) {
           return { ok: false, reason: 'focus refused by stub' };
         }
+        // STUB_HANG_ON_QUIT, a file it makes first, blocks the whole host without spinning, so it answers nothing
+        // more, not even the kill after the quit.
+        if (op === 'quit' && process.env.STUB_HANG_ON_QUIT) {
+          fs.writeFileSync(process.env.STUB_HANG_ON_QUIT, '');
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+        }
         if (op === 'quit' && !process.env.STUB_IGNORE_QUIT) setImmediate(() => process.exit(0));
         return { ok: true, renderer: state.renderer, activity: state.activity, reason: `stub ${op}` };
       },
