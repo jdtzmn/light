@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { connect } from 'node:net';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { eventually } from '../../tests/harness/sandbox.mjs';
@@ -116,4 +117,24 @@ export async function heapUsed(host) {
   } finally {
     ws.close();
   }
+}
+
+// The move lines lightd reads on a session's wait stream.
+export function watchMoves(path, id, t) {
+  const moves = [];
+  const socket = connect(path, () => socket.write(`${JSON.stringify({ op: 'wait', session: id })}\n`));
+  let buffer = '';
+  socket.setEncoding('utf8');
+  socket.on('data', chunk => {
+    buffer += chunk;
+    const lines = buffer.split('\n');
+    buffer = lines.pop();
+    for (const line of lines) {
+      const { move } = JSON.parse(line);
+      if (move) moves.push(move);
+    }
+  });
+  socket.on('error', () => {});
+  t.after(() => socket.destroy());
+  return moves;
 }

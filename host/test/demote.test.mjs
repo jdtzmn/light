@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
-import { connect } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { createSandbox, eventually } from '../../tests/harness/sandbox.mjs';
 import { HARM_WINDOW_MS, harm } from '../harm.mjs';
 import { has, typeAndSubmit } from './helpers.mjs';
-import { startSharedHost } from './shared-helpers.mjs';
+import { startSharedHost, watchMoves } from './shared-helpers.mjs';
 
 // Demotion (host/harm.mjs, demote() in host/shared-host.mjs): a session whose extension keeps freezing the others
 // asks lightd, on its wait stream, to move it to its own process once its turn is over.
@@ -38,29 +37,9 @@ async function setup(t, env) {
     const tty = await host.spawn(label, { ...slot, args });
     t.after(() => tty.dispose());
     await tty.waitForScreen(`${label} ready`, screen => has(screen, 'FIXTURE-READY'), { ms: 20000 });
-    return Object.assign(tty, { slot, moves: watch(host.socket, label, t) });
+    return Object.assign(tty, { slot, moves: watchMoves(host.socket, label, t) });
   };
   return { host, start };
-}
-
-// The move lines lightd reads on a session's wait stream.
-function watch(path, id, t) {
-  const moves = [];
-  const socket = connect(path, () => socket.write(`${JSON.stringify({ op: 'wait', session: id })}\n`));
-  let buffer = '';
-  socket.setEncoding('utf8');
-  socket.on('data', chunk => {
-    buffer += chunk;
-    const lines = buffer.split('\n');
-    buffer = lines.pop();
-    for (const line of lines) {
-      const { move } = JSON.parse(line);
-      if (move) moves.push(move.message);
-    }
-  });
-  socket.on('error', () => {});
-  t.after(() => socket.destroy());
-  return moves;
 }
 
 test('demotion: a session that froze others past the limit moves once nothing is typed', {
@@ -77,7 +56,7 @@ test('demotion: a session that froze others past the limit moves once nothing is
   await sleep(2500);
   assert.deepEqual(a.moves, []);
   a.write('\x7f'.repeat(5));
-  const [message] = await eventually('move', () => a.moves.length && a.moves, { ms: 10000 });
+  const [{ message }] = await eventually('move', () => a.moves.length && a.moves, { ms: 10000 });
   assert.match(message, /^light moved this session to its own process: \S*spin\.mjs froze 1 other session for \d+ s$/);
   assert.match(host.stderr(), /session a: light moved this session to its own process/);
   assert.deepEqual(b.moves, []);
@@ -90,7 +69,7 @@ test('demotion: a stall that lasts STUCK_MS is cut off and the session moves', {
   const a = await start('a');
   await typeAndSubmit(a, '/spin sync');
   assert.deepEqual(await a.waitForExit({ ms: 20000 }), { ok: true, exitCode: 1, moved: true });
-  assert.match(a.moves[0], /^light moved this session to its own process: \S*spin\.mjs was stuck for 1 s/);
+  assert.match(a.moves[0].message, /^light moved this session to its own process: \S*spin\.mjs was stuck for 1 s/);
   assert.match(host.stderr(), /cut off session a, stuck in extension \S*spin\.mjs/);
   assert.deepEqual(b.moves, []);
   assert.equal((await b.request('status')).ok, true);

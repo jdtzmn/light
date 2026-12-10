@@ -73,6 +73,7 @@ export default async function setup(als) {
     state.controller = new HostController();
     if (state.claim && checked) state.controller.claims = new SessionClaims(state.claim, state.controller);
     state.controller.progress = state.progress;
+    if (state.notice) state.controller.notices.push(state.notice);
     live.add(state);
     setupCli();
     // main() returns only for one-shot modes (print, --help); interactive sessions leave via process.exit.

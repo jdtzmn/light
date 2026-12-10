@@ -184,6 +184,11 @@ impl Shard {
         self.retiring.load(Ordering::Relaxed)
     }
 
+    /// Takes no new sessions from now on, as when the host asks to retire.
+    pub fn retire(&self) {
+        self.retiring.store(true, Ordering::Relaxed);
+    }
+
     pub fn pid(&self) -> u32 {
         self.child.id()
     }
@@ -318,7 +323,11 @@ fn handshake(control: &Path, id: &str, request: &Value, deadline: Instant, model
                 continue;
             }
             if let Some(message) = value["move"]["message"].as_str() {
-                if sender.send(Event::Move(message.into())).is_err() {
+                let to = Move {
+                    message: message.into(),
+                    restart: value["move"]["restart"] == true,
+                };
+                if sender.send(Event::Move(to)).is_err() {
                     break;
                 }
                 continue;
@@ -368,10 +377,19 @@ fn cut_socket(control: &Path) -> PathBuf {
     path.into()
 }
 
+/// A host's ask to reopen a session elsewhere from its session file, once lightd has ended it there.
+pub(super) struct Move {
+    /// What the session's terminal shows once it is reopened.
+    pub message: String,
+    /// Into a shard that takes sessions, as it was, rather than into its own process: the host lost work the
+    /// session was waiting on (host/shared-host.mjs, cutOff), and retires.
+    pub restart: bool,
+}
+
 enum Event {
     Relaunch(PathBuf, Vec<String>),
     Claim(host::Claim),
-    Move(String),
+    Move(Move),
     /// The exit code, and whether the session ended for the move it asked for.
     Exit(i32, bool),
 }
@@ -385,8 +403,8 @@ pub(super) struct Remote {
     /// The session file and argv that resume this session, once Pi has one.
     pub relaunch: Option<(PathBuf, Vec<String>)>,
     claims: Vec<host::Claim>,
-    /// Why the host asks to move the session to its own process (host/harm.mjs), until taken.
-    moving: Option<String>,
+    /// The move the host asks for (host/harm.mjs, host/shared-host.mjs), until taken.
+    moving: Option<Move>,
     exit: Option<i32>,
     /// It ended for the move it asked for (lightd ended it, or a cut-off did), not by itself.
     pub left: bool,
@@ -414,8 +432,8 @@ impl Remote {
         std::mem::take(&mut self.claims)
     }
 
-    /// Why the host asks to move the session to a dedicated host, once, if it has since last asked.
-    pub fn moving(&mut self) -> Option<String> {
+    /// The move the host asks for, once, if it has since last asked.
+    pub fn moving(&mut self) -> Option<Move> {
         self.exit_code();
         self.moving.take()
     }

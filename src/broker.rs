@@ -12,7 +12,7 @@ pub use host::{PI_VALUE_FLAGS, pi_command};
 pub(crate) use private::own_peer;
 use pty::{Pty, Size};
 use serde_json::{Value, json};
-use shard::{Remote, Shard};
+use shard::{Move, Remote, Shard};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     fs,
@@ -44,6 +44,8 @@ pub const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
 /// How often a forced quit asks a shared shard to cut its session off, and for how long (Broker::cut_again).
 const CUT_RETRY: Duration = Duration::from_secs(1);
 const CUT_FOR: Duration = Duration::from_secs(60);
+/// Why lightd reopened a session in another host, for that host to show it (host/light-host.mjs, host/shared-host.mjs).
+const NOTICE: &str = "LIGHT_HOST_NOTICE";
 const IO_CHUNK: usize = 16 * 1024;
 /// How long a broker that has had a session lingers with no sessions and no clients before it exits.
 const IDLE_EXIT: Duration = Duration::from_secs(3);
@@ -394,8 +396,8 @@ struct Session {
     files: Vec<daemons::Held>,
     /// The grant of the client that asked to hear the start, until Pi first draws; a regrant never hears of it.
     progress: Option<u64>,
-    /// Why its shared host asked to move it to its own process, while lightd quits it there to reopen it (relocate).
-    moving: Option<String>,
+    /// The move its shared host asked for, while lightd quits it there to reopen it (relocate).
+    moving: Option<Move>,
     /// Why it was moved, once it runs in its own process.
     moved: Option<String>,
 }
@@ -1084,7 +1086,7 @@ impl Broker {
         match self.host.model {
             Model::Dedicated => {
                 let control = self.runtime.0.join(format!("{slot:x}"));
-                dedicated(&self.host, launch, argv, control, None)
+                dedicated(&self.host, launch, argv, control)
             }
             Model::Worker | Model::Shared => {
                 let shard = shard.or_else(|| {
@@ -1271,6 +1273,7 @@ impl Broker {
                 Ok(remote) => {
                     let sent = (size.cols, size.rows);
                     session.term = Term::Shard { shard, pid, remote };
+                    session.launch.env.remove(NOTICE);
                     if sent != (session.launch.size.cols, session.launch.size.rows) {
                         let _ = session.resize(session.launch.size);
                     }
@@ -1545,16 +1548,23 @@ impl Broker {
             if session.pty_closed && matches!(session.term, Term::Pty { .. }) {
                 session.files.clear();
             }
-            if let Term::Shard { remote, .. } = &mut session.term
-                && let Some(message) = remote.moving()
+            if let Term::Shard { shard, remote, .. } = &mut session.term
+                && let Some(to) = remote.moving()
             {
+                // A host that lost a session's work retires; marked here, so nothing is placed in it before its
+                // `retire` line arrives.
+                if to.restart
+                    && let Some(shard) = self.shards.get(shard)
+                {
+                    shard.retire();
+                }
                 // Only an open session with a file to reopen from moves; a closing one ends anyway.
                 if session.quit.is_none() && remote.resumable().is_some() {
-                    session.moving = Some(message);
+                    session.moving = Some(to);
                     session.end();
                 } else if session.quit.is_none() {
                     eprintln!(
-                        "lightd: cannot move session {} to its own process: it has no session file",
+                        "lightd: cannot reopen session {}: it has no session file; it ends",
                         session.number
                     );
                 }
@@ -1865,37 +1875,59 @@ impl Broker {
         }
     }
 
-    /// Reopens a session from its session file in a dedicated host on a PTY, keeping its slot, number and terminal:
-    /// one its shared host asked to move (host/harm.mjs) once it has quit there, or one its shard was killed over.
+    /// Reopens a session its shared host asked to move, once it has quit there, from its session file, keeping its
+    /// slot, number and terminal: in a dedicated host on a PTY (host/harm.mjs), or placed as a new session is for a
+    /// restart (host/shared-host.mjs, cutOff). The message shows in its terminal once Pi draws.
     /// False when there is no move, no terminal or file to move it with, or its host does not start; it then ends.
     fn relocate(&mut self, slot: SessionId) -> bool {
         let session = self.sessions.get_mut(&slot).unwrap();
-        let Some(message) = session.moving.take() else {
+        let Some(Move { message, restart }) = session.moving.take() else {
             return false;
         };
         let Term::Shard { shard, remote, .. } = &mut session.term else {
             return false;
         };
         let shard = *shard;
-        let writer = session.writer.filter(|writer| self.clients.contains_key(&writer.client));
+        let writer = session
+            .writer
+            .filter(|writer| self.clients.contains_key(&writer.client));
         let (Some(writer), Some(args)) = (writer, remote.resumable().map(<[String]>::to_vec)) else {
             return false;
         };
         if self.stopping {
             return false;
         }
-        let control = self.runtime.0.join(format!("{slot:x}"));
-        match dedicated(&self.host, &session.launch, &args, control, Some(&message)) {
-            Ok((control, term)) => {
+        // For the host it reopens in alone: a shard still starting spawns it later from its launch, which drops the
+        // notice once it runs there.
+        session.launch.env.insert(NOTICE.into(), message.clone());
+        let (launch, id) = (session.launch.clone(), session.id.clone());
+        let placed = if restart {
+            self.host_session(slot, &id, &launch, &args, None)
+                .map(|placed| (placed, self.host.model))
+        } else {
+            let control = self.runtime.0.join(format!("{slot:x}"));
+            dedicated(&self.host, &launch, &args, control).map(|placed| (placed, Model::Dedicated))
+        };
+        let session = self.sessions.get_mut(&slot).unwrap();
+        if !matches!(placed, Ok(((_, Term::Starting { spawning: None, .. }), _))) {
+            session.launch.env.remove(NOTICE);
+        }
+        match placed {
+            Ok(((control, term), model)) => {
                 eprintln!("lightd: session {}: {message}", session.number);
                 session.quit = None;
-                session.moved = Some(message);
-                self.rehost(slot, control, term, Model::Dedicated);
+                session.moved = (!restart).then_some(message);
+                self.rehost(slot, control, term, model);
                 self.vacate(shard);
                 true
             }
             Err(error) => {
-                let line = format!("light: could not move this session to its own process: {error}\r\n");
+                let what = if restart {
+                    "restart this session"
+                } else {
+                    "move this session to its own process"
+                };
+                let line = format!("light: could not {what}: {error}\r\n");
                 self.output(writer, line.as_bytes());
                 false
             }
@@ -2023,19 +2055,9 @@ impl Broker {
     }
 }
 
-/// Starts a dedicated host for a session on its own PTY, with its control socket at `control`; `notice` shows in
-/// the session once Pi draws.
-fn dedicated(
-    host: &Host,
-    launch: &Prepared,
-    argv: &[String],
-    control: PathBuf,
-    notice: Option<&str>,
-) -> io::Result<(Control, Term)> {
-    let mut command = host.command(launch, argv, &control)?;
-    if let Some(notice) = notice {
-        command.env("LIGHT_HOST_NOTICE", notice);
-    }
+/// Starts a dedicated host for a session on its own PTY, with its control socket at `control`.
+fn dedicated(host: &Host, launch: &Prepared, argv: &[String], control: PathBuf) -> io::Result<(Control, Term)> {
+    let command = host.command(launch, argv, &control)?;
     let pty = Pty::spawn(command, launch.size)?;
     let events = host::events(control.clone())?;
     Ok((Control::new(control.clone(), None)?, Term::Pty { pty, control, events }))

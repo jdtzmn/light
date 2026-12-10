@@ -110,7 +110,8 @@ off without risk to the other sessions (one inside Light's own code, say) it lea
 A session whose extension keeps blocking the shared host (other sessions frozen for 20 session-seconds within a
 minute), or blocks it for 15 s at once, moves to its own process: after its turn, or, for one stuck 15 s, by
 cutting the turn off. It resumes from its session file in the same terminal with a notice saying why, and
-`light ls --json` gives it a `moved` field with the same text.
+`light ls --json` gives it a `moved` field with the same text. A session left waiting on work that a cut-off threw away
+restarts the same way in another shared host, and the host it left takes no new sessions and exits after its last one.
 
 A shared host keeps whatever a closed session's extensions leave reachable, so `lightd-<release>.log` names each closed
 session still held in memory, and a host that has held enough (or closed 80 sessions) retires: new sessions start

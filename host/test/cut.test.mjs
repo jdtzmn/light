@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { createSandbox, eventually } from '../../tests/harness/sandbox.mjs';
 import { has, typeAndSubmit } from './helpers.mjs';
-import { startSharedHost } from './shared-helpers.mjs';
+import { startSharedHost, watchMoves } from './shared-helpers.mjs';
 
 // The cut-off lightd asks for when a session will not quit (host/stall-watch.mjs, cut() in host/shared-host.mjs).
 const spinFixture = fileURLToPath(new URL('./fixtures/spin.mjs', import.meta.url));
@@ -23,7 +23,7 @@ async function setup(t, env = {}, options = {}) {
     const tty = await host.spawn(label, { ...slot, env: { ...slot.env, ...sessionEnv }, args });
     t.after(() => tty.dispose());
     await tty.waitForScreen(`${label} ready`, screen => has(screen, 'FIXTURE-READY'), { ms: 20000 });
-    return Object.assign(tty, { slot });
+    return Object.assign(tty, { slot, moves: watchMoves(host.socket, label, t) });
   };
   // Asks until the session's stall has begun; the reply to the first request that finds it.
   const cutWhenStuck = label =>
@@ -177,19 +177,33 @@ test('cut-off: an async_hooks hook an extension enabled survives the cut-off, an
   assert.doesNotMatch(host.stderr(), /async hook stack|Assertion failed/);
 });
 
-test('cut-off: a cut in a microtask that leaves a mid-turn neighbour hung restarts the shard', {
+// lightd reopens the session it is asked to restart in another shard (src/broker.rs, relocate; tests/broker.rs).
+const restarted =
+  'light restarted this session: a stuck session in the same process was stopped, and this one lost work it was waiting on';
+
+test('cut-off: a cut in a microtask that leaves a mid-turn neighbour hung restarts it, and the shard retires', {
   timeout: 120000,
 }, async t => {
-  const { host, start, cutWhenStuck } = await setup(t, { LIGHT_TEST_CUT_PROGRESS_MS: '3000' });
+  const { host, start, cutWhenStuck, works } = await setup(t, { LIGHT_TEST_CUT_PROGRESS_MS: '3000' });
   // Its turn_end handler never settles: mid-turn, waiting on neither a tool nor the model, with no agent event.
   const b = await start('b', { LIGHT_TEST_SPIN_HOLD_TURN: '1' });
   await typeAndSubmit(b, 'fixture fast held');
   await b.slot.waitForProviderEvent(event => event.type === 'completed', 'replied', { ms: 20000 });
+  const c = await start('c');
   const a = await start('a');
   await typeAndSubmit(a, '/spin microtask');
   assert.deepEqual(await cutWhenStuck('a'), { ok: true, cut: true });
-  assert.deepEqual(await host.exited, { code: null, signal: 'SIGKILL' });
-  assert.match(host.stderr(), /the cut-off emptied the microtask queue; session b made no progress in 3 s; restarting/);
+  await eventually('restart', () => b.moves.length, { ms: 10000 });
+  assert.deepEqual(b.moves, [{ message: restarted, restart: true }]);
+  assert.match(
+    host.stderr(),
+    /the cut-off emptied the microtask queue; session b made no progress in 3 s; restarting it/,
+  );
+  assert.match(host.stderr(), /retiring: the cut-off emptied the microtask queue; it takes no new sessions/);
+  // The idle neighbour is untouched.
+  assert.ok(host.alive());
+  assert.deepEqual(c.moves, []);
+  await works(c, 'after');
 });
 
 // A long build or test may be as quiet as a tool whose result the cut-off dropped: only logged, never ended.
@@ -210,6 +224,7 @@ test('cut-off: a neighbour that waits on a tool and stays silent past the longer
     ms: 30000,
     diagnostic: host.stderr,
   });
+  assert.deepEqual(b.moves, []);
   assert.ok(host.alive());
   b.slot.release('held');
   await b.slot.waitForProviderEvent(event => event.type === 'settled', 'held settled', { ms: 20000 });
@@ -236,6 +251,7 @@ test('cut-off: a neighbour waiting on a dialog is not judged', { timeout: 120000
   await new Promise(resolve => setTimeout(resolve, 4000));
   assert.ok(host.alive());
   assert.doesNotMatch(host.stderr(), /session b (made|has waited)/);
+  assert.deepEqual(b.moves, []);
   b.write('\r');
   await b.waitForScreen('answered', screen => has(screen, 'confirmed=true'));
   await works(b, 'after');
