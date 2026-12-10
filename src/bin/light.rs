@@ -240,10 +240,6 @@ fn daemons() -> io::Result<Vec<Daemon>> {
 
 /// Sends a control to whichever lightd runs the session `reference` names among all of theirs.
 fn control(op: &str, reference: &str) -> io::Result<Value> {
-    if matches!(op, "nap" | "wake") {
-        // Not admin ops (#97 removes both), so this release's lightd takes them and resolves the reference itself.
-        return send(&socket_path()?, false, &json!({"op":op, "id":reference}));
-    }
     let daemons = daemons()?;
     if daemons.is_empty() {
         return Err(io::Error::new(io::ErrorKind::NotFound, "lightd is not running"));
@@ -264,15 +260,14 @@ fn control(op: &str, reference: &str) -> io::Result<Value> {
     let numbered = daemons::numbered(socket_path()?.parent().expect("validated socket path"))?;
     let found = daemons::resolve(reference, &named, |number| number <= numbered).map_err(io::Error::other)?;
     let (daemon, session) = sessions[found];
-    send(&daemon.socket, true, &json!({"op":op, "id":session["id"]}))
+    send(&daemon.socket, &json!({"op":op, "id":session["id"]}))
 }
 
-/// Sends a control to the lightd at `path`, after the admin hello or this release's, retrying while another control
-/// holds the session.
-fn send(path: &Path, admin: bool, request: &Value) -> io::Result<Value> {
+/// Sends a control to the lightd at `path`, after the admin hello, retrying while another control holds the session.
+fn send(path: &Path, request: &Value) -> io::Result<Value> {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        let (mut socket, _) = daemons::hello(path, admin, daemons::TIMEOUT)?;
+        let (mut socket, _) = daemons::hello(path, true, daemons::TIMEOUT)?;
         if request["op"] == "kill" {
             socket.set_read_timeout(Some(KILL_TIMEOUT))?;
         }
