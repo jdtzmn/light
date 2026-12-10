@@ -39,6 +39,18 @@ install it with `light-<version>-<target>/bin/lightd install PREFIX`. Each relea
 `share/light/<version>/host`, so upgrading leaves a running `lightd` on its own release's files; an install removes
 the releases no `lightd` runs.
 
+**With Homebrew** (macOS arm64/x86_64, Linux x86_64/arm64), from the release archives:
+
+```sh
+brew install jdtzmn/light/light
+```
+
+This installs `node@24`, and `light` and `lightd` use it unless `LIGHT_NODE` is set. A running `lightd` needs its own
+release's files, and `brew upgrade` deletes the old release, so upgrade with no session running. To upgrade with
+sessions open, keep the old release with `HOMEBREW_NO_INSTALL_CLEANUP=1 brew upgrade light` and stop its `lightd`
+(`pkill -x lightd`) when its sessions are done; `brew cleanup light` then removes it. A `lightd` whose files are gone
+keeps the sessions it has, but one that has to start a new host fails with a "Cannot find module" error.
+
 **With Nix** (macOS arm64, Linux x86_64/arm64), built from source at the revision you name, so `main` works between releases:
 
 ```sh
