@@ -94,7 +94,8 @@ error rather than a name or folder.
 Light automatically drops the renderer after the terminal has been unfocused for two seconds, then rebuilds it on
 focus or keyboard input. Until Light receives a focus report, 15 minutes without terminal input triggers a nap
 instead. A known-focused terminal stays awake. Light defers auto-nap while a dialog or external editor has the
-terminal; the agent can keep working while the renderer naps.
+terminal; the agent can keep working while the renderer naps. The `nap.*` settings (see
+[Configuration](#configuration)) turn this off or change the two waits.
 
 Pi's commands (`install`, `remove`, `uninstall`, `update`, `list`, `config`, `auth`, `mcp`), its non-interactive
 modes (`-p`, `--mode json|rpc`, `--export`, `--list-models`) and any run whose stdin or stdout is not a terminal
@@ -139,7 +140,7 @@ Both are JSON, like Pi's `settings.json`. A missing file is fine. `light` reads 
 for `light ls`, `kill`, `nap`, or `wake`.
 
 ```json
-{ "host": { "model": "shared", "sessionsPerShard": 8 } }
+{ "host": { "model": "shared", "sessionsPerShard": 8 }, "nap": { "afterBlurMs": 5000 } }
 ```
 
 | Key | Type | Default | Environment variable |
@@ -147,24 +148,36 @@ for `light ls`, `kill`, `nap`, or `wake`.
 | `host.model` | `dedicated`, `worker` or `shared` | `dedicated` | `LIGHT_HOST_MODEL` |
 | `host.sessionsPerShard` | positive integer | 5 (`worker`), 10 (`shared`) | `LIGHT_SESSIONS_PER_HOST` |
 | `host.workerHeapMb` | positive integer | 2048 | `LIGHT_WORKER_HEAP_MB` |
+| `nap.enabled` | `true` or `false` | `true` | `LIGHT_NAP_ENABLED` |
+| `nap.afterBlurMs` | positive integer, milliseconds | 2000 | `LIGHT_NAP_BLUR_MS` |
+| `nap.afterIdleMs` | positive integer, milliseconds | 900000 (15 minutes) | `LIGHT_NAP_IDLE_MS` |
+
+`nap.enabled: false` stops Light dropping the renderer by itself; `light nap` still works. `nap.afterBlurMs` is how
+long the terminal stays unfocused before the renderer naps, and `nap.afterIdleMs` is how long a terminal that never
+reports focus may go without input or output.
 
 One `lightd` serves every project and terminal, and it starts with the settings of whichever `light` started it.
-That makes every `host.*` key a user-wide setting, so a project file cannot set them: `light` warns and ignores
-them there. Put them in your user file or the environment. A running `lightd` keeps its settings until it exits or
-you reload them, so when you start a session, `light` warns if the running daemon's host model or sessions per shard
-differ from what your configuration asks for. (`host.workerHeapMb` is not reported by the daemon, so it is not
-compared.) Light does not cap how many sessions one `lightd` holds, so there is no such key.
+That makes every `host.*` and `nap.*` key a user-wide setting, so a project file cannot set them: `light` warns and
+ignores them there. Put them in your user file or the environment. A running `lightd` keeps its settings until it
+exits or you reload them, so when you start a session, `light` warns if the running daemon's host model or sessions
+per shard differ from what your configuration asks for. (`host.workerHeapMb` and the `nap.*` keys are not reported by
+the daemon, so they are not compared.) Light does not cap how many sessions one `lightd` holds, so there is no such
+key.
 
 ### Reloading
 
 `light reload` reads the configuration the way a new session does (environment, then the user file) and sends the
-`host.*` values to the running `lightd`, which uses them for what it starts next, without ending any session:
+`host.*` and `nap.*` values to the running `lightd`, which uses them for what it starts next, without ending any
+session:
 
 - New sessions are placed with the new `host.model` and `host.sessionsPerShard`, and new shards start with the new
   `host.workerHeapMb`.
 - Running sessions stay on the hosts they have, and those hosts exit as their sessions end, as they always have. A new
   session never joins a host of the old model, and `light ls` shows each session's own host model.
 - A session whose shard crashes is relaunched with the settings in force now.
+- The `nap.*` settings are the exception: they apply to running sessions too, since napping is `lightd`'s own timer.
+  Turning `nap.enabled` off cancels a nap that was due, turning it on or changing a wait starts the wait again from
+  now, and a session that is already napped stays napped until focus or input wakes it.
 
 ```console
 $ light reload
@@ -173,7 +186,7 @@ lightd: host.model shared → dedicated (applies to new sessions; 12 sessions st
 
 It prints `lightd: settings unchanged` when nothing differs, and `lightd is not running; nothing to reload` (without
 starting one) when there is no daemon. A mistake in the configuration fails the command and leaves `lightd`'s
-settings as they were. Reload replaces all three settings with what a launch from this terminal would start, so a
+settings as they were. Reload replaces all six settings with what a launch from this terminal would start, so a
 setting you removed returns to its default, even one a hand-run `lightd` took from its own environment. It does not
 move running sessions, and nothing reloads on its own when a file changes.
 
@@ -182,8 +195,8 @@ count of 0) stops `light` before anything starts, with the file and key in the m
 is ignored with a warning that lists the valid keys, so a config written for a newer Light still works.
 
 Everything else is environment-only. The variables marked with `lightd` are read when the daemon starts, from the
-environment of the `light` that starts it (with the user file's `host.*` values filled in for any variable you did
-not set). `lightd` writes its errors to `lightd-<release>.log` beside the socket, and `light` prints the end of that log
+environment of the `light` that starts it (with the user file's `host.*` and `nap.*` values filled in for any variable
+you did not set). `lightd` writes its errors to `lightd-<release>.log` beside the socket, and `light` prints the end of that log
 when `lightd` fails to start.
 
 | Variable | Default | |
@@ -192,6 +205,7 @@ when `lightd` fails to start.
 | `LIGHT_NODE` | `node` on `PATH` | `lightd`: absolute path to the Node binary for hosts, used as given. `light` runs Pi directly with it too. Unset, worker and shared shards run the executable the `node` on `PATH` reports as `process.execPath`, so a version-manager shim works |
 | `LIGHT_HOST_MODEL` | `dedicated` | `lightd`: `dedicated`, `worker`, or `shared` (see below). Also `host.model` |
 | `LIGHT_SESSIONS_PER_HOST` | 5 (`worker`), 10 (`shared`) | `lightd`: sessions per shard process. Also `host.sessionsPerShard` |
+| `LIGHT_NAP_ENABLED`, `LIGHT_NAP_BLUR_MS`, `LIGHT_NAP_IDLE_MS` | `true`, 2000, 900000 | `lightd`: auto-nap on or off (`true`, `false`, `1`, `0`) and its two waits in milliseconds. Also `nap.*` |
 | `LIGHT_PI_HOST`, `LIGHT_WORKER_HOST`, `LIGHT_SHARED_HOST` | `host/*.mjs` in the build checkout | `lightd`: host script for each model. `light` runs Pi directly through `LIGHT_PI_HOST` |
 | `LIGHT_ID_FD` | none | New sessions: write the session id to this fd (≥ 3), for scripts |
 
