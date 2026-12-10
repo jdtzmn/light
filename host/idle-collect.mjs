@@ -8,6 +8,11 @@ const gc = runInNewContext('gc');
 // A plain gc() frees the heap but V8 keeps the pages; last-resort compacts and returns them.
 const lastResort = () => gc({ type: 'major', execution: 'sync', flavor: 'last-resort' });
 
+// Captured before the session ledger wraps the timers (isolate/ledger.mjs, installed once shared-host.mjs
+// has imported everything): the timer that arms a collection belongs to the shard, not to the session whose nap asked, or that
+// session closing would clear it and leave `timer` set, so nothing would ever collect again.
+const { setTimeout, clearTimeout } = globalThis;
+
 // How long a shard must go without input or requests before it is idle enough to collect.
 export const IDLE_MS = 500;
 

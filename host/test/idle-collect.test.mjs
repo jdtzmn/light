@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { HostController } from '../controller.mjs';
+import { als } from '../isolate/context.mjs';
+import { drain, install } from '../isolate/ledger.mjs';
 import { Collector, IdleCollector } from '../idle-collect.mjs';
 
 const settle = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -101,4 +103,19 @@ test('requests do not pile up: a closed session withdraws its own, and a busy sh
   await settle(150);
   assert.equal(collected, 1);
   assert.equal(shard.owners.size, 0);
+});
+
+test("a session that closes after asking for a collection does not take the shard's timer with it", async () => {
+  // The ledger wraps the timers after idle-collect is imported, as on the shard.
+  install();
+  let collected = 0;
+  const shard = new IdleCollector({ collect: () => collected++, idleMs: 40 });
+  const [a, b] = [controller(shard), controller(shard)];
+  await als.run({ session: 'a' }, () => a.nap());
+  // Session a closes: the ledger clears every timer it owns, a's cancelled request included.
+  a.cancelCollection();
+  drain('a');
+  await als.run({ session: 'b' }, () => b.nap());
+  await settle(200);
+  assert.equal(collected, 1, 'the shard never collected after the session that armed its timer closed');
 });
