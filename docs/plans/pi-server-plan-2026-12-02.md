@@ -135,9 +135,9 @@ Status when the default flipped (#17):
 - Memory: met. 813 MiB vs 2,445 MiB at 10 sessions with 10 extensions (3.0×; `benchmarks/bench.py`, 2026-12-10).
 - Latency: **not met.** Same run, load average ~7: while a session starts, p99 106 ms on shared against 44 ms on
   dedicated; while one wakes, p99 161 ms against 25 ms (wake median 152 ms against 19 ms). A neighbour's start or
-  wake holds the shard's JS thread. Tracked in #127; documented in the README.
-- Churn: met once #123 (#50) merges: +1.1 MiB per close with 10 extensions against +22 MiB on main. Until then
-  #91's shard retirement bounds it.
+  wake holds the shard's JS thread. Shipped as a known limitation (#127), documented in the README.
+- Churn: met with #123 (#50) merged: +1.1 MiB per close with 10 extensions, measured on that PR's branch, against
+  +22 MiB before it. Not re-run for #17.
 
 ## Open questions and risks
 

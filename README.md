@@ -235,17 +235,20 @@ What you give up for that:
 - **One JS thread per shard.** Up to 10 sessions share a Node process, so an extension that blocks the event loop
   (`spawnSync`, large synchronous file I/O, a CPU loop) freezes the other sessions in its shard until it stops.
   `light ls --json` and `light status` show which session is `blocked`, and `lightd-<release>.log` names the
-  extension. Moving a frozen session out of its shard is tracked in [#66](https://github.com/jdtzmn/light/issues/66).
-  Even without a stall, a neighbour that starts or wakes holds the thread briefly: in a 10-session, 10-extension run,
-  typing in one session saw a p99 of 106 ms while another started and 161 ms while another woke, against 44 ms and
-  25 ms on `dedicated` hosts ([#127](https://github.com/jdtzmn/light/issues/127)).
+  extension. A session that keeps doing this moves to its own process (see above).
+  Even without a stall, a neighbour that starts or wakes holds the thread briefly. Known limitation
+  ([#127](https://github.com/jdtzmn/light/issues/127)): typing in one session can pause for up to ~160 ms (p99) while
+  another session wakes, which happens on every focus change because of auto-nap. In a 10-session, 10-extension run
+  the p99 was 106 ms while another session started and 161 ms while one woke, against 44 ms and 25 ms on `dedicated`
+  hosts. A fix is planned for the next beta.
 - **Extensions that patch Pi's shared objects or process-wide state.** Light gives each session its own module
   instances, `process.env`, `process.cwd()` and stdio, but state that is process-wide by nature is not private:
-  extensions that write to an object Pi's modules export, which can keep a closed session's memory alive until the
-  shard retires ([#50](https://github.com/jdtzmn/light/issues/50)), chalk's color level, the theme and
-  `process.title` ([#11](https://github.com/jdtzmn/light/issues/11)), and
+  chalk's color level, the theme and `process.title` ([#11](https://github.com/jdtzmn/light/issues/11)), and
   `/dev/tty` and process-group signals ([#24](https://github.com/jdtzmn/light/issues/24)). A synchronous lock
   one extension takes can wait on another session in its shard ([#67](https://github.com/jdtzmn/light/issues/67)).
+- **Terminal capabilities are per shard.** Pi's terminal library keeps the keyboard protocol, cell size and image
+  support of one terminal for every session in a shard. This matters only when sessions of one shard are attached from
+  different terminal apps, for example Ghostty and Terminal.app ([#130](https://github.com/jdtzmn/light/issues/130)).
 - **Slower starts.** `lightd` starts one idle shard with itself (the spare) so the first session does not wait for
   it, and that Node process costs memory until `lightd` exits. A shard's first extension load with an empty transform
   cache took about 31 s in testing, and 3–5 s once warm, and a shard that starts because the others are full pays
