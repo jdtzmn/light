@@ -73,7 +73,7 @@ when `lightd` fails to start.
 |---|---|---|
 | `LIGHT_SOCKET` | `$XDG_RUNTIME_DIR/light/light-<release>.sock`, else `/tmp/light-<uid>/light-<release>.sock` | Broker socket, one per release. It must sit in a private (0700) directory. `light` also reaches the `lightd`s of the other `*.sock` files beside it |
 | `LIGHT_NODE` | `node` on `PATH` | `lightd`: absolute path to the Node binary for hosts, used as given. `light` also runs Pi directly with it. When unset, worker and shared shards run the executable that `node` on `PATH` reports as `process.execPath`, so a version-manager shim works |
-| `LIGHT_HOST_MODEL` | `shared` | `lightd`: `dedicated`, `worker` or `shared` (see [Host models](host-models.md)). Also `host.model` |
+| `LIGHT_HOST_MODEL` | `shared` | `lightd`: `dedicated`, `worker` or `shared` (see [Host models](../concepts/host-models.md)). Also `host.model` |
 | `LIGHT_SESSIONS_PER_HOST` | 5 (`worker`), 10 (`shared`) | `lightd`: sessions per shard process. Also `host.sessionsPerShard` |
 | `LIGHT_NAP_ENABLED`, `LIGHT_NAP_IDLE_MS` | `true`, 60000 | `lightd`: napping on or off (`true`, `false`, `1`, `0`) and the quiet period in milliseconds. Also `nap.*` |
 | `LIGHT_PI_HOST`, `LIGHT_WORKER_HOST`, `LIGHT_SHARED_HOST` | `host/*.mjs` in the build checkout | `lightd`: host script for each model. `light` runs Pi directly through `LIGHT_PI_HOST` |

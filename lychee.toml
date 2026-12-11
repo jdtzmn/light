@@ -1,0 +1,9 @@
+# Link checker for the documentation (.github/workflows/docs.yml).
+include_fragments = "anchor-only"
+# VitePress serves /guides/upgrading from guides/upgrading.html.
+fallback_extensions = ["html"]
+no_progress = true
+max_retries = 3
+timeout = 30
+# npmjs.com refuses automated requests.
+exclude = ['^https://www\.npmjs\.com/']

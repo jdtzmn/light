@@ -22,7 +22,7 @@ without a terminal and stock `pi` can still open the file.
 | `light ls [--json]` | List sessions as a table, or as JSON |
 | `light status SESSION` | Print one session's status as JSON |
 | `light kill SESSION` | Quit a session (forced after 5 s) |
-| `light reload` | Apply changed `host.*` and `nap.*` settings to the running `lightd` ([Reloading](configuration.md#reloading)) |
+| `light reload` | Apply changed `host.*` and `nap.*` settings to the running `lightd` ([Reloading](../reference/configuration.md#reloading)) |
 | `light -- [pi args]` | Like `light [pi args]`, but every argument goes to Pi, even `ls` or `--help` |
 
 SESSION is a session's number from `light ls`, its Pi session name (`-n`), its folder name, or a prefix of its ID.
@@ -52,5 +52,4 @@ waits twice as long before each next nap, up to 16 times the usual wait, until y
 wakes itself, with the reason, so you can find the extension.
 
 To turn napping off, set `nap.enabled` to `false` (or `LIGHT_NAP_ENABLED=0`). `nap.afterIdleMs` changes the 60 s
-([settings](configuration.md)).
-
+([settings](../reference/configuration.md)).

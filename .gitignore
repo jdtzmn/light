@@ -1,6 +1,9 @@
 /target/
 node_modules/
 /dist/
+# The documentation site's build output and cache.
+/docs/.vitepress/dist/
+/docs/.vitepress/cache/
 __pycache__/
 # A test extension's own dependency.
 !/host/test/fixtures/relative/node_modules/
