@@ -850,7 +850,7 @@ fn a_session_that_wakes_itself_is_logged_and_naps_again(model: &str) {
             .count()
     };
     let (mut conn, id, _) = daemon.create(&[], json!({}), 80, 24);
-    conn.input("selfwake 1500 notice\r");
+    conn.input("selfwake 4000 notice\r");
     napped(&daemon, &id);
     conn.output_until(b"[self-woke]");
     until("the wake in lightd's log", || woke("notice") == 1);
