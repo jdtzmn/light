@@ -18,7 +18,10 @@ Rust daemon. Up to ten sessions share one Node process instead of each starting 
 memory stock Pi needs for about three. Every session is still stock Pi, with the same TUI, your extensions and your
 settings.
 
-![Memory with N Pi sessions open: stock Pi and Light](https://github.com/jdtzmn/light/raw/benchmarks/memory.svg)
+![Memory with N Pi sessions open on Linux, PSS plus swap: stock Pi and Light](https://github.com/jdtzmn/light/raw/benchmarks/memory.svg)
+
+<sub>Whole process tree on a 4-vCPU, 16 GB Ubuntu CI runner, 20 extensions loaded, one turn per session. Memory is
+proportional set size plus swap, which counts shared pages once. [Method and macOS results](benchmarks/README.md).</sub>
 
 ## Features
 

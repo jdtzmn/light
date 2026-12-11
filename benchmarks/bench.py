@@ -32,6 +32,7 @@ MODEL = "synthetic-v1"
 WIDTH, HEIGHT = 100, 30
 POLL_S = 0.002
 TIMEOUT_S = 120
+NAP_QUIET_S = 60  # lightd's default quiet period before a session naps (NAP_AFTER_IDLE_MS in src/config.rs)
 PI_PIN, NODE_PIN = "1.9.0", "v24.16.0"
 READY = "FIXTURE-READY"
 MIB = 1024 * 1024
@@ -366,10 +367,11 @@ class Cohort:
         return rows[slot["id"]].get("renderer")
 
     def nap_wake(self, slot):
-        self.send(slot, "\x1b[O", literal=True)
-        self.wait_for(lambda: self.renderer(slot) == "napped", f"{slot['name']} to nap")
+        """Leave the session alone until the broker naps it (Light naps after a quiet period, not on focus loss),
+        then type a key and time the renderer's return."""
+        self.wait_for(lambda: self.renderer(slot) == "napped", f"{slot['name']} to nap", NAP_QUIET_S + TIMEOUT_S)
         started = CLOCK()
-        self.send(slot, "\x1b[I", literal=True)
+        self.send(slot, "x", literal=True)
         self.wait_for(lambda: self.renderer(slot) == "awake", f"{slot['name']} to wake")
         return ms(CLOCK() - started)
 

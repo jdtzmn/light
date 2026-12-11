@@ -31,7 +31,7 @@ concurrency:
 env:
   # Which platform's run draws memory.svg, the chart in the main README. memory-macos.svg and memory-linux.svg are
   # always published as well.
-  CHART_PLATFORM: macos
+  CHART_PLATFORM: linux
 
 jobs:
   run:
