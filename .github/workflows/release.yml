@@ -81,11 +81,13 @@ jobs:
           fail_on_unmatched_files: true
 
   # Publishes the formula for the release to the tap (jdtzmn/homebrew-light) from the archives' checksums, which the
-  # release job has just published. Needs HOMEBREW_TAP_TOKEN: a fine-grained token for the tap repository alone, with
-  # Contents read and write. Without it the job skips and says so; the tap is then updated by hand.
+  # release job has just published. It pushes over SSH with HOMEBREW_TAP_DEPLOY_KEY, the private half of a write
+  # deploy key on the tap, stored as a secret of the `release` environment (only v* tags may deploy to it). Without
+  # the key the job skips and says so; the tap is then updated by hand.
   homebrew:
     needs: release
     runs-on: ubuntu-latest
+    environment: release
     timeout-minutes: 10
     outputs:
       pushed: ${{ steps.push.outputs.pushed }}
@@ -106,16 +108,18 @@ jobs:
       - name: Push it to the tap
         id: push
         env:
-          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
         run: |
-          if [ -z "$TAP_TOKEN" ]; then
-            echo "::notice::HOMEBREW_TAP_TOKEN is not set: the tap's formula was not updated for ${GITHUB_REF_NAME}"
+          if [ -z "$DEPLOY_KEY" ]; then
+            echo "::notice::HOMEBREW_TAP_DEPLOY_KEY is not set: the tap's formula was not updated for ${GITHUB_REF_NAME}"
             exit 0
           fi
-          echo "::add-mask::$TAP_TOKEN"
-          auth=$(printf 'x-access-token:%s' "$TAP_TOKEN" | base64 | tr -d '\n')
-          git() { command git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" "$@"; }
-          git clone --depth 1 https://github.com/jdtzmn/homebrew-light.git tap
+          key="$RUNNER_TEMP/tap_deploy_key"
+          (umask 077 && printf '%s\n' "$DEPLOY_KEY" >"$key")
+          # GitHub's published ed25519 host key (https://api.github.com/meta), pinned rather than scanned.
+          echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' >"$RUNNER_TEMP/tap_known_hosts"
+          export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RUNNER_TEMP/tap_known_hosts"
+          git clone --depth 1 git@github.com:jdtzmn/homebrew-light.git tap
           mkdir -p tap/Formula
           cp light.rb tap/Formula/light.rb
           cd tap
@@ -128,6 +132,9 @@ jobs:
             git push origin HEAD
           fi
           echo "pushed=true" >>"$GITHUB_OUTPUT"
+      - name: Remove the deploy key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/tap_deploy_key" "$RUNNER_TEMP/tap_known_hosts"
 
   # Installs the published formula the way a user does and runs its test block, so a formula that does not work for
   # the release shows here rather than in a user's terminal.
