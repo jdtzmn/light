@@ -4,8 +4,6 @@ name: Nix
 # nixpkgs update can break it with no change here).
 on:
   pull_request:
-    # labeled: the `macos` label adds the macOS job to a PR.
-    types: [opened, synchronize, reopened, labeled]
     paths:
       - flake.nix
       - flake.lock
@@ -28,27 +26,15 @@ permissions:
   contents: read
 
 concurrency:
-  group: >-
-    nix-${{ github.event_name == 'schedule' && 'nightly'
-    || (github.event.action == 'labeled' && github.event.label.name != 'macos') && github.run_id
-    || github.ref }}
+  group: nix-${{ github.event_name == 'schedule' && 'nightly' || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   nix:
-    # Only the `macos` label is worth a run; other labels skip it.
-    if: github.event.action != 'labeled' || github.event.label.name == 'macos'
     strategy:
       fail-fast: false
       matrix:
-        # Linux every time. macOS minutes cost 10x, so macOS runs nightly and on PRs labelled `macos`, like ci.yml.
-        os: >-
-          ${{ fromJSON(
-          github.event_name == 'schedule'
-          && '["ubuntu-24.04","macos-15"]'
-          || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'macos'))
-          && '["ubuntu-24.04","macos-15"]'
-          || '["ubuntu-24.04"]') }}
+        os: [ubuntu-24.04, macos-15]
     name: nix (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30

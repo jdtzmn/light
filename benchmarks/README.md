@@ -218,7 +218,7 @@ python3 -m unittest discover -s benchmarks  # chart tests
 [`benchmark.yml`](../.github/workflows/benchmark.yml) runs `matrix/ci.json` on every `v*` tag. Run by hand
 (`gh workflow run benchmark.yml --ref <branch>`), it runs `matrix/smoke.json` to check the plumbing in minutes;
 add `-f matrix=ci` for the full matrix. It uses the standard `macos-15` runner: about 7 GB, so at most 15
-sessions, noisy startup times and no latency phase, and minutes bill at 10× on a private repo. A run where every
+sessions, noisy startup times and no latency phase. A run where every
 cell passed commits its JSON and report to `results/` on the
 [`benchmarks`](https://github.com/jdtzmn/light/tree/benchmarks) branch and redraws `memory.svg` there from that
 run, which the top-level README shows. A run with a failed cell keeps its output only as a workflow artifact.
@@ -234,8 +234,8 @@ behind long-lived interactive TUI sessions.
 - [pyperf](https://github.com/psf/pyperf), [asv](https://github.com/airspeed-velocity/asv) and criterion time
   code in their own process.
 - [github-action-benchmark](https://github.com/benchmark-action/github-action-benchmark) stores a history of
-  results on a branch and alerts on regressions, but publishes its charts through GitHub Pages (unavailable for
-  this private repo) and its alerts would fire on the startup noise of shared CI runners. Storing a JSON history
+  results on a branch and alerts on regressions, but publishes its charts through GitHub Pages and its alerts
+  would fire on the startup noise of shared CI runners. Storing a JSON history
   on a branch is a few lines of workflow.
 
 So `bench.py` grows out of the earlier `compare.py` (removed; its results from 2026-12-01 are in `results/` and
