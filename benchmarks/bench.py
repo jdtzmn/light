@@ -382,7 +382,12 @@ class Cohort:
         self.wait_for(lambda: self.renderer(slot) == "napped", f"{slot['name']} to nap")
         started = CLOCK()
         self.send(slot, "x", literal=True)
-        self.wait_for(lambda: self.renderer(slot) == "awake", f"{slot['name']} to wake")
+        try:
+            self.wait_for(lambda: self.renderer(slot) == "awake", f"{slot['name']} to wake")
+        except RuntimeError as error:
+            row = {r["id"]: r for r in self.light("ls", "--json")["sessions"]}.get(slot["id"])
+            log = (self.root / "lightd.log").read_text()[-600:]
+            raise RuntimeError(f"{error}; session {row}; lightd.log ends: {log!r}") from None
         return ms(CLOCK() - started)
 
     def live(self):
