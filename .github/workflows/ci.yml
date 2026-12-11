@@ -81,7 +81,7 @@ jobs:
         with:
           # The cargo suite builds the test profile; the others only build the binaries, and share that cache.
           key: ${{ matrix.suite == 'cargo' && 'cargo' || 'bins' }}
-          save-if: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # The host tests and the Rust tests' stub provider import Pi from tests/harness/node_modules.
       - run: npm ci
         working-directory: tests/harness
