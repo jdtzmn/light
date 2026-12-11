@@ -1919,6 +1919,10 @@ impl Broker {
             Ok(report) => {
                 if report.ok {
                     session.report = report.clone();
+                    if was_napped && report.renderer != "napped" {
+                        // A wake can outlast the quiet period; what was typed behind it must not meet a nap.
+                        session.auto_nap.output(Instant::now());
+                    }
                 }
                 if was_napped
                     && report.ok

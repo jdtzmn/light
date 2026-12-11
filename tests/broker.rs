@@ -439,6 +439,24 @@ impl Conn {
         output
     }
 
+    /// Collects output for this epoch until `token` has appeared `count` times. Unlike `output_until`, it finds tokens a
+    /// stalled host wrote in one burst.
+    fn output_until_count(&mut self, token: &[u8], count: usize) -> Vec<u8> {
+        let mut output = Vec::new();
+        while output.windows(token.len()).filter(|bytes| *bytes == token).count() < count {
+            let frame = self.next();
+            assert_eq!(
+                (frame["op"].as_str(), frame["epoch"].as_u64()),
+                (Some("output"), Some(self.epoch)),
+                "while waiting for {:?} x{count} after {:?}: {frame}",
+                String::from_utf8_lossy(token),
+                String::from_utf8_lossy(&output)
+            );
+            output.extend(STANDARD.decode(frame["data"].as_str().unwrap()).unwrap());
+        }
+        output
+    }
+
     /// Skips output frames and returns the first other frame.
     fn next_control(&mut self) -> Value {
         loop {
@@ -654,9 +672,7 @@ fn a_nap_the_host_defers_is_retried(model: &str) {
     let env = [("LIGHT_NAP_IDLE_MS", "200"), ("LIGHT_NAP_RETRY_MS", "300")];
     let daemon = Daemon::start_with(model, &env);
     let (mut conn, id, _) = daemon.create(&[], json!({"STUB_DEFER_NAPS":"2"}), 80, 24);
-    conn.output_until(b"[nap deferred]");
-    assert_eq!(renderer(&daemon, &id), "awake");
-    conn.output_until(b"[nap deferred]");
+    conn.output_until_count(b"[nap deferred]", 2);
     until("the third attempt to nap", || renderer(&daemon, &id) == "napped");
 }
 
