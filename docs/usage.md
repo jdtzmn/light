@@ -1,0 +1,47 @@
+# Using Light
+
+## Sessions
+
+The first `light` starts the broker, `lightd`, which exits a few seconds after its last session ends. Light passes
+every argument it doesn't use to Pi, so `light --continue` is `pi --continue` and `alias pi=light` works.
+
+A session ends with its terminal: closing the terminal, or `light` dying, quits the session as `/quit` does, so its
+file is complete and `light -c`, `light -r` or `light --session` resumes it. Light saves sessions where stock Pi does
+(`~/.pi/agent/sessions`, or the directory your `--session-dir`, `PI_CODING_AGENT_SESSION_DIR` or settings name), so
+Light resumes sessions you started with `pi`, and `pi -c` resumes Light's.
+
+Light won't open a session file twice. If the session you continue is open in another terminal, `light` says which
+one and exits, and Pi's `/resume` won't switch to it either. The check covers hosted sessions only: `light -p`, runs
+without a terminal and stock `pi` can still open the file.
+
+## Commands
+
+| Command | Does |
+|---|---|
+| `light [pi args]` | Start a Pi session in the current directory, in this terminal |
+| `light ls [--json]` | List sessions as a table, or as JSON |
+| `light status SESSION` | Print one session's status as JSON |
+| `light kill SESSION` | Quit a session (forced after 5 s) |
+| `light reload` | Apply changed `host.*` and `nap.*` settings to the running `lightd` ([Reloading](configuration.md#reloading)) |
+| `light -- [pi args]` | Like `light [pi args]`, but every argument goes to Pi, even `ls` or `--help` |
+
+SESSION is a session's number from `light ls`, its Pi session name (`-n`), its folder name, or a prefix of its ID.
+Light tries them in that order, and the first kind that matches any session decides: `2` means session 2 even if a
+folder is named `2`. A reference that matches several sessions of one kind is an error that lists them. Numbers count
+up from 1 for each `lightd` and aren't reused while it runs, so an ended session's number is an error, not a folder
+or name.
+
+Pi's own commands (`install`, `remove`, `uninstall`, `update`, `list`, `config`, `auth`, `mcp`), its non-interactive
+modes (`-p`, `--mode json|rpc`, `--export`, `--list-models`) and any run whose stdin or stdout isn't a terminal run Pi
+directly, without a session. `light --help` shows Light's help; `light -- --help` shows Pi's.
+
+## Napping
+
+When a session isn't on screen, Light stops its renderer to save memory and CPU: two seconds after its terminal loses
+focus, or after 15 minutes without input if the terminal never reports focus. Focus or a keypress wakes it. The agent
+keeps working while the renderer naps, and a session doesn't nap while a dialog or an external editor has the
+terminal. A napped fullscreen session keeps its last frame on screen, with `napping` in Pi's footer, until it wakes
+or you resize the pane (resizing clears it).
+
+To turn napping off, set `nap.enabled` to `false` (or `LIGHT_NAP_ENABLED=0`). The other `nap.*`
+[settings](configuration.md) change the two waits.
