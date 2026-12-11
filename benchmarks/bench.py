@@ -870,8 +870,8 @@ def report(result):
         "",
         "## Key-to-paint while another session starts or wakes, ms",
         "",
-        f"Wakes ran with sessions napping after {NAP_FAST_MS / 1000:g} s of quiet (lightd's default is "
-        f"{NAP_QUIET_MS // 1000} s, which every other phase ran with).",
+        "Wakes ran with sessions napping after "
+        + f"{NAP_FAST_MS / 1000:g} s of quiet (lightd's default is {NAP_QUIET_MS // 1000} s, which every other phase ran with).",
         "",
         "| extensions | host | while starting: n / p50 / p99 | while waking: n / p50 / p99 | wake, median ms |",
         "|---:|---|---|---|---:|",
