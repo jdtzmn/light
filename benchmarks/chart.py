@@ -3,8 +3,8 @@
 
     benchmarks/chart.py RESULT.json [MORE.json ...] [--extensions 20] [--out memory.svg]
 
-Memory awake, whole process tree, against sessions open: one line per host, the value at each line's end, and
-how many times less Light's shared host uses than stock Pi at the largest session count. Later files override
+Memory awake, whole process tree, against sessions open: one line for stock Pi and one for Light's shared host, the
+value at each line's end, and how many times less Light's shared host uses than stock Pi at the largest session count. Later files override
 earlier ones cell by cell, so a rerun of one host can be layered on a full run.
 """
 
@@ -17,10 +17,11 @@ from pathlib import Path
 GB = 1024**3  # binary, as Activity Monitor counts
 W, H = 820, 430
 LEFT, RIGHT, TOP, BOTTOM = 80, 640, 60, 360
-SERIES = [  # host, label, css class, extra polyline attributes
+# host, label, css class, extra polyline attributes. Light's dedicated host is left out: it runs one Pi process per
+# session, as stock Pi does, and its line sat on stock Pi's.
+SERIES = [
     ("stock", "Stock Pi", "stock", ""),
-    ("dedicated", "Light, dedicated", "ded", ' stroke-dasharray="7 5"'),
-    ("shared", "Light, shared", "shared", ' stroke-width="4"'),
+    ("shared", "Light", "shared", ' stroke-width="4"'),
 ]
 FONT = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif"
 CALLOUT = 'stroke-width="1.5" stroke-dasharray="3 3"'
@@ -28,12 +29,12 @@ BIG = 'font-size="22" font-weight="700" text-anchor="end"'
 SMALL = 'font-size="12" text-anchor="end"'
 STYLE = """
     .bg{fill:#ffffff}.fg{fill:#1f2328}.muted{fill:#656d76}.grid{stroke:#d0d7de}
-    .stock{stroke:#8c959f}.ded{stroke:#57606a}.shared{stroke:#bf3989}
-    .stockf{fill:#8c959f}.dedf{fill:#57606a}.sharedf{fill:#bf3989}
+    .stock{stroke:#8c959f}.shared{stroke:#bf3989}
+    .stockf{fill:#8c959f}.sharedf{fill:#bf3989}
     @media (prefers-color-scheme: dark){
       .bg{fill:#0d1117}.fg{fill:#e6edf3}.muted{fill:#8d96a0}.grid{stroke:#30363d}
-      .stock{stroke:#6e7681}.ded{stroke:#9198a1}.shared{stroke:#ff7bb8}
-      .stockf{fill:#6e7681}.dedf{fill:#9198a1}.sharedf{fill:#ff7bb8}
+      .stock{stroke:#6e7681}.shared{stroke:#ff7bb8}
+      .stockf{fill:#6e7681}.sharedf{fill:#ff7bb8}
     }
   """
 

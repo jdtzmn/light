@@ -29,7 +29,8 @@ class ChartTest(unittest.TestCase):
         svg = chart.render(chart.points([{"cells": cells}], 20), 20)
         self.assertIn(">5× less</text>", svg)
         self.assertIn(">at 15 sessions</text>", svg)
-        self.assertIn("Light, shared <tspan", svg)
+        self.assertIn(">Light <tspan", svg)
+        self.assertNotIn("dedicated", svg)
         self.assertIn("prefers-color-scheme: dark", svg)
 
     def test_no_callout_when_the_lines_are_close(self):
