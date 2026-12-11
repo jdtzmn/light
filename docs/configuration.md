@@ -12,7 +12,7 @@ Both are JSON, like Pi's `settings.json`, and both are optional. `light` reads t
 for `light ls` or `kill`.
 
 ```json
-{ "host": { "model": "shared", "sessionsPerShard": 8 }, "nap": { "afterBlurMs": 5000 } }
+{ "host": { "model": "shared", "sessionsPerShard": 8 }, "nap": { "afterIdleMs": 120000 } }
 ```
 
 | Key | Type | Default | Environment variable |
@@ -21,11 +21,11 @@ for `light ls` or `kill`.
 | `host.sessionsPerShard` | positive integer | 5 (`worker`), 10 (`shared`) | `LIGHT_SESSIONS_PER_HOST` |
 | `host.workerHeapMb` | positive integer | 2048 | `LIGHT_WORKER_HEAP_MB` |
 | `nap.enabled` | `true` or `false` | `true` | `LIGHT_NAP_ENABLED` |
-| `nap.afterBlurMs` | positive integer, milliseconds | 2000 | `LIGHT_NAP_BLUR_MS` |
-| `nap.afterIdleMs` | positive integer, milliseconds | 900000 (15 minutes) | `LIGHT_NAP_IDLE_MS` |
+| `nap.afterIdleMs` | positive integer, milliseconds | 60000 (60 s) | `LIGHT_NAP_IDLE_MS` |
 
-`nap.afterBlurMs` is how long a terminal stays unfocused before its session naps. `nap.afterIdleMs` is how long a
-terminal that never reports focus can go without input or output.
+`nap.afterIdleMs` is how long a session goes with no output or input before it naps, whether or not its terminal has
+focus. A session whose agent is working, or that has a dialog open, doesn't nap.
+`nap.afterBlurMs` and `LIGHT_NAP_BLUR_MS` from earlier builds no longer exist; the file key is ignored with a warning.
 
 A mistake in a key Light knows (invalid JSON, a value of the wrong type, an unknown `host.model`, a count of 0) stops
 `light` before anything starts, and the message names the file and key. A key Light doesn't know only gets a warning
@@ -48,8 +48,8 @@ your configuration. (`lightd` doesn't report `host.workerHeapMb` or the `nap.*` 
   model, and `light ls` shows each session's own host model.
 - A session whose shard crashes is relaunched with the settings in force now.
 - The `nap.*` settings also apply to running sessions, since napping is `lightd`'s own timer. Turning `nap.enabled`
-  off cancels any nap that was due; turning it on or changing a wait starts the wait again from now. A napped session
-  stays napped until focus or input wakes it.
+  off cancels any nap that was due; turning it on or changing the wait starts the wait again from now. A napped session
+  stays napped until something it draws, or your input, wakes it.
 
 ```console
 $ light reload
@@ -75,7 +75,7 @@ when `lightd` fails to start.
 | `LIGHT_NODE` | `node` on `PATH` | `lightd`: absolute path to the Node binary for hosts, used as given. `light` also runs Pi directly with it. When unset, worker and shared shards run the executable that `node` on `PATH` reports as `process.execPath`, so a version-manager shim works |
 | `LIGHT_HOST_MODEL` | `shared` | `lightd`: `dedicated`, `worker` or `shared` (see [Host models](host-models.md)). Also `host.model` |
 | `LIGHT_SESSIONS_PER_HOST` | 5 (`worker`), 10 (`shared`) | `lightd`: sessions per shard process. Also `host.sessionsPerShard` |
-| `LIGHT_NAP_ENABLED`, `LIGHT_NAP_BLUR_MS`, `LIGHT_NAP_IDLE_MS` | `true`, 2000, 900000 | `lightd`: napping on or off (`true`, `false`, `1`, `0`) and its two waits in milliseconds. Also `nap.*` |
+| `LIGHT_NAP_ENABLED`, `LIGHT_NAP_IDLE_MS` | `true`, 60000 | `lightd`: napping on or off (`true`, `false`, `1`, `0`) and the quiet period in milliseconds. Also `nap.*` |
 | `LIGHT_PI_HOST`, `LIGHT_WORKER_HOST`, `LIGHT_SHARED_HOST` | `host/*.mjs` in the build checkout | `lightd`: host script for each model. `light` runs Pi directly through `LIGHT_PI_HOST` |
 | `LIGHT_ID_FD` | none | New sessions: write the session ID to this fd (≥ 3), for scripts |
 

@@ -28,7 +28,7 @@ settings.
   cell by cell.
 - **Sessions stay separate.** Each session has its own extension modules, environment, working directory and stdio,
   even when it shares a process.
-- **Napping.** Sessions you aren't looking at stop rendering to save memory, and keep their last frame on screen.
+- **Napping.** Sessions with nothing to draw stop rendering to save memory, and keep their last frame on screen.
 - **Protects its neighbours.** A session whose extension keeps freezing the others moves to its own process, and
   `light kill` can stop a stuck session without touching the rest.
 - **Upgrades without interruption.** A new release runs beside the old one until the old sessions end.
@@ -117,7 +117,7 @@ variables override both:
 |---|---|---|
 | `host.model` | `shared` | `shared` runs many sessions per Node process; `dedicated` runs one Pi process per session |
 | `host.sessionsPerShard` | 10 | Sessions per shared Node process |
-| `nap.enabled` | `true` | Stop rendering sessions you aren't looking at |
+| `nap.enabled` | `true` | Stop rendering sessions with nothing to draw |
 
 `light reload` applies changes to a running `lightd`. Every key and environment variable is in
 [Configuration](docs/configuration.md).

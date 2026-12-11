@@ -37,11 +37,20 @@ directly, without a session. `light --help` shows Light's help; `light -- --help
 
 ## Napping
 
-When a session isn't on screen, Light stops its renderer to save memory and CPU: two seconds after its terminal loses
-focus, or after 15 minutes without input if the terminal never reports focus. Focus or a keypress wakes it. The agent
-keeps working while the renderer naps, and a session doesn't nap while a dialog or an external editor has the
-terminal. A napped fullscreen session keeps its last frame on screen, with `napping` in Pi's footer, until it wakes
-or you resize the pane (resizing clears it).
+A session naps after 60 s with no output or input: its renderer stops, to save memory. Which pane has focus doesn't
+matter, so a pane beside the one you're typing in keeps updating while its agent works. A session doesn't nap
+while the agent is working (a turn, a tool, a retry or a compaction), a dialog or an external editor has the
+terminal, or its extensions keep drawing; a napped pane looks the same as an awake one.
 
-To turn napping off, set `nap.enabled` to `false` (or `LIGHT_NAP_ENABLED=0`). The other `nap.*`
-[settings](configuration.md) change the two waits.
+Anything Pi would draw wakes it: the agent starting work (including work an extension starts), a dialog or prompt, a
+warning or an extension notification, a keypress, or a resize. It naps again after another 60 s of quiet. Warnings
+and notifications that arrive while it naps are on screen after it wakes. A napped fullscreen session keeps its last
+frame on screen, with `napping` in Pi's footer, until it wakes.
+
+If something wakes a session with nothing to show for it (for example an extension that redraws on a timer), Light
+waits twice as long before each next nap, up to 16 times the usual wait, until you type. `lightd.log` records each time a session
+wakes itself, with the reason, so you can find the extension.
+
+To turn napping off, set `nap.enabled` to `false` (or `LIGHT_NAP_ENABLED=0`). `nap.afterIdleMs` changes the 60 s
+([settings](configuration.md)).
+
