@@ -45,7 +45,7 @@ terminal, or its extensions keep drawing; a napped pane looks the same as an awa
 Anything Pi would draw wakes it: the agent starting work (including work an extension starts), a dialog or prompt, a
 warning or an extension notification, a keypress, or a resize. It naps again after another 60 s of quiet. Warnings
 and notifications that arrive while it naps are on screen after it wakes. A napped fullscreen session keeps its last
-frame on screen, with `napping` in Pi's footer, until it wakes.
+frame on screen until it wakes.
 
 If something wakes a session with nothing to show for it (for example an extension that redraws on a timer), Light
 waits twice as long before each next nap, up to 16 times the usual wait, until you type. `lightd.log` records each time a session

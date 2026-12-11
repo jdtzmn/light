@@ -1,4 +1,4 @@
-// What a napped pane shows (#139): the last frame in the alternate screen, marked "napping", until anything would draw
+// What a napped pane shows (#139): the last frame in the alternate screen, no different from an awake pane's, until anything would draw
 // (#146): input, a resize, a dialog, a warning, an agent turn. Panes nap by themselves once quiet; focus does nothing.
 // Real Pi through light on each host model; LIGHT_TEST_MODELS picks them. Needs target/debug/light and lightd.
 import assert from 'node:assert/strict';
@@ -41,19 +41,17 @@ async function answered(t, model, label, napMs = NAP_MS) {
 }
 
 for (const model of models) {
-  test(`nap-screen/${model}: a napped pane keeps its frame and says napping; a wake restores stock cells`, async t => {
+  test(`nap-screen/${model}: a napped pane keeps its frame, cell for cell; a wake restores stock cells`, async t => {
     const { adapter, live, complete } = await answered(t, model, 'keep');
     const awake = live.tty.cells();
-    assert.ok(!shows('napping')(awake), 'stock footer has no napping status');
     await adapter.nap(live);
-    const napped = await live.tty.waitForScreen('napping status on the held frame', shows('napping'));
+    // A frame the pane draws as it naps would already be here: nap() resolves once the host reports renderer napped.
+    const napped = live.tty.screen();
+    assert.equal(JSON.stringify(live.tty.cells()), JSON.stringify(awake), 'a napped pane has no marker');
     assert.equal(napped.active, 'alternate', 'a napped pane stays on the alternate screen');
     assert.ok(shows(complete)(napped), 'the answer stays on screen while napped');
     await adapter.wake(live);
-    const woken = await live.tty.waitForScreen(
-      'stock footer again',
-      screen => !shows('napping')(screen) && shows(complete)(screen),
-    );
+    const woken = await live.tty.waitForScreen('the answer again', shows(complete));
     assert.equal(woken.active, 'alternate');
     await eventually(
       'woken cells equal the awake cells',
@@ -67,11 +65,10 @@ for (const model of models) {
   test(`nap-screen/${model}: a resize while napped wakes the pane to a frame at the new size`, async t => {
     const { adapter, live, complete } = await answered(t, model, 'resize');
     await adapter.nap(live);
-    await live.tty.waitForScreen('napping status on the held frame', shows('napping'));
     live.tty.resize(80, 24);
     const redrawn = await live.tty.waitForScreen(
       'frame redrawn at the new size, with no wake request',
-      screen => shows(complete)(screen) && !shows('napping')(screen),
+      shows(complete),
     );
     assert.equal(redrawn.active, 'alternate');
     await adapter.assertAwake(live);
@@ -82,7 +79,6 @@ for (const model of models) {
     await adapter.nap(live);
     slot.trigger('dialog');
     await live.tty.waitForScreen('the question, with no key pressed', shows('FIXTURE-QUESTION'));
-    assert.ok(!shows('napping')(live.tty.screen()), 'the pane is awake under the question');
     await adapter.assertBlocked(live);
   });
 
@@ -92,7 +88,7 @@ for (const model of models) {
     slot.trigger('warning');
     const woken = await live.tty.waitForScreen(
       'the warning and the answer, with no key pressed',
-      screen => shows('FIXTURE-WARNING')(screen) && shows(complete)(screen) && !shows('napping')(screen),
+      screen => shows('FIXTURE-WARNING')(screen) && shows(complete)(screen),
     );
     assert.equal(woken.active, 'alternate');
     await adapter.assertAwake(live);
@@ -103,7 +99,7 @@ for (const model of models) {
     await adapter.nap(live);
     slot.trigger('agent');
     await live.tty.waitForScreen('the new turn answered, with no key pressed', shows('selfstarted-complete'));
-    assert.ok(!shows('napping')(live.tty.screen()), 'the pane is awake while its agent works');
+    await adapter.assertAwake(live);
   });
 
   test(`nap-screen/${model}: a blurred pane with a working agent stays live`, async t => {
@@ -117,7 +113,7 @@ for (const model of models) {
     await adapter.assertAwake(live);
     slot.release(marker);
     await live.tty.waitForScreen('the reply, finished while blurred', shows(`${marker}-complete`));
-    assert.ok(!shows('napping')(live.tty.screen()), 'never napped mid-reply');
+    await adapter.assertAwake(live);
     // Done, and quiet: now it naps, blurred or not.
     await adapter.nap(live);
   });
@@ -125,7 +121,6 @@ for (const model of models) {
   test(`nap-screen/${model}: quitting a napped session lands the resume hint on the shell's screen`, async t => {
     const { adapter, live, slot } = await answered(t, model, 'quit');
     await adapter.nap(live);
-    await live.tty.waitForScreen('napping status on the held frame', shows('napping'));
     await adapter.command('kill', live.id);
     await event(slot, 'shutdown');
     await live.tty.waitForExit();

@@ -7,8 +7,6 @@ import { Collector } from './idle-collect.mjs';
 // alternate screen and shows the cursor. Only these exact sequences, only while nap() stops the renderer.
 export const LEAVE_ALT_SCREEN = '\x1b[?1049l';
 export const SHOW_CURSOR = '\x1b[?25h';
-// The footer status key and text that mark the frozen frame; Pi lays it into its own status row.
-const NAP_STATUS = ['light-nap', 'napping'];
 // Why a napped host woke itself, in the order that wins when several are true: what lightd logs, and whether it counts
 // as the pane having something to draw (a render or widget request with nothing behind it does not).
 const WAKE_RANK = { render: 0, widget: 1, notice: 2, agent: 3, dialog: 4 };
@@ -228,11 +226,8 @@ export class HostController {
     this.renderer = 'napped';
     this.woke = undefined;
     this.settling = true;
-    // The last frame stays on screen, marked in Pi's footer; the status is withdrawn at once so a wake draws stock cells.
-    mode.setExtensionStatus(...NAP_STATUS);
-    mode.ui.renderNow();
+    // The last frame stays on screen, as drawn: a napped pane looks the same as an awake one.
     this.stopKeepingScreen();
-    mode.setExtensionStatus(NAP_STATUS[0], undefined);
     // Keep the PTY quiet: stop() restores the terminal, then nothing reaches it until wake.
     this.muteOutput();
     this.watchResize();

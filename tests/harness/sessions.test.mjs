@@ -191,21 +191,22 @@ for (const hostModel of models) {
     await sleep(1000);
     assert.equal((await status()).renderer, 'napped', 'focus does not wake a napped pane');
 
+    // The napped pane already shows the answer and the PTY is silent, so the first output after input is the wake's frame.
     let painted;
     const complete = screen => screen.rows.some(row => row.includes('FocusWake-complete'));
+    assert.ok(complete(tty.screen()), 'the napped pane holds the answer');
     const typed = performance.now();
-    const stop = tty.observe(screen => {
-      if (complete(screen) && !screen.rows.some(row => row.includes('napping'))) painted ??= performance.now();
+    const stop = tty.observe(() => {
+      painted ??= performance.now();
     });
     try {
       // Escape does nothing at an idle prompt, but it is input.
       tty.write('\x1b');
-      await tty.waitForScreen('answer repainted on input', screen => complete(screen), slow);
       await eventually('awake', async () => (await status()).renderer === 'awake', slow);
+      await eventually('the awake frame', () => painted !== undefined, slow);
     } finally {
       stop();
     }
-    assert.ok(painted !== undefined, 'the terminal observer saw the awake frame with the answer');
     t.diagnostic(`1 MiB history, input to first awake frame: ${(painted - typed).toFixed(0)} ms`);
     tty.write('/quit\r');
     assert.deepEqual(await tty.waitForExit(slow), { exitCode: 0, signal: 0 });
