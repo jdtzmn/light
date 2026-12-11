@@ -76,7 +76,8 @@ export default function setup() {
             ),
           );
           say(`env ${JSON.stringify({ env, cwd: process.cwd() })}`);
-        } else if (command === 'selfwake')
+        } else if (command === 'draw') setTimeout(() => say('[draw]'), Number(arg));
+        else if (command === 'selfwake')
           setTimeout(() => {
             if (state.renderer !== 'napped') return;
             Object.assign(state, { renderer: 'awake', woke: reason });
@@ -151,7 +152,16 @@ export default function setup() {
         }
         if (op === 'quit' && !process.env.STUB_IGNORE_QUIT) setImmediate(() => process.exit(0));
         else if (op === 'quit') say('quit ignored');
-        return { ok: true, renderer: state.renderer, activity: state.activity, reason: `stub ${op}`, woke: state.woke };
+        const reply = {
+          ok: true,
+          renderer: state.renderer,
+          activity: state.activity,
+          reason: `stub ${op}`,
+          woke: state.woke,
+        };
+        if (op === 'status' && process.env.STUB_STATUS_DELAY_MS)
+          return new Promise(resolve => setTimeout(resolve, Number(process.env.STUB_STATUS_DELAY_MS), reply));
+        return reply;
       },
     };
   };

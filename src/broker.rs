@@ -398,6 +398,7 @@ struct Asking {
 struct Work {
     client: Option<ClientId>,
     action: Action,
+    op: &'static str,
     result: Receiver<io::Result<Report>>,
 }
 
@@ -529,6 +530,7 @@ impl Session {
         self.work = Some(Work {
             client,
             action,
+            op,
             result: self.control.request(op)?,
         });
         Ok(())
@@ -1948,12 +1950,11 @@ impl Broker {
                 session.input.push_front(byte);
             }
         }
-        // Input typed into a napped host while other work was in flight still needs its wake.
-        if (work.client.is_some() || matches!(work.action, Action::Nap))
-            && session.report.renderer == "napped"
-            && !session.input.is_empty()
-            && session.quit.is_none()
-        {
+        // Input typed into a napped host while other work was in flight still needs its wake, whatever that work was:
+        // lightd's own `status` and `redraw` have no client, and nothing else would start it. A wake that failed is
+        // not asked again until the next key, or this would ask on every poll of a host that refuses.
+        let failed_wake = work.op == "wake" && report.as_ref().map_or(true, |report| !report.ok);
+        if !failed_wake && session.report.renderer == "napped" && !session.input.is_empty() && session.quit.is_none() {
             let _ = session.start(None, Action::Control, "wake");
         }
         let Some(id) = work.client else { return };

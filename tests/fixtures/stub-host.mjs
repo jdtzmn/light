@@ -7,6 +7,7 @@
 // STUB_DEFER_NAPS=N refuses the first N `nap` requests, as a dialog or editor holds the terminal; input `tick N` writes
 // a line every 100 ms, N times, then `tick done`; input `selfwake MS REASON` wakes the napped renderer by itself after
 // MS ms and reports REASON as why, as Pi's host does when something it draws wakes it. STUB_WARNING=text is a warning on every `events` request. STUB_IGNORE_QUIT=1 acknowledges `quit` and keeps running.
+// Input `draw MS` writes `[draw]` after MS ms, napped or not, as Pi's output does; STUB_STATUS_DELAY_MS=N holds each `status` reply for N ms.
 import net from 'node:net';
 
 const control = process.env.LIGHT_HOST_CONTROL;
@@ -64,9 +65,12 @@ const server = net.createServer(socket => {
       state.renderer = 'awake';
       say('[woke]');
     }
-    socket.end(
-      `${JSON.stringify({ ok: true, renderer: state.renderer, activity: state.activity, reason: `stub ${op}`, woke: state.woke })}\n`,
-    );
+    const reply = `${JSON.stringify({ ok: true, renderer: state.renderer, activity: state.activity, reason: `stub ${op}`, woke: state.woke })}\n`;
+    if (op === 'status' && process.env.STUB_STATUS_DELAY_MS) {
+      // lightd gives up on a slow reply and closes the socket first.
+      socket.on('error', () => {});
+      setTimeout(() => socket.end(reply), Number(process.env.STUB_STATUS_DELAY_MS));
+    } else socket.end(reply);
     if (op === 'quit' && !process.env.STUB_IGNORE_QUIT) socket.on('close', () => process.exit(0));
   });
 });
@@ -108,6 +112,7 @@ process.stdin.on('data', chunk => {
       say(`env ${JSON.stringify({ env, cwd: process.cwd() })}`);
     } else if (command === 'size') say(size());
     else if (command === 'flood') say(`${'x'.repeat(Number(arg))}<flood-end>`);
+    else if (command === 'draw') setTimeout(() => say('[draw]'), Number(arg));
     else if (command === 'selfwake')
       setTimeout(() => {
         if (state.renderer !== 'napped') return;
