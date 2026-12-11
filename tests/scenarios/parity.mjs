@@ -131,85 +131,63 @@ export const scenarios = {
     return { turn, screen: normalize(live.tty.cells(), sandbox.root) };
   },
 
-  // M13, M14, M17: the provider and JSONL advance before any wake request.
+  // M13, M14, M17: an extension that starts a turn on its own while the pane is napped wakes it, and the turn runs on
+  // screen as it would awake; the provider and JSONL advance as they do for stock Pi.
   async 'napped-live-turn'(sandbox, adapter) {
     const slot = sandbox.session('A');
-    const marker = markerFor(sandbox.seed, 'nap');
+    const marker = 'selfstarted';
     const live = await open(adapter, slot, 'A');
-    await typeAndSubmit(live.tty, `fixture park ${marker}`);
-    await event(slot, 'parked', marker);
-    await answerScreen(live.tty, `${marker}-chunk1`, sandbox.profile);
     await adapter.nap?.(live);
-    slot.release(marker);
-    await event(slot, 'completed', marker);
-    await event(slot, 'settled');
-    assertTurn(slot.history(), slot.events(), 'park', marker);
-    await adapter.assertNapped?.(live);
-    await adapter.wake?.(live);
-    const result = await completed(slot, live.tty, 'park', marker, sandbox.profile);
+    slot.trigger('agent');
+    const result = await completed(slot, live.tty, 'fast', marker, sandbox.profile);
+    await adapter.assertAwake?.(live);
     assert.equal(records(slot, 'session-start').length, 1, 'wake did not relaunch Pi');
     await quit(adapter, live, slot);
     return result;
   },
 
-  // M15, M18: a napped dialog blocks, then either presents on wake or cancels exactly once.
+  // M15, M18: a dialog an extension raises while the pane is napped wakes it and shows at once, then is answered,
+  // aborted or times out exactly once.
   ...Object.fromEntries(
     ['answer', 'abort', 'timeout'].map(mode => [
       `plugin-dialog-${mode}`,
-      async (sandbox, adapter) => {
-        const slot = sandbox.session('A', { dialog: mode, dialogMs: 1250 });
-        const marker = markerFor(sandbox.seed, `dialog-${mode}`);
-        const live = await open(adapter, slot, 'A');
-        await event(slot, 'view-create');
-        await typeAndSubmit(live.tty, `fixture dialog ${marker}`);
-        await event(slot, 'request', marker);
-        if (adapter.nap) {
-          await adapter.nap(live);
-          await event(slot, 'view-dispose');
-        }
-        const viewsBefore = records(slot, 'view-create').length;
-        slot.release(marker);
-        const opened = await event(slot, 'dialog-open');
-        assert.equal(opened.hasUI, true, 'napped plugin still has a UI');
-        await adapter.assertBlocked?.(live);
-        if (adapter.nap) {
-          assert.equal(records(slot, 'view-create').length, viewsBefore, 'dialog must not construct a view');
-          assert.ok(!question(live.tty.screen()), 'dialog must not render while napped');
-        }
-        if (mode === 'answer') {
-          await adapter.wake?.(live);
-          await live.tty.waitForScreen('plugin question is visible', question);
-          await typeAndSubmit(live.tty, 'synthetic-answer', '> synthetic-answer');
-        } else if (mode === 'abort') {
-          slot.abortDialog();
-        } else {
-          await adapter.expireDialog?.(live, slot);
-        }
-        const result = await event(slot, 'dialog-result');
-        const value = mode === 'answer' ? 'synthetic-answer' : null;
-        assert.equal(result.value, value);
-        if (mode !== 'answer') {
-          await event(slot, 'settled');
-          await adapter.assertNapped?.(live);
+      Object.assign(
+        async (sandbox, adapter) => {
+          const slot = sandbox.session('A', { dialog: mode, dialogMs: 1250 });
+          const live = await open(adapter, slot, 'A');
+          await event(slot, 'view-create');
+          if (adapter.nap) {
+            await adapter.nap(live);
+            await event(slot, 'view-dispose');
+          }
+          slot.trigger('dialog');
+          const opened = await event(slot, 'dialog-open');
+          assert.equal(opened.hasUI, true, 'napped plugin still has a UI');
+          await adapter.assertBlocked?.(live);
+          await live.tty.waitForScreen('plugin question is visible without a wake request', question);
+          await adapter.assertAwake?.(live);
+          if (mode === 'answer') {
+            await typeAndSubmit(live.tty, 'synthetic-answer', '> synthetic-answer');
+          } else if (mode === 'abort') {
+            slot.abortDialog();
+          } else {
+            await adapter.expireDialog?.(live, slot);
+          }
+          const result = await event(slot, 'dialog-result');
+          const value = mode === 'answer' ? 'synthetic-answer' : null;
+          assert.equal(result.value, value);
           await adapter.assertNotBlocked?.(live);
-          if (adapter.nap)
-            assert.equal(records(slot, 'view-create').length, viewsBefore, 'cancel must not construct a view');
-          await adapter.wake?.(live);
-        }
-        const outcome = await completed(slot, live.tty, 'dialog', marker, sandbox.profile);
-        assert.ok(!question(live.tty.screen()), 'no stale question after settlement');
-        assert.equal(records(slot, 'session-start').length, 1);
-        await quit(adapter, live, slot);
-        assert.equal(records(slot, 'dialog-result').length, 1);
-        const tools = slot
-          .history()
-          .filter(entry => entry.type === 'message' && entry.message.toolCallId === `fixture-${marker}`);
-        assert.deepEqual(
-          tools.map(entry => text(entry.message)),
-          [value ?? 'cancelled'],
-        );
-        return { ...outcome, value };
-      },
+          await live.tty.waitForScreen('no stale question after settlement', screen => !question(screen));
+          assert.equal(records(slot, 'session-start').length, 1);
+          await quit(adapter, live, slot);
+          assert.equal(records(slot, 'dialog-result').length, 1);
+          return { value };
+        },
+        { napMs: 1000 },
+      ),
     ]),
   ),
 };
+
+// Scenarios that look at napping run lightd with this quiet period; the others run without napping.
+scenarios['napped-live-turn'].napMs = 1500;

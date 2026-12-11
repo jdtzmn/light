@@ -47,7 +47,9 @@ for (const profile of ['fullscreen', 'regular']) {
   });
 }
 
-test('nap while streaming, then wake shows the completed answer', { timeout: 30000 }, async t => {
+test('a nap is refused while the agent works, then granted and woken once it has answered', {
+  timeout: 30000,
+}, async t => {
   const sandbox = createSandbox();
   t.after(() => sandbox.dispose());
   const slot = sandbox.session('stream');
@@ -56,12 +58,16 @@ test('nap while streaming, then wake shows the completed answer', { timeout: 300
   await live.tty.waitForScreen('first chunk', screen => has(screen, 'A-chunk1'));
   assert.equal((await live.request('status')).activity, 'working');
 
+  const refused = await live.request('nap');
+  assert.deepEqual([refused.ok, refused.renderer], [false, 'awake']);
+  assert.match(refused.reason, /agent is working/);
+  slot.release('A');
+  await live.tty.waitForScreen('completed answer', screen => has(screen, 'A-complete'));
+  await eventually('idle', async () => (await live.request('status')).activity === 'idle' || undefined);
+
   const napped = await live.request('nap');
-  assert.deepEqual([napped.ok, napped.renderer, napped.activity], [true, 'napped', 'working']);
+  assert.deepEqual([napped.ok, napped.renderer, napped.activity], [true, 'napped', 'idle']);
   await silentWhile(live, async () => {
-    slot.release('A');
-    await slot.waitForProviderEvent(event => event.type === 'settled', 'turn settles while napped');
-    await eventually('idle while napped', async () => (await live.request('status')).activity === 'idle' || undefined);
     // Keys typed at a napped host are dropped, not echoed or queued into the editor.
     live.tty.write('zzz');
     await new Promise(resolve => setTimeout(resolve, 200));
@@ -74,55 +80,54 @@ test('nap while streaming, then wake shows the completed answer', { timeout: 300
   assert.equal(slot.events().filter(event => event.type === 'request').length, 1);
 });
 
-test('wake mid-turn keeps streaming into one live message', { timeout: 30000 }, async t => {
+test('a turn an extension starts while napped wakes the host at once and streams into one live message', {
+  timeout: 30000,
+}, async t => {
   const sandbox = createSandbox();
   t.after(() => sandbox.dispose());
   const slot = sandbox.session('midturn');
   const live = await started(t, slot);
-  await typeAndSubmit(live.tty, 'fixture park B');
-  await live.tty.waitForScreen('first chunk', screen => has(screen, 'B-chunk1'));
   assert.equal((await live.request('nap')).renderer, 'napped');
-  assert.equal((await live.request('wake')).activity, 'working');
-  await live.tty.waitForScreen('chunk after wake', screen => has(screen, 'B-chunk1'));
-  slot.release('B');
-  const screen = await live.tty.waitForScreen('completed', screen => has(screen, 'B-complete'));
-  const rows = screen.rows.filter(row => row.includes('B-chunk1'));
+  slot.trigger('agent');
+  const screen = await live.tty.waitForScreen('completed', screen => has(screen, 'selfstarted-complete'));
+  const status = await live.request('status');
+  assert.deepEqual([status.renderer, status.woke], ['awake', 'agent']);
+  const rows = screen.rows.filter(row => row.includes('selfstarted-complete'));
   assert.equal(rows.length, 1, `assistant message drawn ${rows.length} times`);
-  assert.match(rows[0], /B-chunk1 B-complete/);
   assert.ok(has(screen, 'Warning: ripgrep not found'), 'launch notices survive a nap');
 });
 
-test('a dialog raised while napped is held and shown on wake', { timeout: 30000 }, async t => {
+test('a warning raised while napped wakes the host and is still there after it', { timeout: 30000 }, async t => {
+  const sandbox = createSandbox();
+  t.after(() => sandbox.dispose());
+  const slot = sandbox.session('warning');
+  const live = await started(t, slot);
+  assert.equal((await live.request('nap')).renderer, 'napped');
+  slot.trigger('warning');
+  const screen = await live.tty.waitForScreen('warning', screen => has(screen, 'FIXTURE-WARNING'));
+  assert.equal(screen.rows.filter(row => row.includes('FIXTURE-WARNING')).length, 1);
+  assert.equal((await live.request('status')).woke, 'notice');
+});
+
+test('a dialog raised while napped wakes the host and is shown at once', { timeout: 30000 }, async t => {
   const sandbox = createSandbox();
   t.after(() => sandbox.dispose());
   const slot = sandbox.session('dialog', { dialog: 'answer' });
   const live = await started(t, slot);
-  await typeAndSubmit(live.tty, 'fixture dialog D');
-  await slot.waitForProviderEvent(event => event.type === 'request', 'request');
   assert.equal((await live.request('nap')).renderer, 'napped');
   // Napping disposes plugin widget views; wake rebuilds them from their factories.
   const views = type => slot.events().filter(event => event.type === type).length;
   await slot.waitForProviderEvent(event => event.type === 'view-dispose', 'widget disposed on nap');
 
-  await silentWhile(live, async () => {
-    slot.release('D');
-    const open = await slot.waitForProviderEvent(event => event.type === 'dialog-open', 'dialog opens while napped');
-    assert.equal(open.hasUI, true);
-    const blocked = await eventually('blocked status', async () => {
-      const status = await live.request('status');
-      return status.activity === 'blocked' && status;
-    });
-    assert.equal(blocked.renderer, 'napped', 'a held dialog must not wake the host');
-    assert.match(blocked.reason, /FIXTURE-QUESTION/);
-  });
-  assert.ok(!slot.events().some(event => event.type === 'dialog-result'), 'dialog resolved without an answer');
-  assert.equal(views('view-create'), 1, 'a held dialog must not construct a view');
-
-  assert.equal((await live.request('wake')).renderer, 'awake');
+  slot.trigger('dialog');
+  const open = await slot.waitForProviderEvent(event => event.type === 'dialog-open', 'dialog opens while napped');
+  assert.equal(open.hasUI, true);
   await live.tty.waitForScreen(
-    'held dialog',
+    'dialog without a wake request',
     screen => has(screen, 'FIXTURE-QUESTION') && has(screen, 'FIXTURE-WIDGET'),
   );
+  const status = await live.request('status');
+  assert.deepEqual([status.renderer, status.activity, status.woke], ['awake', 'blocked', 'dialog']);
   assert.deepEqual([views('view-create'), views('view-dispose')], [2, 1]);
   const deferred = await live.request('nap');
   assert.deepEqual([deferred.ok, deferred.renderer], [false, 'awake'], 'an active dialog defers nap');

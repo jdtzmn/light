@@ -57,7 +57,9 @@ for (const profile of ['fullscreen', 'regular']) {
   });
 }
 
-test('worker: nap while streaming, then wake shows the completed answer', { timeout: 30000 }, async t => {
+test('worker: a nap is refused while the agent works, then granted and woken once it has answered', {
+  timeout: 30000,
+}, async t => {
   const after = cleanup(t);
   const sandbox = createSandbox();
   after(() => sandbox.dispose());
@@ -67,12 +69,16 @@ test('worker: nap while streaming, then wake shows the completed answer', { time
   await typeAndSubmit(tty, 'fixture park A');
   await tty.waitForScreen('first chunk', screen => has(screen, 'A-chunk1'));
 
+  const refused = await tty.request('nap');
+  assert.deepEqual([refused.ok, refused.renderer], [false, 'awake']);
+  assert.match(refused.reason, /agent is working/);
+  slot.release('A');
+  await tty.waitForScreen('completed answer', screen => has(screen, 'A-complete'));
+  await eventually('idle', async () => (await tty.request('status')).activity === 'idle' || undefined);
+
   const napped = await tty.request('nap');
-  assert.deepEqual([napped.ok, napped.renderer, napped.activity], [true, 'napped', 'working']);
+  assert.deepEqual([napped.ok, napped.renderer, napped.activity], [true, 'napped', 'idle']);
   await silentWhile(tty, async () => {
-    slot.release('A');
-    await slot.waitForProviderEvent(event => event.type === 'settled', 'turn settles while napped');
-    await eventually('idle while napped', async () => (await tty.request('status')).activity === 'idle' || undefined);
     tty.write('zzz');
     await new Promise(resolve => setTimeout(resolve, 200));
   });
@@ -83,31 +89,21 @@ test('worker: nap while streaming, then wake shows the completed answer', { time
   assert.ok(!has(screen, 'zzz'), 'input typed while napped reached the editor');
 });
 
-test('worker: a dialog raised while napped is held and shown on wake', { timeout: 30000 }, async t => {
+test('worker: a dialog raised while napped wakes the worker and is shown at once', { timeout: 30000 }, async t => {
   const after = cleanup(t);
   const sandbox = createSandbox();
   after(() => sandbox.dispose());
   const host = await workerHost(after);
   const slot = sandbox.session('dialog', { dialog: 'answer' });
   const tty = await started(after, host, 'dialog', slot);
-  await typeAndSubmit(tty, 'fixture dialog D');
-  await slot.waitForProviderEvent(event => event.type === 'request', 'request');
   assert.equal((await tty.request('nap')).renderer, 'napped');
 
-  await silentWhile(tty, async () => {
-    slot.release('D');
-    const open = await slot.waitForProviderEvent(event => event.type === 'dialog-open', 'dialog opens while napped');
-    assert.equal(open.hasUI, true);
-    const blocked = await eventually('blocked status', async () => {
-      const status = await tty.request('status');
-      return status.activity === 'blocked' && status;
-    });
-    assert.equal(blocked.renderer, 'napped', 'a held dialog must not wake the worker');
-    assert.match(blocked.reason, /FIXTURE-QUESTION/);
-  });
-
-  assert.equal((await tty.request('wake')).renderer, 'awake');
-  await tty.waitForScreen('held dialog', screen => has(screen, 'FIXTURE-QUESTION'));
+  slot.trigger('dialog');
+  const open = await slot.waitForProviderEvent(event => event.type === 'dialog-open', 'dialog opens while napped');
+  assert.equal(open.hasUI, true);
+  await tty.waitForScreen('dialog without a wake request', screen => has(screen, 'FIXTURE-QUESTION'));
+  const status = await tty.request('status');
+  assert.deepEqual([status.renderer, status.activity, status.woke], ['awake', 'blocked', 'dialog']);
   tty.write('held-answer');
   await tty.waitForScreen('typed answer', screen => has(screen, 'held-answer'));
   tty.write('\r');

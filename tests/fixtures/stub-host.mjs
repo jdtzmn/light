@@ -5,7 +5,8 @@
 // stream before it starts, and ends quietly if another session has the file. STUB_PROGRESS=a,b reports those
 // extension loads on `events` requests and then writes nothing until input; input `late` reports one more, silently.
 // STUB_DEFER_NAPS=N refuses the first N `nap` requests, as a dialog or editor holds the terminal; input `tick N` writes
-// a line every 100 ms, N times, then `tick done`. STUB_WARNING=text is a warning on every `events` request. STUB_IGNORE_QUIT=1 acknowledges `quit` and keeps running.
+// a line every 100 ms, N times, then `tick done`; input `selfwake MS REASON` wakes the napped renderer by itself after
+// MS ms and reports REASON as why, as Pi's host does when something it draws wakes it. STUB_WARNING=text is a warning on every `events` request. STUB_IGNORE_QUIT=1 acknowledges `quit` and keeps running.
 import net from 'node:net';
 
 const control = process.env.LIGHT_HOST_CONTROL;
@@ -46,6 +47,7 @@ const server = net.createServer(socket => {
     }
     if (op === 'claimed') verdicts.get(message.serial)?.(message.owner);
     if (op === 'notice') state.notice = message.text;
+    if (op === 'redraw' || op === 'wake' || op === 'nap') state.woke = undefined;
     if (op === 'redraw') {
       state.renderer = 'awake';
       // The broker resizes just before asking; SIGWINCH may not have been processed yet.
@@ -63,7 +65,7 @@ const server = net.createServer(socket => {
       say('[woke]');
     }
     socket.end(
-      `${JSON.stringify({ ok: true, renderer: state.renderer, activity: state.activity, reason: `stub ${op}` })}\n`,
+      `${JSON.stringify({ ok: true, renderer: state.renderer, activity: state.activity, reason: `stub ${op}`, woke: state.woke })}\n`,
     );
     if (op === 'quit' && !process.env.STUB_IGNORE_QUIT) socket.on('close', () => process.exit(0));
   });
@@ -84,7 +86,7 @@ process.stdin.on('data', chunk => {
       line += char;
       continue;
     }
-    const [command, arg] = line.split(' ');
+    const [command, arg, reason] = line.split(' ');
     line = '';
     if (command === 'exit') process.exit(Number(arg));
     else if (command === 'burst') {
@@ -106,6 +108,12 @@ process.stdin.on('data', chunk => {
       say(`env ${JSON.stringify({ env, cwd: process.cwd() })}`);
     } else if (command === 'size') say(size());
     else if (command === 'flood') say(`${'x'.repeat(Number(arg))}<flood-end>`);
+    else if (command === 'selfwake')
+      setTimeout(() => {
+        if (state.renderer !== 'napped') return;
+        Object.assign(state, { renderer: 'awake', woke: reason });
+        say('[self-woke]');
+      }, Number(arg));
     else if (command === 'tick') {
       for (let n = 1; n <= Number(arg); n++) setTimeout(() => say(`tick ${n}`), n * 100);
       setTimeout(() => say('tick done'), (Number(arg) + 1) * 100);

@@ -20,10 +20,8 @@ pub fn default_sessions_per_host(model: &str) -> usize {
     if model == "shared" { 10 } else { 5 }
 }
 
-/// How long a blurred terminal stays awake before its session naps, when nothing sets it.
-pub const NAP_AFTER_BLUR_MS: u64 = 2_000;
-/// How long a terminal that never reports focus may go without input or output before its session naps.
-pub const NAP_AFTER_IDLE_MS: u64 = 15 * 60 * 1_000;
+/// How long a session may go without output or input before it naps, when nothing sets it.
+pub const NAP_AFTER_IDLE_MS: u64 = 60 * 1_000;
 
 /// A flag as an environment variable spells it.
 pub fn parse_flag(text: &str) -> Option<bool> {
@@ -82,13 +80,6 @@ const SETTINGS: &[Setting] = &[
     },
     Setting {
         section: "nap",
-        key: "afterBlurMs",
-        var: "LIGHT_NAP_BLUR_MS",
-        kind: Kind::Count,
-        daemon: true,
-    },
-    Setting {
-        section: "nap",
         key: "afterIdleMs",
         var: "LIGHT_NAP_IDLE_MS",
         kind: Kind::Count,
@@ -100,7 +91,6 @@ const SETTINGS: &[Setting] = &[
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NapSettings {
     pub enabled: bool,
-    pub after_blur_ms: u64,
     pub after_idle_ms: u64,
 }
 
@@ -192,7 +182,6 @@ impl Config {
             worker_heap_mb: count("host", "workerHeapMb")?,
             nap: NapSettings {
                 enabled: enabled.unwrap_or(true),
-                after_blur_ms: count("nap", "afterBlurMs")?.unwrap_or(NAP_AFTER_BLUR_MS),
                 after_idle_ms: count("nap", "afterIdleMs")?.unwrap_or(NAP_AFTER_IDLE_MS),
             },
             model,
@@ -323,28 +312,22 @@ mod tests {
 
     #[test]
     fn user_file_sets_the_nap_timings() {
-        let config = files(
-            r#"{"nap":{"enabled":false,"afterBlurMs":700,"afterIdleMs":60000}}"#,
-            "{}",
-        )
-        .unwrap();
+        let config = files(r#"{"nap":{"enabled":false,"afterIdleMs":90000}}"#, "{}").unwrap();
         assert_eq!(config.vars["LIGHT_NAP_ENABLED"], "false");
-        assert_eq!(config.vars["LIGHT_NAP_BLUR_MS"], "700");
-        assert_eq!(config.vars["LIGHT_NAP_IDLE_MS"], "60000");
+        assert_eq!(config.vars["LIGHT_NAP_IDLE_MS"], "90000");
         assert!(config.warnings.is_empty());
         assert_eq!(
             config.daemon().unwrap().nap,
             NapSettings {
                 enabled: false,
-                after_blur_ms: 700,
-                after_idle_ms: 60_000
+                after_idle_ms: 90_000
             }
         );
     }
 
     #[test]
     fn project_file_cannot_set_the_nap_settings() {
-        let config = files("{}", r#"{"nap":{"enabled":false,"afterBlurMs":1}}"#).unwrap();
+        let config = files("{}", r#"{"nap":{"enabled":false,"afterIdleMs":1}}"#).unwrap();
         assert!(config.vars.is_empty());
         assert_eq!(config.warnings.len(), 2);
         assert!(
@@ -368,8 +351,7 @@ mod tests {
                 worker_heap_mb: Some(512),
                 nap: NapSettings {
                     enabled: true,
-                    after_blur_ms: 2_000,
-                    after_idle_ms: 900_000
+                    after_idle_ms: 60_000
                 }
             }
         );
@@ -382,8 +364,7 @@ mod tests {
                 worker_heap_mb: None,
                 nap: NapSettings {
                     enabled: true,
-                    after_blur_ms: 2_000,
-                    after_idle_ms: 900_000
+                    after_idle_ms: 60_000
                 }
             }
         );
@@ -447,8 +428,8 @@ mod tests {
                 "user.json: nap.enabled must be true or false",
             ),
             (
-                r#"{"nap":{"afterBlurMs":0}}"#,
-                "user.json: nap.afterBlurMs must be a positive integer",
+                r#"{"nap":{"afterIdleMs":0}}"#,
+                "user.json: nap.afterIdleMs must be a positive integer",
             ),
             (
                 r#"{"nap":{"afterIdleMs":"15m"}}"#,

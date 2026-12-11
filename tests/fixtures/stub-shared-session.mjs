@@ -52,7 +52,7 @@ export default function setup() {
           line += char;
           continue;
         }
-        const [command, arg] = line.split(' ');
+        const [command, arg, reason] = line.split(' ');
         line = '';
         if (command === 'exit') process.exit(Number(arg));
         else if (command === 'burst') {
@@ -76,7 +76,13 @@ export default function setup() {
             ),
           );
           say(`env ${JSON.stringify({ env, cwd: process.cwd() })}`);
-        } else if (command === 'size') say(size());
+        } else if (command === 'selfwake')
+          setTimeout(() => {
+            if (state.renderer !== 'napped') return;
+            Object.assign(state, { renderer: 'awake', woke: reason });
+            say('[self-woke]');
+          }, Number(arg));
+        else if (command === 'size') say(size());
         else if (command === 'spin') {
           // Holds the shard's event loop, as a session doing synchronous work would.
           const end = Date.now() + Number(arg);
@@ -123,6 +129,7 @@ export default function setup() {
             .then(spin)
             .then(() => ({ ok: true, renderer: state.renderer, activity: state.activity, reason: 'stub spin' }));
         if (op === 'spin') spin();
+        if (op === 'redraw' || op === 'wake' || op === 'nap') state.woke = undefined;
         if (op === 'redraw') {
           state.renderer = 'awake';
           say(`[redraw ${++state.redraws}] ${size()}${state.notice ? ` notice=${state.notice}` : ''}`);
@@ -144,7 +151,7 @@ export default function setup() {
         }
         if (op === 'quit' && !process.env.STUB_IGNORE_QUIT) setImmediate(() => process.exit(0));
         else if (op === 'quit') say('quit ignored');
-        return { ok: true, renderer: state.renderer, activity: state.activity, reason: `stub ${op}` };
+        return { ok: true, renderer: state.renderer, activity: state.activity, reason: `stub ${op}`, woke: state.woke };
       },
     };
   };

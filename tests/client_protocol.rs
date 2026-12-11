@@ -899,7 +899,7 @@ fn reload_sends_the_resolved_settings_and_says_what_changed() {
     let broker = Broker::fixture();
     write_config(
         broker.dir.join(".config/light/config.json"),
-        r#"{"host":{"model":"worker","sessionsPerShard":3,"workerHeapMb":512},"nap":{"enabled":false,"afterBlurMs":700}}"#,
+        r#"{"host":{"model":"worker","sessionsPerShard":3,"workerHeapMb":512},"nap":{"enabled":false,"afterIdleMs":90000}}"#,
     );
     write_config(broker.dir.join(".light/config.json"), r#"{"host":{"model":"shared"}}"#);
     // The environment beats the user file; the project file cannot set a daemon-wide key.
@@ -907,13 +907,13 @@ fn reload_sends_the_resolved_settings_and_says_what_changed() {
         &broker,
         &[("LIGHT_SESSIONS_PER_HOST", "9")],
         json!({"op":"reload", "changed":{"model":["shared", "worker"], "sessionsPerHost":[10, 9], "workerHeapMb":[null, 512],
-            "nap.enabled":[true, false], "nap.afterBlurMs":[2000, 700]},
+            "nap.enabled":[true, false], "nap.afterIdleMs":[60000, 90000]},
             "left":{"shared":12}}),
     );
     assert_eq!(
         request,
         json!({"op":"reload", "model":"worker", "sessionsPerHost":9, "workerHeapMb":512,
-            "nap":{"enabled":false, "afterBlurMs":700, "afterIdleMs":900_000}})
+            "nap":{"enabled":false, "afterIdleMs":90_000}})
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert_eq!(
@@ -922,7 +922,7 @@ fn reload_sends_the_resolved_settings_and_says_what_changed() {
          lightd: host.sessionsPerShard 10 → 9 (applies to new hosts)\n\
          lightd: host.workerHeapMb default → 512 (applies to new worker hosts)\n\
          lightd: nap.enabled true → false (applies to running sessions too)\n\
-         lightd: nap.afterBlurMs 2000 → 700 (applies to running sessions too)\n"
+         lightd: nap.afterIdleMs 60000 → 90000 (applies to running sessions too)\n"
     );
     assert!(
         String::from_utf8_lossy(&output.stderr).contains(".light/config.json: host.model is ignored"),
@@ -939,7 +939,7 @@ fn reload_with_no_defaults_asks_for_the_defaults_and_reports_no_change() {
     assert_eq!(
         request,
         json!({"op":"reload", "model":"shared", "sessionsPerHost":10, "workerHeapMb":null,
-            "nap":{"enabled":true, "afterBlurMs":2000, "afterIdleMs":900_000}})
+            "nap":{"enabled":true, "afterIdleMs":60_000}})
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout), "lightd: settings unchanged\n");
     code(output, 0);

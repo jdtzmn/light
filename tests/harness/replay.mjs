@@ -25,7 +25,7 @@ async function run(name, target, seed, profile, stock) {
   let failure;
   try {
     assert.equal(process.versions.node, pins.node, 'use the pinned Node binary');
-    const adapter = await createAdapter(target, sandbox, diagnostics, cleanup);
+    const adapter = await createAdapter(target, sandbox, diagnostics, cleanup, { napMs: scenarios[name].napMs });
     const actual = await scenarios[name](sandbox, adapter);
     if (stock)
       assert.deepEqual(actual, stock, 'final screen cells / normalized JSONL differ from uninterrupted stock Pi');
