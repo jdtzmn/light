@@ -66,7 +66,7 @@ export PATH="$PWD/target/release:$PATH"
 
 > [!WARNING]
 > `brew upgrade` deletes the previous release, which a running `lightd` still needs to start new sessions. Upgrade
-> with no sessions open, or see [Upgrading](docs/upgrading.md#homebrew).
+> with no sessions open, or see [Upgrading](docs/guides/upgrading.md#homebrew).
 
 ## Usage
 
@@ -102,7 +102,7 @@ SESSION     FOLDER      MODEL   STATE   ACTIVITY  AGE
 > ID.
 
 Pi's own commands and non-interactive modes (`light -p`, `light config`, …) run Pi directly, without a session.
-`light --help` shows Light's help; `light -- --help` shows Pi's. More in [Using Light](docs/usage.md).
+`light --help` shows Light's help; `light -- --help` shows Pi's. More in [Using Light](docs/guides/using-light.md).
 
 ## Configuration
 
@@ -120,7 +120,7 @@ variables override both:
 | `nap.enabled` | `true` | Stop rendering sessions with nothing to draw |
 
 `light reload` applies changes to a running `lightd`. Every key and environment variable is in
-[Configuration](docs/configuration.md).
+[Configuration](docs/reference/configuration.md).
 
 ## How it works
 
@@ -137,14 +137,19 @@ every extension.
 > [!IMPORTANT]
 > Sessions in a shared process share one JavaScript thread, so an extension that blocks it (`spawnSync`, a CPU loop)
 > pauses the other sessions until it stops. Light reports and moves sessions that do this. If you'd rather not share,
-> set `host.model` to `dedicated`. [Host models](docs/host-models.md) has the full list of trade-offs and the memory
+> set `host.model` to `dedicated`. [Host models](docs/concepts/host-models.md) has the full list of trade-offs and the memory
 > numbers.
 
 ## Documentation
 
-- [Using Light](docs/usage.md): sessions, commands, napping
-- [Configuration](docs/configuration.md): every setting, `light reload`, environment variables
-- [Host models](docs/host-models.md): shared and dedicated, their trade-offs, and how memory is measured
-- [Troubleshooting](docs/troubleshooting.md): slow or stuck sessions and error messages
-- [Upgrading](docs/upgrading.md): upgrading with sessions open
+Read it at [jdtzmn.github.io/light](https://jdtzmn.github.io/light/), or in the repository:
+
+- [Installation](docs/getting-started/installation.md) and [Quick start](docs/getting-started/quick-start.md)
+- [Coming from Pi](docs/getting-started/coming-from-pi.md): what stays the same and what differs
+- [Using Light](docs/guides/using-light.md): sessions, commands, napping
+- [Upgrading](docs/guides/upgrading.md): upgrading with sessions open
+- [How it works](docs/concepts/how-it-works.md) and [Host models](docs/concepts/host-models.md): shared and dedicated,
+  their trade-offs, and how memory is measured
+- [Configuration](docs/reference/configuration.md): every setting, `light reload`, environment variables
+- [Troubleshooting](docs/reference/troubleshooting.md): slow or stuck sessions and error messages
 - [Contributing](CONTRIBUTING.md): building, tests, and upgrading Pi

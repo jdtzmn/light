@@ -2,7 +2,7 @@
 
 | Model | What it is | Status |
 |---|---|---|
-| `shared` | Many sessions in one Node isolate, each with its own extension module state | **Default.** Passes parity: 11/11 behaviour, 10/10 screens ([parity-shared](benchmarks/parity-shared-2026-12-02.md)); 0 failures with real extensions that stock Pi passes ([real-extensions-shared](benchmarks/real-extensions-shared-2026-12-02.md)) |
+| `shared` | Many sessions in one Node isolate, each with its own extension module state | **Default.** Passes parity: 11/11 behaviour, 10/10 screens ([parity-shared](https://github.com/jdtzmn/light/blob/main/docs/benchmarks/parity-shared-2026-12-02.md)); 0 failures with real extensions that stock Pi passes ([real-extensions-shared](https://github.com/jdtzmn/light/blob/main/docs/benchmarks/real-extensions-shared-2026-12-02.md)) |
 | `dedicated` | One Pi process per session on its own PTY | Opt-in. Passes parity: 11/11 behaviour, 10/10 screens. The closest to stock `pi` |
 | `worker` | One Node worker thread per session, several per process | Passes parity, but saves nothing with real extensions |
 
@@ -11,7 +11,7 @@ What you give up for that:
 
 - **One JS thread per shard.** Up to 10 sessions share a Node process, so an extension that blocks the event loop
   (`spawnSync`, large synchronous file I/O, a CPU loop) freezes the other sessions in its shard until it stops.
-  [Troubleshooting](troubleshooting.md) covers how to find it and what Light does about it. Even
+  [Troubleshooting](../reference/troubleshooting.md) covers how to find it and what Light does about it. Even
   without a stall, a session that starts or wakes holds the thread briefly: in a run with 10 sessions and 10
   extensions, a keystroke in a neighbour waited up to about 60 ms (p99) while another session started, and about
   35 ms while one woke ([#127](https://github.com/jdtzmn/light/issues/127)).
@@ -55,9 +55,9 @@ host runs every session in one Node process with its own extension instances, so
 of a process. (Light's `dedicated` host, one Pi process per session, tracks stock Pi closely and isn't shown.) Child
 processes that extensions start cost the same with or without Light.
 
-The chart comes from the latest run of the [Benchmark workflow](../.github/workflows/benchmark.yml) (every release tag;
+The chart comes from the latest run of the [Benchmark workflow](https://github.com/jdtzmn/light/blob/main/.github/workflows/benchmark.yml) (every release tag;
 5, 10 and 15 sessions on a GitHub `macos-15` runner) and lives with the raw data on the
-[`benchmarks`](https://github.com/jdtzmn/light/tree/benchmarks) branch. [`benchmarks/`](../benchmarks/README.md) explains
+[`benchmarks`](https://github.com/jdtzmn/light/tree/benchmarks) branch. [`benchmarks/`](https://github.com/jdtzmn/light/blob/main/benchmarks/README.md) explains
 the method and how to run it yourself, including with your own extensions. Startup time, memory kept after sessions
-close, and typing latency are in the latest local [report](benchmarks/), with each gate from the
-[server plan](plans/pi-server-plan-2026-12-02.md) marked.
+close, and typing latency are in the latest local [report](https://github.com/jdtzmn/light/tree/main/docs/benchmarks), with each gate from the
+[server plan](https://github.com/jdtzmn/light/blob/main/docs/plans/pi-server-plan-2026-12-02.md) marked.

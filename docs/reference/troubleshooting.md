@@ -39,7 +39,7 @@ resumes them.
 ## `Cannot find module` after `brew upgrade`
 
 `brew upgrade` deleted the previous release's files while its `lightd` was still running. That `lightd` keeps the
-sessions it has but can't start new hosts. See [Upgrading with Homebrew](upgrading.md#homebrew).
+sessions it has but can't start new hosts. See [Upgrading with Homebrew](../guides/upgrading.md#homebrew).
 
 ## `lightd` won't start
 

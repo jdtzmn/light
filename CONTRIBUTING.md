@@ -10,6 +10,20 @@ cargo test                   # broker and client protocol
 The parity harness, which replays scenarios against stock Pi and Light, is in [`tests/harness`](tests/harness).
 [parity-2026-12-01](docs/benchmarks/parity-2026-12-01.md) explains how to run it.
 
+### Docs
+
+The documentation site is [VitePress](https://vitepress.dev) over the Markdown in [`docs/`](docs), published to
+<https://jdtzmn.github.io/light/> from `main` by [`docs.yml`](.github/workflows/docs.yml). Preview it with live reload:
+
+```sh
+cd docs && npm ci && npm run dev
+```
+
+`npm run build` makes the static site in `docs/.vitepress/dist`, and fails on a broken link between pages. CI also
+runs [lychee](https://lychee.cli.rs) over the built HTML, the README and this file, for links and `#fragments`;
+`docs/plans` and `docs/benchmarks` stay off the site. Pages link to each other with relative `.md` paths, and to files
+outside `docs/` with GitHub URLs.
+
 ### Upgrading Pi
 
 Light pins Pi in `host/package.json` and `tests/harness/package.json` and patches a few of its functions as Node
