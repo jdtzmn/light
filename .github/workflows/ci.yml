@@ -2,8 +2,6 @@ name: CI
 
 on:
   pull_request:
-    # labeled: the `macos` label adds the macOS job to a PR.
-    types: [opened, synchronize, reopened, labeled]
   push:
     branches: [main]
   schedule:
@@ -13,18 +11,12 @@ permissions:
   contents: read
 
 concurrency:
-  # The nightly run must not queue behind, or replace, a main push run. Adding an unrelated label runs nothing, so it
-  # gets its own group instead of cancelling the PR's run in progress.
-  group: >-
-    ci-${{ github.event_name == 'schedule' && 'nightly'
-    || (github.event.action == 'labeled' && github.event.label.name != 'macos') && github.run_id
-    || github.ref }}
+  # The nightly run must not queue behind, or replace, a main push run.
+  group: ci-${{ github.event_name == 'schedule' && 'nightly' || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   lint:
-    # Only the `macos` label is worth a run; other labels skip lint, and with it the test job.
-    if: github.event.action != 'labeled' || github.event.label.name == 'macos'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -58,16 +50,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Linux every time (PRs and main pushes: cargo, host and real-Pi session tests).
-        # macOS minutes cost 10x, so macOS runs nightly and on PRs labelled `macos`, not on every push.
+        # macOS and Linux every time (PRs and main pushes: cargo, host and real-Pi session tests).
         # The nightly run adds Homebrew's current node, Linux only.
         include: >-
           ${{ fromJSON(
           github.event_name == 'schedule'
           && '[{"os":"macos-15","node":"24.16.0"},{"os":"ubuntu-24.04","node":"24.16.0"},{"os":"ubuntu-24.04","node":"26"}]'
-          || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'macos'))
-          && '[{"os":"macos-15","node":"24.16.0"},{"os":"ubuntu-24.04","node":"24.16.0"}]'
-          || '[{"os":"ubuntu-24.04","node":"24.16.0"}]') }}
+          || '[{"os":"macos-15","node":"24.16.0"},{"os":"ubuntu-24.04","node":"24.16.0"}]') }}
     name: test (${{ matrix.os }}, node ${{ matrix.node }})
     runs-on: ${{ matrix.os }}
     # A hung test should fail fast rather than run to GitHub's six-hour default.
