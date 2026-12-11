@@ -601,9 +601,10 @@ fn focus(conn: &mut Conn, focused: bool) {
     conn.send(json!({"op":"terminal-focus", "epoch":conn.epoch, "focused":focused}));
 }
 
-/// A daemon whose sessions nap after half a second without output or input.
+/// A daemon whose sessions nap after a second and a half without output or input: short enough to wait for, long enough
+/// that a slow runner finishes starting (and a wake) before the nap comes due.
 fn quick_nap(model: &str) -> Daemon {
-    Daemon::start_with(model, &[("LIGHT_NAP_IDLE_MS", "500")])
+    Daemon::start_with(model, &[("LIGHT_NAP_IDLE_MS", "1500")])
 }
 
 fn napped(daemon: &Daemon, id: &str) {
@@ -696,13 +697,13 @@ fn a_session_naps_after_the_configured_quiet_period(model: &str) {
 
 /// A reload's nap settings reach sessions that are already running, in both directions.
 fn reload_changes_napping_for_a_running_session(model: &str) {
-    let daemon = Daemon::start_with(model, &[("LIGHT_NAP_IDLE_MS", "600")]);
+    let daemon = Daemon::start_with(model, &[("LIGHT_NAP_IDLE_MS", "2000")]);
     let (mut conn, id, _) = daemon.create(&[], json!({}), 80, 24);
-    let reply = daemon.reload_nap(false, 600);
+    let reply = daemon.reload_nap(false, 2000);
     assert_eq!(reply["op"], "reload", "{reply}");
     assert_eq!(reply["changed"], json!({"nap.enabled":[true, false]}));
-    assert_eq!(reply["nap"], json!({"enabled":false, "afterIdleMs":600}));
-    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(reply["nap"], json!({"enabled":false, "afterIdleMs":2000}));
+    std::thread::sleep(Duration::from_millis(3000));
     assert_eq!(
         renderer(&daemon, &id),
         "awake",
@@ -712,7 +713,7 @@ fn reload_changes_napping_for_a_running_session(model: &str) {
     let reply = daemon.reload_nap(true, 300);
     assert_eq!(
         reply["changed"],
-        json!({"nap.enabled":[false, true], "nap.afterIdleMs":[600, 300]})
+        json!({"nap.enabled":[false, true], "nap.afterIdleMs":[2000, 300]})
     );
     napped(&daemon, &id);
     conn.input("x\r");
