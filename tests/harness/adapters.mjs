@@ -146,7 +146,8 @@ export async function createAdapter(target, sandbox, diagnostics, cleanup, { nap
       live.tty.write('\x1b');
       await waitStatus(live, 'renderer awake', value => value.view === 'awake' || value.renderer === 'awake');
     },
-    assertAwake: live => waitStatus(live, 'renderer awake', value => value.view === 'awake' || value.renderer === 'awake'),
+    assertAwake: live =>
+      waitStatus(live, 'renderer awake', value => value.view === 'awake' || value.renderer === 'awake'),
     assertBlocked: live => waitStatus(live, 'dialog blocked', value => phase(value) === 'blocked'),
     assertNotBlocked: live =>
       waitStatus(live, 'dialog no longer blocked', value => !!phase(value) && phase(value) !== 'blocked'),
