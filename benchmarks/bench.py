@@ -33,7 +33,6 @@ WIDTH, HEIGHT = 100, 30
 POLL_S = 0.002
 TIMEOUT_S = 120
 NAP_QUIET_MS = 60_000  # lightd's default quiet period before a session naps (NAP_AFTER_IDLE_MS in src/config.rs)
-WAKE_KEYS, WAKE_RETRY_S = 3, 5  # a napped session gets up to this many keys, this many seconds apart
 NAP_FAST_MS = 2_000  # what the latency phase sets, so each wake need not wait a minute
 PI_PIN, NODE_PIN = "1.9.0", "v24.16.0"
 READY = "FIXTURE-READY"
@@ -379,24 +378,17 @@ class Cohort:
 
     def nap_wake(self, slot):
         """Leave the session alone until lightd naps it (after a quiet period, whatever has focus), then type a key
-        and time the renderer's return. A key that does not wake the session is typed again (a user would); returns
-        (ms from the first key, keys typed)."""
+        and time the renderer's return."""
         self.wait_for(lambda: self.renderer(slot) == "napped", f"{slot['name']} to nap")
         started = CLOCK()
-        for typed in range(1, WAKE_KEYS + 1):
-            self.send(slot, "x", literal=True)
-            limit = CLOCK() + WAKE_RETRY_S * 10**9
-            while self.renderer(slot) != "awake":
-                if CLOCK() > limit:
-                    break
-                time.sleep(0.02)
-            else:
-                return ms(CLOCK() - started), typed
-        row = {r["id"]: r for r in self.light("ls", "--json")["sessions"]}.get(slot["id"])
-        log = (self.root / "lightd.log").read_text()[-600:]
-        raise RuntimeError(
-            f"{slot['name']} did not wake after {WAKE_KEYS} keys; session {row}; lightd.log ends: {log!r}"
-        )
+        self.send(slot, "x", literal=True)
+        try:
+            self.wait_for(lambda: self.renderer(slot) == "awake", f"{slot['name']} to wake")
+        except RuntimeError as error:
+            row = {r["id"]: r for r in self.light("ls", "--json")["sessions"]}.get(slot["id"])
+            log = (self.root / "lightd.log").read_text()[-600:]
+            raise RuntimeError(f"{error}; session {row}; lightd.log ends: {log!r}") from None
+        return ms(CLOCK() - started)
 
     def live(self):
         return [s for s in self.slots if not s.get("closed")]
@@ -538,7 +530,7 @@ def fill(args, matrix, sandbox, host, top, cell):
     typist = None
     try:
         cohort.start()
-        latency = {"start": [], "wake": [], "wake_ms": [], "wake_keys": []}
+        latency = {"start": [], "wake": [], "wake_ms": []}
         for k in range(1, top + 1):
             if typist:
                 slot, samples = typist.during(cohort.open)
@@ -559,9 +551,8 @@ def fill(args, matrix, sandbox, host, top, cell):
                 latency["nap_quiet_ms"] = NAP_FAST_MS
                 try:
                     for slot in cohort.live()[1 : 1 + matrix["wakes"]]:
-                        (wake_ms, keys), samples = typist.during(lambda s=slot: cohort.nap_wake(s))
+                        wake_ms, samples = typist.during(lambda s=slot: cohort.nap_wake(s))
                         latency["wake_ms"].append(wake_ms)
-                        latency["wake_keys"].append(keys)
                         latency["wake"] += samples
                 finally:
                     cohort.nap_quiet()
@@ -782,12 +773,6 @@ def verdict(name, value):
     return "pass" if value < GATES["retained_mib"] else "fail"
 
 
-def retyped(lat):
-    """'n of m' wakes that needed more than one key, or '–' for results from before keys were counted."""
-    keys = lat.get("wake_keys")
-    return f"{sum(k > 1 for k in keys)} of {len(keys)}" if keys else "–"
-
-
 def report(result):
     meta, matrix, cells = result["meta"], result["matrix"], result["cells"]
     hosts, counts, sessions = matrix["hosts"], matrix["extensions"], sorted(matrix["sessions"])
@@ -893,8 +878,8 @@ def report(result):
         "Wakes ran with sessions napping after "
         + f"{NAP_FAST_MS / 1000:g} s of quiet (lightd's default is {NAP_QUIET_MS // 1000} s, which every other phase ran with).",
         "",
-        "| extensions | host | while starting: n / p50 / p99 | while waking: n / p50 / p99 | wake, median ms | wakes needing a second key |",
-        "|---:|---|---|---|---:|---:|",
+        "| extensions | host | while starting: n / p50 / p99 | while waking: n / p50 / p99 | wake, median ms |",
+        "|---:|---|---|---|---:|",
     ]
     for count in counts:
         for host in hosts:
@@ -904,9 +889,7 @@ def report(result):
                     f"{len(v)} / {fmt(pctl(v, 0.5), 1)} / {fmt(pctl(v, 0.99), 1)}" if v else "–"
                     for v in (lat["start"], lat["wake"])
                 ]
-                out.append(
-                    f"| {count} | {names[host]} | {cols[0]} | {cols[1]} | {fmt(median(lat['wake_ms']))} | {retyped(lat)} |"
-                )
+                out.append(f"| {count} | {names[host]} | {cols[0]} | {cols[1]} | {fmt(median(lat['wake_ms']))} |")
     failed = [c for c in cells if c["errors"]]
     if failed:
         out += ["", "## Failed cells", ""]
