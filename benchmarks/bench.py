@@ -32,7 +32,8 @@ MODEL = "synthetic-v1"
 WIDTH, HEIGHT = 100, 30
 POLL_S = 0.002
 TIMEOUT_S = 120
-NAP_QUIET_S = 60  # lightd's default quiet period before a session naps (NAP_AFTER_IDLE_MS in src/config.rs)
+NAP_QUIET_MS = 60_000  # lightd's default quiet period before a session naps (NAP_AFTER_IDLE_MS in src/config.rs)
+NAP_FAST_MS = 2_000  # what the latency phase sets, so each wake need not wait a minute
 PI_PIN, NODE_PIN = "1.9.0", "v24.16.0"
 READY = "FIXTURE-READY"
 MIB = 1024 * 1024
@@ -366,10 +367,19 @@ class Cohort:
         rows = {row["id"]: row for row in self.light("ls", "--json")["sessions"]}
         return rows[slot["id"]].get("renderer")
 
+    def nap_quiet(self, quiet_ms=None):
+        """Have the running lightd nap sessions after `quiet_ms` of quiet (its default when None) via `light reload`."""
+        env = dict(self.env)
+        if quiet_ms is not None:
+            env["LIGHT_NAP_IDLE_MS"] = str(quiet_ms)
+        result = command([self.args.light, "reload"], env, self.root, check=False)
+        if result.returncode != 0:
+            raise RuntimeError(f"light reload failed: {result.stdout.strip()} {result.stderr.strip()}")
+
     def nap_wake(self, slot):
-        """Leave the session alone until the broker naps it (Light naps after a quiet period, not on focus loss),
-        then type a key and time the renderer's return."""
-        self.wait_for(lambda: self.renderer(slot) == "napped", f"{slot['name']} to nap", NAP_QUIET_S + TIMEOUT_S)
+        """Leave the session alone until lightd naps it (after a quiet period, whatever has focus), then type a key
+        and time the renderer's return."""
+        self.wait_for(lambda: self.renderer(slot) == "napped", f"{slot['name']} to nap")
         started = CLOCK()
         self.send(slot, "x", literal=True)
         self.wait_for(lambda: self.renderer(slot) == "awake", f"{slot['name']} to wake")
@@ -531,10 +541,16 @@ def fill(args, matrix, sandbox, host, top, cell):
                 cell["memory"].append(cohort.measure("awake"))
         if typist:
             if host != "stock":
-                for slot in cohort.live()[1 : 1 + matrix["wakes"]]:
-                    wake_ms, samples = typist.during(lambda s=slot: cohort.nap_wake(s))
-                    latency["wake_ms"].append(wake_ms)
-                    latency["wake"] += samples
+                # Memory samples are done; only the wakes run with a short quiet period, and it is put back after.
+                cohort.nap_quiet(NAP_FAST_MS)
+                latency["nap_quiet_ms"] = NAP_FAST_MS
+                try:
+                    for slot in cohort.live()[1 : 1 + matrix["wakes"]]:
+                        wake_ms, samples = typist.during(lambda s=slot: cohort.nap_wake(s))
+                        latency["wake_ms"].append(wake_ms)
+                        latency["wake"] += samples
+                finally:
+                    cohort.nap_quiet()
             cell["latency"] = latency
         if "churn" in phases:
             cell["churn"] = churn(cohort, matrix["churnRounds"])
@@ -853,6 +869,9 @@ def report(result):
     out += [
         "",
         "## Key-to-paint while another session starts or wakes, ms",
+        "",
+        f"Wakes ran with sessions napping after {NAP_FAST_MS / 1000:g} s of quiet (lightd's default is "
+        f"{NAP_QUIET_MS // 1000} s, which every other phase ran with).",
         "",
         "| extensions | host | while starting: n / p50 / p99 | while waking: n / p50 / p99 | wake, median ms |",
         "|---:|---|---|---|---:|",
