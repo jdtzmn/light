@@ -51,6 +51,26 @@ class ChartTest(unittest.TestCase):
         bottom = chart.spread([chart.BOTTOM, chart.BOTTOM])
         self.assertLessEqual(max(bottom), chart.BOTTOM)
 
+    def test_subtitle_names_the_metric(self):
+        series = {"stock": {1: G}}
+        self.assertIn("macOS phys_footprint", chart.render(series, 10))
+        self.assertIn("Linux PSS + swap", chart.render(series, 10, metric="pss"))
+
+    def test_results_without_a_metric_chart_as_macos_phys_footprint(self):
+        self.assertEqual(
+            chart.metric_of([{"cells": []}, {"meta": {"metric": "phys_footprint"}, "cells": []}]), "phys_footprint"
+        )
+        self.assertEqual(chart.metric_of([{"meta": {"metric": "pss"}, "cells": []}]), "pss")
+
+    def test_refuses_to_mix_metrics(self):
+        cells = [result("stock", 10, {5: 1.0})]
+        mac, linux = {"cells": cells}, {"meta": {"platform": "linux", "metric": "pss"}, "cells": cells}
+        with self.assertRaisesRegex(ValueError, "different memory metrics"):
+            chart.points([mac, linux], 10)
+        with self.assertRaises(ValueError):
+            chart.metric_of([linux, mac])
+        self.assertEqual(chart.points([linux, linux], 10), {"stock": {5: 1 * G}})
+
     def test_svg_has_no_unescaped_text(self):
         svg = chart.render({"stock": {1: G}}, 0)
         self.assertIsNone(re.search(r">[^<]*&(?!amp;|lt;|gt;|quot;|#)", svg))

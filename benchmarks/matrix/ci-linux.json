@@ -1,0 +1,12 @@
+{
+  "name": "ci-linux",
+  "description": "Tag and manual CI runs on ubuntu-24.04 (4 vCPU, 16 GB): the same cells as ci.json, with 20 sessions in place of 15; no latency, which a shared runner cannot measure.",
+  "extensionSet": "../extensions/public.json",
+  "hosts": ["stock", "dedicated", "shared"],
+  "extensions": [0, 10, 20],
+  "sessions": [5, 10, 20],
+  "phases": ["startup", "memory", "churn"],
+  "startupRuns": 2,
+  "churnRounds": 5,
+  "settleSeconds": 5
+}

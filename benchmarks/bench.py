@@ -3,14 +3,13 @@
 
 `bench.py run MATRIX.json` runs every cell (host x extension count) of the matrix and writes one JSON result plus a
 Markdown report; `bench.py report RESULT.json` re-renders the report. Method, matrix format and gates:
-benchmarks/README.md.
+benchmarks/README.md. Everything OS-specific (macOS or Linux) is in benchmarks/procmem.py.
 """
 
 import argparse
 import hashlib
 import json
 import os
-import re
 import shutil
 import signal
 import statistics
@@ -22,6 +21,9 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+import procmem
+
+OS = procmem.current()  # the one OS-specific seam: process listing and per-process memory
 REPO = Path(__file__).resolve().parents[1]
 PROVIDER = REPO / "tests/real-extensions/provider.mjs"
 LOCK = REPO / "host/package-lock.json"
@@ -30,6 +32,8 @@ MODEL = "synthetic-v1"
 WIDTH, HEIGHT = 100, 30
 POLL_S = 0.002
 TIMEOUT_S = 120
+NAP_QUIET_MS = 60_000  # lightd's default quiet period before a session naps (NAP_AFTER_IDLE_MS in src/config.rs)
+NAP_FAST_MS = 2_000  # what the latency phase sets, so each wake need not wait a minute
 PI_PIN, NODE_PIN = "1.9.0", "v24.16.0"
 READY = "FIXTURE-READY"
 MIB = 1024 * 1024
@@ -83,56 +87,9 @@ def pctl(values, q):
 # ---------------------------------------------------------------- process accounting
 
 
-def ps_rows():
-    rows = {}
-    for line in command(["/bin/ps", "-axw", "-o", "pid=,ppid=,rss=,comm="]).stdout.splitlines():
-        pid, parent, rss, name = line.split(maxsplit=3)
-        rows[int(pid)] = (int(parent), int(rss), Path(name).name)
-    return rows
-
-
-def home_pids(home):
-    """Processes whose environment has HOME=home: daemons an extension started and detached (reparented to launchd)."""
-    needle = re.compile(rf"(?:^|\s)HOME={re.escape(str(home))}(?:\s|$)")
-    out = command(["/bin/ps", "-axwwE", "-o", "pid=,command="]).stdout
-    return {int(line.split(maxsplit=1)[0]) for line in out.splitlines() if needle.search(line)}
-
-
 def tree(roots, home):
-    """Rows for `roots` and their descendants, plus processes outside that tree carrying the sandbox HOME
-    (daemons reparented to launchd; tmux excluded) and their descendants."""
-    rows = ps_rows()
-    missing = set(roots) - rows.keys()
-    if missing:
-        raise RuntimeError(f"process roots vanished during sample: {sorted(missing)}")
-
-    def descend(pids):
-        while True:
-            children = {pid for pid, (parent, _, _) in rows.items() if parent in pids}
-            if children <= pids:
-                return pids
-            pids |= children
-
-    inside = descend(set(roots))
-    outside = descend({p for p in home_pids(home) if p in rows and rows[p][2] != "tmux"} - inside)
-    return [
-        {"pid": p, "ppid": rows[p][0], "rss_kib": rows[p][1], "name": rows[p][2], "outside": p in outside}
-        for p in sorted(inside | outside)
-    ]
-
-
-def footprints(pids):
-    argv = ["/usr/bin/footprint", "--format", "bytes", "--noCategories"]
-    for pid in pids:
-        argv += ["--pid", str(pid)]
-    result = command(argv, check=False, timeout=60)
-    parts = re.split(r"^[^\n]+ \[(\d+)\]: [^\n]+$", result.stdout, flags=re.MULTILINE)
-    values = {}
-    for pid, block in zip(parts[1::2], parts[2::2]):
-        match = re.search(r"^\s*phys_footprint:\s+(\d+) B$", block, re.MULTILINE)
-        if match:
-            values[int(pid)] = int(match[1])
-    return values
+    """Whole process tree of `roots` plus detached daemons carrying the sandbox HOME; see procmem.build_tree."""
+    return procmem.build_tree(OS.rows(), roots, OS.env_pids(home))
 
 
 def role(row, broker, hosts):
@@ -146,17 +103,18 @@ def role(row, broker, hosts):
 
 
 def memory(roots, home, broker=None, hosts=(), attempts=3):
-    """Sum RSS and phys_footprint over the whole tree. Short-lived processes can exit between `ps` and `footprint`,
-    and zombies (`<defunct>`, not yet reaped) have no memory to read; both are left out and named in `vanished`."""
+    """Sum RSS and the OS memory metric (OS.metric) over the whole tree. Short-lived processes can exit between the
+    listing and the read, and zombies (`<defunct>`, not yet reaped) have no memory to read; both are left out and
+    named in `vanished`."""
     for attempt in range(attempts):
         rows = tree(roots, home)
-        values = footprints([r["pid"] for r in rows])
+        values = OS.read([r["pid"] for r in rows])
         missing = {r["pid"] for r in rows} - values.keys()
-        live = {pid for pid, (_, _, name) in ps_rows().items() if name != "<defunct>"}
+        live = {pid for pid, (_, _, name) in OS.rows().items() if name != procmem.ZOMBIE}
         if missing & live:
             if attempt == attempts - 1:
                 names = [f"{r['pid']} {r['name']}" for r in rows if r["pid"] in missing]
-                raise RuntimeError(f"footprint could not read live processes: {names}")
+                raise RuntimeError(f"{OS.metric} could not read live processes: {names}")
             time.sleep(0.5)
             continue
         names = {r["pid"]: r["name"] for r in rows}
@@ -203,7 +161,7 @@ class Sandbox:
             d.mkdir(mode=0o700)
 
     def kill_strays(self):
-        for pid in home_pids(self.home):
+        for pid in OS.env_pids(self.home):
             try:
                 os.kill(pid, signal.SIGKILL)
             except (ProcessLookupError, PermissionError):
@@ -230,8 +188,8 @@ class Cohort:
             "XDG_STATE_HOME": str(home / ".local/state"),
             "TMPDIR": str(sandbox.tmp),
             "SHELL": "/bin/sh",
-            "LANG": "en_US.UTF-8",
-            "LC_ALL": "en_US.UTF-8",
+            "LANG": OS.lang,
+            "LC_ALL": OS.lang,
             "TZ": "UTC",
             "TERM": "xterm-256color",
             "COLORTERM": "truecolor",
@@ -409,12 +367,27 @@ class Cohort:
         rows = {row["id"]: row for row in self.light("ls", "--json")["sessions"]}
         return rows[slot["id"]].get("renderer")
 
+    def nap_quiet(self, quiet_ms=None):
+        """Have the running lightd nap sessions after `quiet_ms` of quiet (its default when None) via `light reload`."""
+        env = dict(self.env)
+        if quiet_ms is not None:
+            env["LIGHT_NAP_IDLE_MS"] = str(quiet_ms)
+        result = command([self.args.light, "reload"], env, self.root, check=False)
+        if result.returncode != 0:
+            raise RuntimeError(f"light reload failed: {result.stdout.strip()} {result.stderr.strip()}")
+
     def nap_wake(self, slot):
-        self.send(slot, "\x1b[O", literal=True)
+        """Leave the session alone until lightd naps it (after a quiet period, whatever has focus), then type a key
+        and time the renderer's return."""
         self.wait_for(lambda: self.renderer(slot) == "napped", f"{slot['name']} to nap")
         started = CLOCK()
-        self.send(slot, "\x1b[I", literal=True)
-        self.wait_for(lambda: self.renderer(slot) == "awake", f"{slot['name']} to wake")
+        self.send(slot, "x", literal=True)
+        try:
+            self.wait_for(lambda: self.renderer(slot) == "awake", f"{slot['name']} to wake")
+        except RuntimeError as error:
+            row = {r["id"]: r for r in self.light("ls", "--json")["sessions"]}.get(slot["id"])
+            log = (self.root / "lightd.log").read_text()[-600:]
+            raise RuntimeError(f"{error}; session {row}; lightd.log ends: {log!r}") from None
         return ms(CLOCK() - started)
 
     def live(self):
@@ -432,7 +405,7 @@ class Cohort:
             hosts = set(roots)
             if self.broker:
                 roots.append(self.broker.pid)
-                hosts = {pid for pid, (parent, _, _) in ps_rows().items() if parent == self.broker.pid}
+                hosts = {pid for pid, (parent, _, _) in OS.rows().items() if parent == self.broker.pid}
             taken.append(memory(roots, self.sandbox.home, self.broker and self.broker.pid, hosts))
             self.seen |= {row["pid"] for row in taken[-1]["processes"]}
         sample = sorted(taken, key=lambda t: t["footprint_bytes"])[len(taken) // 2]
@@ -573,10 +546,16 @@ def fill(args, matrix, sandbox, host, top, cell):
                 cell["memory"].append(cohort.measure("awake"))
         if typist:
             if host != "stock":
-                for slot in cohort.live()[1 : 1 + matrix["wakes"]]:
-                    wake_ms, samples = typist.during(lambda s=slot: cohort.nap_wake(s))
-                    latency["wake_ms"].append(wake_ms)
-                    latency["wake"] += samples
+                # Memory samples are done; only the wakes run with a short quiet period, and it is put back after.
+                cohort.nap_quiet(NAP_FAST_MS)
+                latency["nap_quiet_ms"] = NAP_FAST_MS
+                try:
+                    for slot in cohort.live()[1 : 1 + matrix["wakes"]]:
+                        wake_ms, samples = typist.during(lambda s=slot: cohort.nap_wake(s))
+                        latency["wake_ms"].append(wake_ms)
+                        latency["wake"] += samples
+                finally:
+                    cohort.nap_quiet()
             cell["latency"] = latency
         if "churn" in phases:
             cell["churn"] = churn(cohort, matrix["churnRounds"])
@@ -674,10 +653,6 @@ def check_pins(args):
 
 
 def metadata(args, matrix):
-    host = {"machine": os.uname().machine, "release": os.uname().release, "logical_cpus": os.cpu_count()}
-    for key in ("hw.memsize", "hw.model", "machdep.cpu.brand_string"):
-        host[key] = command(["/usr/sbin/sysctl", "-n", key]).stdout.strip()
-    host["macos"] = command(["/usr/bin/sw_vers", "-productVersion"]).stdout.strip()
     artifacts = {"pi_cli": args.pi, "host_lock": LOCK, "runner": __file__, "provider": PROVIDER}
     if set(matrix["hosts"]) - {"stock"}:
         artifacts.update(light=args.light, lightd=args.lightd)
@@ -685,7 +660,9 @@ def metadata(args, matrix):
     dirty = bool(command(["git", "status", "--porcelain"], cwd=REPO, check=False).stdout.strip())
     return {
         "utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "host": host,
+        "platform": OS.platform,
+        "metric": OS.metric,
+        "host": OS.host_info(),
         "pi": PI_PIN,
         "node": NODE_PIN,
         "git_head": commit + ("-dirty" if dirty else ""),
@@ -698,9 +675,12 @@ def metadata(args, matrix):
     }
 
 
+def result_name(matrix_name):
+    """Matrix name plus platform, so results from different metrics never share a file name (`ci-linux` has it)."""
+    return matrix_name if matrix_name.endswith(f"-{OS.platform}") else f"{matrix_name}-{OS.platform}"
+
+
 def run(args):
-    if sys.platform != "darwin":
-        raise SystemExit("bench.py measures macOS phys_footprint; run it on macOS")
     matrix, packages = load_matrix(args.matrix)
     if args.hosts:
         matrix["hosts"] = [h for h in matrix["hosts"] if h in args.hosts]
@@ -714,7 +694,9 @@ def run(args):
     if set(matrix["hosts"]) - {"stock"} and not (args.light.exists() and args.lightd.exists()):
         raise SystemExit(f"missing {args.light} or {args.lightd}; run `cargo build --release`")
     out = (
-        Path(args.out) if args.out else REPO / "benchmarks/results" / f"{datetime.now():%Y-%m-%d}-{matrix['name']}.json"
+        Path(args.out)
+        if args.out
+        else REPO / "benchmarks/results" / f"{datetime.now():%Y-%m-%d}-{result_name(matrix['name'])}.json"
     )
     if out.exists():
         raise SystemExit(f"refusing to overwrite {out}")
@@ -729,6 +711,7 @@ def run(args):
                 print(f"[bench]   failed: {error[:300]}", flush=True)
             out.write_text(json.dumps(result, indent=1))  # partial results survive an interrupted run
     result["meta"]["loadavg_end"] = loadavg()
+    result["meta"]["skipped"] = OS.skipped()
     out.write_text(json.dumps(result, indent=1))
     report_path = out.with_suffix(".md")
     report_path.write_text(report(result))
@@ -790,6 +773,17 @@ def verdict(name, value):
     return "pass" if value < GATES["retained_mib"] else "fail"
 
 
+def nap_note(cells):
+    """Which nap setting the wakes ran with, once any cell measured them."""
+    if not any((c.get("latency") or {}).get("nap_quiet_ms") for c in cells):
+        return []
+    quiet, default = f"{NAP_FAST_MS / 1000:g} s", f"{NAP_QUIET_MS // 1000} s"
+    return [
+        f"Wakes ran with sessions napping after {quiet} of quiet (lightd's default is {default}, used by every other phase).",
+        "",
+    ]
+
+
 def report(result):
     meta, matrix, cells = result["meta"], result["matrix"], result["cells"]
     hosts, counts, sessions = matrix["hosts"], matrix["extensions"], sorted(matrix["sessions"])
@@ -798,9 +792,8 @@ def report(result):
         f"# Light benchmark: {matrix['name']}, {meta['utc'][:10]}",
         "",
         (
-            f"Commit `{meta['git_head']}`, Pi {meta['pi']}, Node {meta['node']}, macOS {meta['host']['macos']}, "
-            f"{meta['host']['hw.model']} ({meta['host']['machdep.cpu.brand_string']}, "
-            f"{int(meta['host']['hw.memsize']) // 2**30} GiB). Load average at start "
+            f"Commit `{meta['git_head']}`, Pi {meta['pi']}, Node {meta['node']}, {procmem.describe_host(meta)}. "
+            f"Memory metric: {procmem.LABELS[procmem.metric_of(result)]}. Load average at start "
             f"{meta['loadavg_start']}, at end {meta.get('loadavg_end', '–')}. "
             f"Settle {matrix['settleSeconds']} s before each memory sample."
         ),
@@ -815,7 +808,11 @@ def report(result):
             fmt(value, 2, "×") if name.startswith("footprint") else fmt(value, 1, " MiB" if "MiB" in name else " ms")
         )
         out.append(f"| {count} | {name} | {shown} | {verdict(name, value)} |")
-    out += ["", "## Memory: whole-tree phys_footprint, MiB (awake, one turn per session)", ""]
+    out += [
+        "",
+        f"## Memory: whole-tree {procmem.LABELS[procmem.metric_of(result)]}, MiB (awake, one turn per session)",
+        "",
+    ]
     for count in counts:
         out += [f"### {count} extensions", "", "| host | " + " | ".join(f"{n} sessions" for n in sessions) + " |"]
         out.append("|---|" + "---:|" * len(sessions))
@@ -889,6 +886,7 @@ def report(result):
         "",
         "## Key-to-paint while another session starts or wakes, ms",
         "",
+        *nap_note(cells),
         "| extensions | host | while starting: n / p50 / p99 | while waking: n / p50 / p99 | wake, median ms |",
         "|---:|---|---|---|---:|",
     ]
@@ -939,7 +937,7 @@ def main():
     sub = parser.add_subparsers(dest="command", required=True)
     run_parser = sub.add_parser("run", help="run a matrix; writes RESULT.json and RESULT.md")
     run_parser.add_argument("matrix", help="matrix JSON (benchmarks/matrix/*.json or your own)")
-    run_parser.add_argument("--out", help="result JSON path (default benchmarks/results/<date>-<name>.json)")
+    run_parser.add_argument("--out", help="result JSON path (default benchmarks/results/<date>-<name>-<platform>.json)")
     run_parser.add_argument("--hosts", nargs="+", choices=HOSTS, help="run only these hosts from the matrix")
     run_parser.add_argument("--settle", type=float, help="seconds to wait before each memory sample")
     run_parser.add_argument("--keep", action="store_true", help="keep each cell's sandbox under /tmp")
