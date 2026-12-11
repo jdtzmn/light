@@ -161,8 +161,9 @@ async function quitWith(tty, keys) {
 }
 
 for (const hostModel of models) {
-  test(`${hostModel}: focus wakes a long session to the answer completed while napped`, async t => {
-    const w = world(t, hostModel);
+  test(`${hostModel}: a blurred pane stays live while its agent works, then naps and wakes to a long session's answer`, async t => {
+    // A quiet period short enough to see; the default is a minute.
+    const w = world(t, hostModel, { LIGHT_NAP_IDLE_MS: '500' });
     const session = join(w.root, 'focus.jsonl');
     writeSyntheticHistory(session, {
       cwd: join(w.root, 'project'),
@@ -176,34 +177,36 @@ for (const hostModel of models) {
     await typeAndSubmit(tty, 'fixture park FocusWake');
     await shows(tty, 'FocusWake-chunk1');
 
+    // Focus belongs to another pane. This one is mid-reply, so it keeps drawing: no nap, however long the blur.
     tty.write('\x1b[O');
-    await eventually('automatic nap on blur', async () => (await status()).renderer === 'napped', slow);
+    await sleep(3000);
+    assert.equal((await status()).renderer, 'awake', 'a blurred pane with a working agent never naps');
     writeFileSync(join(w.root, 'control', 'release-FocusWake'), '');
-    await eventually(
-      'turn completes without waking',
-      async () => {
-        const info = await status();
-        return info.activity === 'idle' && info.renderer === 'napped';
-      },
-      slow,
-    );
-    const complete = screen => screen.rows.some(row => row.includes('FocusWake-complete'));
-    assert.ok(!complete(tty.screen()), 'the napped renderer did not paint the result');
+    await shows(tty, 'FocusWake-complete');
+    assert.equal((await status()).renderer, 'awake');
+
+    // Once the reply is over and the pane quiet, it naps, focused or not.
+    await eventually('nap once quiet', async () => (await status()).renderer === 'napped', slow);
+    tty.write('\x1b[I');
+    await sleep(1000);
+    assert.equal((await status()).renderer, 'napped', 'focus does not wake a napped pane');
 
     let painted;
-    const focusIn = performance.now();
+    const complete = screen => screen.rows.some(row => row.includes('FocusWake-complete'));
+    const typed = performance.now();
     const stop = tty.observe(screen => {
-      if (complete(screen)) painted ??= performance.now();
+      if (complete(screen) && !screen.rows.some(row => row.includes('napping'))) painted ??= performance.now();
     });
     try {
-      tty.write('\x1b[I');
-      await tty.waitForScreen('result repainted on focus-in', complete, slow);
+      // Escape does nothing at an idle prompt, but it is input.
+      tty.write('\x1b');
+      await tty.waitForScreen('answer repainted on input', screen => complete(screen), slow);
+      await eventually('awake', async () => (await status()).renderer === 'awake', slow);
     } finally {
       stop();
     }
-    assert.equal((await status()).renderer, 'awake');
-    assert.ok(painted !== undefined, 'the terminal observer saw the completed answer arrive');
-    t.diagnostic(`1 MiB history, focus-in to first correct frame: ${(painted - focusIn).toFixed(0)} ms`);
+    assert.ok(painted !== undefined, 'the terminal observer saw the awake frame with the answer');
+    t.diagnostic(`1 MiB history, input to first awake frame: ${(painted - typed).toFixed(0)} ms`);
     tty.write('/quit\r');
     assert.deepEqual(await tty.waitForExit(slow), { exitCode: 0, signal: 0 });
   });

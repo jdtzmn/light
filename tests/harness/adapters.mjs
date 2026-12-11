@@ -8,7 +8,9 @@ import { terminal } from './terminal.mjs';
 
 const exec = promisify(execFile);
 
-export async function createAdapter(target, sandbox, diagnostics, cleanup) {
+// napMs is the quiet period a pane waits before it naps (LIGHT_NAP_IDLE_MS); without one panes never nap, so a
+// scenario that does not look at napping sees none.
+export async function createAdapter(target, sandbox, diagnostics, cleanup, { napMs } = {}) {
   function start(label, command, args, slot) {
     const tty = terminal(command, args, slot);
     diagnostics.terminals.push({ label, tty });
@@ -41,6 +43,7 @@ export async function createAdapter(target, sandbox, diagnostics, cleanup) {
     ...hostScripts,
     LIGHT_PI_HOST: resolve(process.env.LIGHT_PI_HOST ?? hostScripts.LIGHT_PI_HOST),
     ...model,
+    ...(napMs ? { LIGHT_NAP_IDLE_MS: String(napMs) } : { LIGHT_NAP_ENABLED: 'false' }),
   };
   const daemon = spawn(lightd, [], { env, cwd: sandbox.root, stdio: ['ignore', 'pipe', 'pipe'] });
   let brokerOutput = '',
@@ -90,6 +93,7 @@ export async function createAdapter(target, sandbox, diagnostics, cleanup) {
   const status = async live => JSON.parse(await command('status', live.id));
   const waitStatus = (live, description, predicate) =>
     eventually(`${live.label}: ${description}`, async () => predicate(await status(live)), {
+      ms: 15000,
       diagnostic: () => JSON.stringify(diagnostics.commands.at(-1)),
     });
   const assertNapped = live =>
@@ -131,16 +135,19 @@ export async function createAdapter(target, sandbox, diagnostics, cleanup) {
         async () => !(await list()).some(entry => entry.id === live.id),
       );
     },
+    // Naps by itself once the pane has been quiet for napMs; a blur does nothing.
     async nap(live) {
-      live.tty.write('\x1b[O');
       await assertNapped(live);
     },
     assertNapped,
     command,
+    // A key is input, so it wakes the pane; Escape does nothing in an idle editor.
     async wake(live) {
-      live.tty.write('\x1b[I');
+      live.tty.write('\x1b');
       await waitStatus(live, 'renderer awake', value => value.view === 'awake' || value.renderer === 'awake');
     },
+    assertAwake: live =>
+      waitStatus(live, 'renderer awake', value => value.view === 'awake' || value.renderer === 'awake'),
     assertBlocked: live => waitStatus(live, 'dialog blocked', value => phase(value) === 'blocked'),
     assertNotBlocked: live =>
       waitStatus(live, 'dialog no longer blocked', value => !!phase(value) && phase(value) !== 'blocked'),

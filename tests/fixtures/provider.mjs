@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync } from 'node:fs';
+import { appendFileSync, existsSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { createAssistantMessageEventStream } from '../harness/node_modules/@earendil-works/pi-ai/dist/index.js';
@@ -22,8 +22,45 @@ export default function fixture(pi) {
     signal?.throwIfAborted();
   };
 
+  // Things an extension does on its own, with nobody typing: a file in the control dir asks for each, once. They are how
+  // tests reach a napped pane (#146): a warning, a question, or a turn the extension starts.
+  const triggers = {
+    'trigger-warning': ctx => {
+      ctx.ui.notify('FIXTURE-WARNING', 'warning');
+      record('warning-raised');
+    },
+    'trigger-dialog': async ctx => {
+      const controller = new AbortController();
+      if (mode === 'abort')
+        void wait('dialog-abort', controller.signal).then(
+          () => controller.abort(),
+          () => {},
+        );
+      record('dialog-open', { hasUI: ctx.hasUI });
+      try {
+        const value = await ctx.ui.input('FIXTURE-QUESTION', 'enter test answer', {
+          signal: controller.signal,
+          timeout: mode === 'timeout' ? dialogMs : undefined,
+        });
+        record('dialog-result', { value: value ?? null });
+      } finally {
+        controller.abort();
+      }
+    },
+    'trigger-agent': () => {
+      pi.sendUserMessage('fixture fast selfstarted');
+    },
+  };
+
   pi.on('session_start', (_event, ctx) => {
     ctx.ui.setStatus('light-test', 'FIXTURE-READY');
+    setInterval(() => {
+      for (const [gate, run] of Object.entries(triggers)) {
+        if (!existsSync(join(dir, gate))) continue;
+        unlinkSync(join(dir, gate));
+        void Promise.resolve(run(ctx)).catch(() => {});
+      }
+    }, 50).unref();
     if (mode) {
       ctx.ui.setWidget('test-view', () => {
         record('view-create');

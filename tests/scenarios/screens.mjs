@@ -69,11 +69,20 @@ export const screenScenarios = {
     return screen;
   },
 
+  // A pane that naps once its answer is on screen, and wakes on a key, ends as the stock pane does.
   async 'screen-nap-wake'(sandbox, adapter) {
-    const turn = await parked(sandbox, adapter, 'nap-wake');
-    await adapter.nap?.(turn.live);
-    await adapter.wake?.(turn.live);
-    return finish(sandbox, adapter, turn);
+    const slot = sandbox.session('A');
+    const marker = markerFor(sandbox.seed, 'nap-wake');
+    const live = await open(adapter, slot, 'A');
+    await typeAndSubmit(live.tty, `fixture long ${marker}`);
+    await event(slot, 'completed', marker);
+    await event(slot, 'settled');
+    await finalScreen(sandbox, live.tty, 'completed answer', shows(`${marker}-complete`));
+    await adapter.nap?.(live);
+    await adapter.wake?.(live);
+    const screen = await finalScreen(sandbox, live.tty, 'completed answer after the wake', shows(`${marker}-complete`));
+    await quit(adapter, live, slot);
+    return screen;
   },
 
   async 'screen-resize'(sandbox, adapter) {
@@ -82,3 +91,5 @@ export const screenScenarios = {
     return finish(sandbox, adapter, turn);
   },
 };
+
+screenScenarios['screen-nap-wake'].napMs = 1500;

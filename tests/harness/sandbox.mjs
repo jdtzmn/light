@@ -138,6 +138,8 @@ export function createSandbox({ seed = 'parity-1', profile = 'fullscreen', paren
         'fixture_dialog,fixture_quiet',
       ],
       history: () => readJsonl(historyPath),
+      // Asks the fixture extension to do something on its own, with nobody typing: warning, dialog or agent.
+      trigger: name => writeFileSync(join(control, `trigger-${name}`), '', { mode: 0o600 }),
       abortDialog: () => writeFileSync(join(control, 'dialog-abort'), '', { flag: 'wx', mode: 0o600 }),
       waitForProviderEvent: (predicate, description, options) =>
         eventually(`${label}: ${description}`, () => events().find(predicate), {

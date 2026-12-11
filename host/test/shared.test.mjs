@@ -111,13 +111,17 @@ test('shared: nap, wake, status and redraw act on one session', { timeout: 60000
   const [a, b] = [await start('a'), await start('b')];
   await typeAndSubmit(a, 'fixture park P');
   await a.waitForScreen('first chunk', screen => has(screen, 'P-chunk1'));
+  const refused = await a.request('nap');
+  assert.deepEqual([refused.ok, refused.renderer], [false, 'awake']);
+  assert.match(refused.reason, /agent is working/);
+  a.slot.release('P');
+  await a.waitForScreen('completed answer', screen => has(screen, 'P-complete'));
+  await eventually('idle', async () => (await a.request('status')).activity === 'idle' || undefined);
   const napped = await a.request('nap');
-  assert.deepEqual([napped.ok, napped.renderer, napped.activity], [true, 'napped', 'working']);
+  assert.deepEqual([napped.ok, napped.renderer, napped.activity], [true, 'napped', 'idle']);
   assert.deepEqual([(await b.request('status')).renderer, (await b.request('status')).activity], ['awake', 'idle']);
 
   const before = a.output();
-  a.slot.release('P');
-  await a.slot.waitForProviderEvent(event => event.type === 'settled', 'turn settles while napped');
   await typeAndSubmit(b, 'fixture fast B1');
   await b.waitForScreen('b answers while a naps', screen => has(screen, 'B1-complete'));
   assert.equal(a.output(), before, 'napped session wrote to its terminal');

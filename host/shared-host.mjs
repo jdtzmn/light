@@ -66,6 +66,11 @@ const PENDING_OUTPUT_LIMIT = 1024 * 1024;
 // On SIGTERM, SIGINT or SIGHUP each session gets Pi's own quit (session_shutdown runs) before this deadline.
 const SHUTDOWN_TIMEOUT = 5000;
 const sessions = new Map();
+// A nap's collection pauses every session on the shard, so it waits out any turn that is running (host/idle-collect.mjs).
+shardCollector.busy = () => {
+  for (const state of sessions.values()) if (!state.ended && state.handle?.turn?.().working) return true;
+  return false;
+};
 
 // A session's process.exit ends the session and then, like the real one, does not return: it throws this,
 // which unwinds the session's code and is dropped wherever it lands (listener wrappers, the host's

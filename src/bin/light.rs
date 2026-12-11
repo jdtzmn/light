@@ -99,8 +99,7 @@ fn reload() -> io::Result<u8> {
     let settings = config.daemon()?;
     let request = json!({"op":"reload", "model":settings.model, "sessionsPerHost":settings.sessions_per_host,
         "workerHeapMb":settings.worker_heap_mb,
-        "nap":{"enabled":settings.nap.enabled, "afterBlurMs":settings.nap.after_blur_ms,
-            "afterIdleMs":settings.nap.after_idle_ms}});
+        "nap":{"enabled":settings.nap.enabled, "afterIdleMs":settings.nap.after_idle_ms}});
     // Only this release's lightd: settings are per daemon, and another release's has its own socket.
     let reply = daemons::hello(&socket_path()?, false, daemons::TIMEOUT).and_then(|(mut socket, _)| {
         let reply = daemons::ask(&mut socket, &request)?;
@@ -172,7 +171,7 @@ fn reload_lines(reply: &Value) -> Vec<String> {
             "lightd: host.workerHeapMb {from} → {to} (applies to new worker hosts)"
         ));
     }
-    for key in ["enabled", "afterBlurMs", "afterIdleMs"] {
+    for key in ["enabled", "afterIdleMs"] {
         if let Some((from, to)) = change(&format!("nap.{key}")) {
             lines.push(format!(
                 "lightd: nap.{key} {from} → {to} (applies to running sessions too)"

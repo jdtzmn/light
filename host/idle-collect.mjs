@@ -39,10 +39,12 @@ export class IdleCollector extends Collector {
   timer = undefined;
   last = 0;
 
-  constructor({ collect = lastResort, idleMs = IDLE_MS, now = () => performance.now() } = {}) {
+  // `busy` says whether any session on the shard has a turn running, which a collection would pause mid-reply.
+  constructor({ collect = lastResort, idleMs = IDLE_MS, now = () => performance.now(), busy = () => false } = {}) {
     super({ collect });
     this.idleMs = idleMs;
     this.now = now;
+    this.busy = busy;
   }
 
   // Input or a request reached a session: the shard is busy until idleMs after the latest.
@@ -72,6 +74,13 @@ export class IdleCollector extends Collector {
     const wait = this.last + this.idleMs - this.now();
     if (wait > 0) {
       this.timer = setTimeout(() => this.check(), wait);
+      this.timer.unref();
+      return;
+    }
+    // A turn streaming on the shard is a pane someone is watching: held until it is over, which only delays the memory
+    // coming back. A nap's collection is never worth a stall in a live reply.
+    if (this.busy()) {
+      this.timer = setTimeout(() => this.check(), this.idleMs);
       this.timer.unref();
       return;
     }

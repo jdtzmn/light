@@ -165,10 +165,9 @@ impl Client {
 struct NapPolicy {
     /// Whether sessions nap at all; a session that is already napped still wakes.
     enabled: bool,
-    /// How long the terminal stays blurred before the renderer naps.
-    blur_grace: Duration,
-    /// How long without input or output before a terminal that never reports focus naps.
-    no_focus_idle: Duration,
+    /// How long a session goes without output or input before the renderer naps. Focus plays no part: in a
+    /// multiplexer each pane has its own, and a napped pane must look exactly like an awake one.
+    quiet: Duration,
     retry: Duration,
 }
 
@@ -177,15 +176,14 @@ impl NapPolicy {
     fn with(self, nap: NapSettings) -> Self {
         Self {
             enabled: nap.enabled,
-            blur_grace: Duration::from_millis(nap.after_blur_ms),
-            no_focus_idle: Duration::from_millis(nap.after_idle_ms),
+            quiet: Duration::from_millis(nap.after_idle_ms),
             retry: self.retry,
         }
     }
 
-    /// What a lightd started by hand runs with: the defaults, each overridable by `LIGHT_NAP_ENABLED`,
-    /// `LIGHT_NAP_BLUR_MS` and `LIGHT_NAP_IDLE_MS` (which `light` sets from the config files), and `LIGHT_NAP_RETRY_MS`
-    /// so tests need not wait for a retry.
+    /// What a lightd started by hand runs with: the defaults, each overridable by `LIGHT_NAP_ENABLED` and
+    /// `LIGHT_NAP_IDLE_MS` (which `light` sets from the config files), and `LIGHT_NAP_RETRY_MS` so tests need not wait
+    /// for a retry.
     fn from_env() -> Self {
         let ms = |key, default: Duration| match std::env::var(key) {
             Ok(value) => match value.parse() {
@@ -206,48 +204,41 @@ impl NapPolicy {
         };
         Self {
             enabled,
-            blur_grace: ms("LIGHT_NAP_BLUR_MS", Duration::from_millis(config::NAP_AFTER_BLUR_MS)),
-            no_focus_idle: ms("LIGHT_NAP_IDLE_MS", Duration::from_millis(config::NAP_AFTER_IDLE_MS)),
+            quiet: ms("LIGHT_NAP_IDLE_MS", Duration::from_millis(config::NAP_AFTER_IDLE_MS)),
             retry: ms("LIGHT_NAP_RETRY_MS", Duration::from_secs(5)),
         }
     }
 }
 
+/// How many times a session's quiet period may double after it woke with nothing to show for it.
+const MAX_STRAY_DOUBLINGS: u32 = 4;
+
 struct AutoNap {
     policy: NapPolicy,
-    focused: Option<bool>,
     /// When the renderer should nap, if it is to.
     due: Option<Instant>,
-    /// The earliest the next wake attempt may start while the terminal is focused.
-    wake_after: Option<Instant>,
+    /// Wakes in a row that the host reported as a render request with no agent work or dialog behind it, and no
+    /// typing since: each one doubles the quiet period, so an extension that redraws on a timer settles to
+    /// a nap every few minutes at most, not one a minute.
+    strays: u32,
 }
 
 impl AutoNap {
     fn new(policy: NapPolicy, now: Instant) -> Self {
         let mut auto = Self {
             policy,
-            focused: None,
             due: None,
-            wake_after: None,
+            strays: 0,
         };
         auto.activity(now);
         auto
     }
 
-    fn focus(&mut self, focused: bool, now: Instant) {
-        if self.focused != Some(focused) {
-            self.focused = Some(focused);
-            self.activity(now);
-        }
-    }
-
     fn activity(&mut self, now: Instant) {
-        self.due = match self.focused {
-            _ if !self.policy.enabled => None,
-            Some(true) => None,
-            Some(false) => Some(now + self.policy.blur_grace),
-            None => Some(now + self.policy.no_focus_idle),
-        };
+        self.due = self
+            .policy
+            .enabled
+            .then(|| now + self.policy.quiet * (1 << self.strays.min(MAX_STRAY_DOUBLINGS)));
     }
 
     /// Takes a reloaded policy for a session that is already running, timing from now.
@@ -256,57 +247,64 @@ impl AutoNap {
         self.activity(now);
     }
 
-    /// Typing means the terminal has focus, even if its focus-in report never came.
+    /// The user typed, or came back to the pane: whatever the host was drawing, it is wanted.
     fn typed(&mut self, now: Instant) {
-        if self.focused == Some(false) {
-            self.focused = Some(true);
-        }
+        self.strays = 0;
         self.activity(now);
     }
 
-    /// Pi output keeps a session awake only while focus is unknown: a streaming turn may be being watched. Pi redraws
-    /// its working spinner every 80 ms for the whole turn, so a silent tool call still counts.
-    // shortcut: an extension's static working indicator stops that redraw; use the host's busy report then.
+    /// Anything Pi writes to the terminal means the pane is not quiet. Pi redraws its working spinner every 80 ms
+    /// for the whole turn, so a silent tool call still counts; the host refuses a nap while the agent is busy besides
+    /// (an extension's static working indicator stops that redraw).
     fn output(&mut self, now: Instant) {
-        if self.focused.is_none() {
-            self.activity(now);
-        }
+        self.activity(now);
+    }
+
+    /// A napped host woke itself because Pi asked to draw; `stray` when nothing but a bare render request was behind it.
+    fn woke(&mut self, stray: bool, now: Instant) {
+        self.strays = if stray { self.strays + 1 } else { 0 };
+        self.activity(now);
     }
 }
 
 #[cfg(test)]
 mod auto_nap_tests {
-    use super::{AutoNap, NapPolicy};
+    use super::{AutoNap, MAX_STRAY_DOUBLINGS, NapPolicy};
     use std::time::{Duration, Instant};
 
     const POLICY: NapPolicy = NapPolicy {
         enabled: true,
-        blur_grace: Duration::from_secs(2),
-        no_focus_idle: Duration::from_secs(900),
+        quiet: Duration::from_secs(60),
         retry: Duration::from_secs(5),
     };
 
     #[test]
-    fn falls_back_to_user_inactivity_only_until_focus_is_known() {
+    fn a_session_naps_once_it_has_been_quiet_for_the_quiet_period() {
+        let start = Instant::now();
+        let auto = AutoNap::new(POLICY, start);
+        assert_eq!(auto.due, Some(start + POLICY.quiet));
+    }
+
+    #[test]
+    fn a_busy_pane_never_naps() {
         let start = Instant::now();
         let mut auto = AutoNap::new(POLICY, start);
-        assert_eq!(auto.due, Some(start + POLICY.no_focus_idle));
-        let later = start + Duration::from_secs(10);
-        auto.activity(later);
-        assert_eq!(auto.due, Some(later + POLICY.no_focus_idle));
-        auto.focus(true, later);
-        auto.activity(later);
-        assert_eq!(auto.due, None, "a focused user can read without typing");
-        auto.focus(false, later);
-        assert_eq!(auto.due, Some(later + POLICY.blur_grace));
-        auto.focus(false, later + Duration::from_secs(1));
-        assert_eq!(
-            auto.due,
-            Some(later + POLICY.blur_grace),
-            "duplicate blur is not activity"
-        );
-        auto.focus(true, later + Duration::from_secs(1));
-        assert_eq!(auto.due, None);
+        // A turn that streams for ten minutes: output every second, never quiet for a minute.
+        for second in 1..=600 {
+            let now = start + Duration::from_secs(second);
+            auto.output(now);
+            assert_eq!(auto.due, Some(now + POLICY.quiet));
+            assert!(auto.due.is_some_and(|due| now < due), "due after {second} s of output");
+        }
+    }
+
+    #[test]
+    fn typing_is_activity() {
+        let start = Instant::now();
+        let mut auto = AutoNap::new(POLICY, start);
+        let later = start + Duration::from_secs(40);
+        auto.typed(later);
+        assert_eq!(auto.due, Some(later + POLICY.quiet));
     }
 
     #[test]
@@ -318,10 +316,9 @@ mod auto_nap_tests {
         };
         let mut auto = AutoNap::new(off, start);
         assert_eq!(auto.due, None);
-        auto.focus(false, start);
         auto.output(start);
         auto.typed(start);
-        auto.focus(false, start + Duration::from_secs(1));
+        auto.woke(true, start);
         assert_eq!(auto.due, None);
     }
 
@@ -329,14 +326,13 @@ mod auto_nap_tests {
     fn a_reloaded_policy_rearms_a_running_session() {
         let start = Instant::now();
         let mut auto = AutoNap::new(POLICY, start);
-        auto.focus(false, start);
         let later = start + Duration::from_secs(1);
         let quick = NapPolicy {
-            blur_grace: Duration::from_millis(300),
+            quiet: Duration::from_millis(300),
             ..POLICY
         };
         auto.set_policy(quick, later);
-        assert_eq!(auto.due, Some(later + quick.blur_grace));
+        assert_eq!(auto.due, Some(later + quick.quiet));
         let off = NapPolicy {
             enabled: false,
             ..quick
@@ -344,37 +340,45 @@ mod auto_nap_tests {
         auto.set_policy(off, later);
         assert_eq!(auto.due, None, "disabling clears the pending nap");
         auto.set_policy(quick, later);
-        assert_eq!(auto.due, Some(later + quick.blur_grace), "enabling re-arms from now");
-        auto.focus(true, later);
+        assert_eq!(auto.due, Some(later + quick.quiet), "enabling re-arms from now");
         auto.set_policy(POLICY, later);
-        assert_eq!(auto.due, None, "a focused terminal still never naps");
-    }
-
-    #[test]
-    fn typing_while_blurred_means_the_focus_report_was_missed() {
-        let start = Instant::now();
-        let mut auto = AutoNap::new(POLICY, start);
-        auto.typed(start);
-        assert_eq!((auto.focused, auto.due), (None, Some(start + POLICY.no_focus_idle)));
-        auto.focus(false, start);
-        auto.typed(start + Duration::from_secs(1));
-        assert_eq!((auto.focused, auto.due), (Some(true), None));
-    }
-
-    #[test]
-    fn output_is_activity_only_while_focus_is_unknown() {
-        let start = Instant::now();
-        let mut auto = AutoNap::new(POLICY, start);
-        let later = start + Duration::from_secs(60);
-        auto.output(later);
-        assert_eq!(auto.due, Some(later + POLICY.no_focus_idle));
-        auto.focus(false, later);
-        auto.output(later + Duration::from_secs(1));
         assert_eq!(
             auto.due,
-            Some(later + POLICY.blur_grace),
-            "a blurred terminal naps mid-stream"
+            Some(later + POLICY.quiet),
+            "a longer quiet period applies at once"
         );
+    }
+
+    #[test]
+    fn a_wake_with_nothing_behind_it_backs_the_quiet_period_off_until_the_user_types() {
+        let start = Instant::now();
+        let mut auto = AutoNap::new(POLICY, start);
+        let mut now = start;
+        // An extension that asks for a render once per quiet period: each wake waits twice as long as the last.
+        let mut expected = POLICY.quiet;
+        for strays in 1..=MAX_STRAY_DOUBLINGS + 3 {
+            now += expected;
+            auto.woke(true, now);
+            expected = POLICY.quiet * (1 << strays.min(MAX_STRAY_DOUBLINGS));
+            assert_eq!(auto.due, Some(now + expected), "after {strays} stray wakes");
+        }
+        assert_eq!(expected, POLICY.quiet * 16, "the backoff stops doubling");
+        // The wake's own redraw reaches the pane as output, which is not typing.
+        auto.output(now);
+        assert_eq!(auto.due, Some(now + expected));
+        auto.typed(now);
+        assert_eq!(auto.due, Some(now + POLICY.quiet), "typing ends the backoff");
+    }
+
+    #[test]
+    fn a_wake_the_agent_or_a_dialog_asked_for_is_not_stray() {
+        let start = Instant::now();
+        let mut auto = AutoNap::new(POLICY, start);
+        auto.woke(true, start);
+        auto.woke(true, start);
+        assert_eq!(auto.due, Some(start + POLICY.quiet * 4));
+        auto.woke(false, start);
+        assert_eq!(auto.due, Some(start + POLICY.quiet), "real work resets the backoff");
     }
 }
 
@@ -462,6 +466,8 @@ struct Session {
     pty_closed: bool,
     /// The client is back from a suspend, so Pi should set the terminal up again once it is free to.
     redraw: bool,
+    /// Pi wrote to the terminal while it was napped (or being napped): it may have woken itself to draw, so ask.
+    woke_check: bool,
     auto_nap: AutoNap,
     /// The latest focus report meant for Pi that arrived while it was napped, delivered once it wakes.
     focus_for_pi: Option<Vec<u8>>,
@@ -495,17 +501,9 @@ impl Session {
         }
         let now = Instant::now();
         let auto = &mut self.auto_nap;
-        if self.report.renderer == "napped" {
-            if auto.focused == Some(true) && auto.wake_after.is_none_or(|after| now >= after) {
-                auto.wake_after = Some(now + auto.policy.retry);
-                let _ = self.start(None, Action::Control, "wake");
-            }
-        } else {
-            auto.wake_after = None;
-            if self.input.is_empty() && auto.due.is_some_and(|due| now >= due) {
-                auto.due = Some(now + auto.policy.retry);
-                let _ = self.start(None, Action::Nap, "nap");
-            }
+        if self.report.renderer != "napped" && self.input.is_empty() && auto.due.is_some_and(|due| now >= due) {
+            auto.due = Some(now + auto.policy.retry);
+            let _ = self.start(None, Action::Nap, "nap");
         }
     }
     fn info(&self, op: &str) -> Value {
@@ -1127,11 +1125,13 @@ impl Broker {
                     activity: "unknown".into(),
                     reason: None,
                     blocked: None,
+                    woke: None,
                 },
                 work: None,
                 quit: None,
                 pty_closed: false,
                 redraw: false,
+                woke_check: false,
                 files: Vec::new(),
                 progress: None,
                 auto_nap: AutoNap::new(self.nap, Instant::now()),
@@ -1206,7 +1206,6 @@ impl Broker {
                 };
                 Some(NapSettings {
                     enabled: nap["enabled"].as_bool().ok_or("nap.enabled must be true or false")?,
-                    after_blur_ms: ms("afterBlurMs")?,
                     after_idle_ms: ms("afterIdleMs")?,
                 })
             }
@@ -1232,16 +1231,10 @@ impl Broker {
             if was.enabled != now.enabled {
                 changed.insert("nap.enabled".into(), json!([was.enabled, now.enabled]));
             }
-            if was.blur_grace != now.blur_grace {
-                changed.insert(
-                    "nap.afterBlurMs".into(),
-                    json!([was.blur_grace.as_millis() as u64, nap.after_blur_ms]),
-                );
-            }
-            if was.no_focus_idle != now.no_focus_idle {
+            if was.quiet != now.quiet {
                 changed.insert(
                     "nap.afterIdleMs".into(),
-                    json!([was.no_focus_idle.as_millis() as u64, nap.after_idle_ms]),
+                    json!([was.quiet.as_millis() as u64, nap.after_idle_ms]),
                 );
             }
             if policy != nap_before {
@@ -1275,8 +1268,7 @@ impl Broker {
             client,
             json!({"op":"reload","changed":changed,"left":left,"model":model.name(),
                 "sessionsPerHost":per_shard,"workerHeapMb":heap_mb,
-                "nap":{"enabled":self.nap.enabled,"afterBlurMs":self.nap.blur_grace.as_millis() as u64,
-                    "afterIdleMs":self.nap.no_focus_idle.as_millis() as u64},
+                "nap":{"enabled":self.nap.enabled,"afterIdleMs":self.nap.quiet.as_millis() as u64},
                 "spare":spare.err().map(|error| format!("spare host did not start: {error}"))}),
         );
         Ok(())
@@ -1471,13 +1463,17 @@ impl Broker {
             return Err("session is closing".into());
         }
         if op == "redraw" {
+            // A client that is back, or new, has a screen to fill.
             session.redraw = true;
-            session.auto_nap.focus(true, Instant::now());
+            session.auto_nap.typed(Instant::now());
         } else if op == "terminal-focus" {
-            let focused = frame["focused"].as_bool().ok_or("expected terminal focus state")?;
-            session.auto_nap.focus(focused, Instant::now());
+            // Which pane has focus no longer decides anything: a napped pane must look exactly like an awake one.
+            // Clients still send the frame; it is accepted and dropped.
+            frame["focused"].as_bool().ok_or("expected terminal focus state")?;
         } else if op == "resize" {
             session.resize(size(frame)?).map_err(|_| "could not resize PTY")?;
+            // A napped host holds the old frame, which the new size crops or pads, and draws nothing until it wakes.
+            session.redraw |= session.napping();
         } else {
             let data = frame["data"].as_str().ok_or("expected base64 input")?;
             if data.len() > INPUT_LIMIT.div_ceil(3) * 4 {
@@ -1610,6 +1606,7 @@ impl Broker {
             // Pi has drawn: whatever was starting is done.
             session.progress = None;
             session.auto_nap.output(Instant::now());
+            session.woke_check |= session.napping();
             if let Some(writer) = session.writer {
                 self.output(writer, &buffer[..read]);
             }
@@ -1709,7 +1706,16 @@ impl Broker {
                 }
             } else if session.redraw && session.work.is_none() && !session.starting() {
                 session.redraw = false;
-                let _ = session.start(None, Action::Control, "redraw");
+                // A napped host does not redraw; waking it does.
+                let op = if session.report.renderer == "napped" {
+                    "wake"
+                } else {
+                    "redraw"
+                };
+                let _ = session.start(None, Action::Control, op);
+            } else if session.woke_check && session.work.is_none() && !session.starting() {
+                session.woke_check = false;
+                let _ = session.start(None, Action::Control, "status");
             } else {
                 session.update_auto_nap();
             }
@@ -1908,10 +1914,27 @@ impl Broker {
     fn complete(&mut self, slot: SessionId, result: io::Result<Report>) {
         let session = self.sessions.get_mut(&slot).unwrap();
         let work = session.work.take().unwrap();
+        let was_napped = session.report.renderer == "napped";
         let report = match result {
             Ok(report) => {
                 if report.ok {
                     session.report = report.clone();
+                    if was_napped && report.renderer != "napped" {
+                        // A wake can outlast the quiet period; what was typed behind it must not meet a nap.
+                        session.auto_nap.output(Instant::now());
+                    }
+                }
+                if was_napped
+                    && report.ok
+                    && report.renderer != "napped"
+                    && let Some(reason) = &report.woke
+                {
+                    // Pi asked to draw while the pane was napped. A render request with nothing behind it is how an
+                    // extension that ticks shows up here, so it is logged and backs the next nap off.
+                    eprintln!("lightd: session {} woke itself ({reason})", session.number);
+                    session
+                        .auto_nap
+                        .woke(matches!(reason.as_str(), "render" | "widget"), Instant::now());
                 }
                 Ok(report)
             }
@@ -2071,6 +2094,7 @@ impl Broker {
             activity: "unknown".into(),
             reason: None,
             blocked: None,
+            woke: None,
         };
         if let Some(work) = session.work.take()
             && let Some(id) = work.client

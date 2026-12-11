@@ -38,6 +38,7 @@ parentPort.on('message', message => {
   const { op, request } = message;
   if (op === 'claimed') verdicts.get(request.serial)?.(request.owner);
   if (op === 'notice') state.notice = request.text;
+  if (op === 'redraw' || op === 'wake' || op === 'nap') state.woke = undefined;
   if (op === 'redraw') {
     state.renderer = 'awake';
     say(`[redraw ${++state.redraws}] ${size()}${state.notice ? ` notice=${state.notice}` : ''}`);
@@ -58,7 +59,7 @@ parentPort.on('message', message => {
   parentPort.postMessage({
     type: 'reply',
     id: message.id,
-    reply: { ok: true, renderer: state.renderer, activity: state.activity, reason: `stub ${op}` },
+    reply: { ok: true, renderer: state.renderer, activity: state.activity, reason: `stub ${op}`, woke: state.woke },
   });
   if (op === 'quit' && !process.env.STUB_IGNORE_QUIT) setImmediate(() => process.exit(0));
 });
@@ -81,7 +82,7 @@ process.stdin.on('data', chunk => {
       line += char;
       continue;
     }
-    const [command, arg] = line.split(' ');
+    const [command, arg, reason] = line.split(' ');
     line = '';
     if (command === 'exit') process.exit(Number(arg));
     else if (command === 'burst') {
@@ -100,7 +101,13 @@ process.stdin.on('data', chunk => {
         ),
       );
       say(`env ${JSON.stringify({ env, cwd: process.cwd() })}`);
-    } else if (command === 'size') say(size());
+    } else if (command === 'selfwake')
+      setTimeout(() => {
+        if (state.renderer !== 'napped') return;
+        Object.assign(state, { renderer: 'awake', woke: reason });
+        say('[self-woke]');
+      }, Number(arg));
+    else if (command === 'size') say(size());
     else if (command === 'flood') say(`${'x'.repeat(Number(arg))}<flood-end>`);
     else if (command === 'tick') {
       for (let n = 1; n <= Number(arg); n++) setTimeout(() => say(`tick ${n}`), n * 100);

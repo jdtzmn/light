@@ -130,3 +130,17 @@ test("a session that closes after asking for a collection does not take the shar
   await settle(200);
   assert.equal(collected, 1, 'the shard never collected after the session that armed its timer closed');
 });
+
+test("a turn streaming on the shard holds a nap's collection until it ends", async () => {
+  let collected = 0;
+  let streaming = true;
+  const shard = new IdleCollector({ collect: () => collected++, idleMs: 40, busy: () => streaming });
+  const host = controller(shard);
+  await host.nap();
+  await settle(250);
+  assert.equal(collected, 0, 'collected while a neighbour was mid-reply');
+  assert.equal(shard.owners.size, 1, 'the request waits, uncapped');
+  streaming = false;
+  await settle(120);
+  assert.equal(collected, 1);
+});

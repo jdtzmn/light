@@ -363,7 +363,10 @@ pub(super) struct Report {
     #[serde(default)]
     pub activity: String,
     pub reason: Option<String>,
-    /// A shared host's tally of the event-loop stalls this session caused (host/shared-host.mjs).
+    /// Why a napped host woke itself, while it stays awake from that wake: Pi asked to draw (`agent`, `dialog`,
+    /// `notice`, `widget` or `render`; the last two with nothing else behind them are the extensions that tick).
+    pub woke: Option<String>,
+    /// A shared host's's tally of the event-loop stalls this session caused (host/shared-host.mjs).
     pub blocked: Option<Value>,
 }
 
