@@ -45,19 +45,25 @@ jobs:
       - run: python3 -m unittest discover -s benchmarks
 
   test:
-    # Lint is ~1 min; a red lint does not buy the test matrix.
-    needs: lint
+    # No `needs: lint`: lint is ~1 min, and a red lint is cheap to throw away next to a late test start.
     strategy:
       fail-fast: false
       matrix:
-        # macOS and Linux every time (PRs and main pushes: cargo, host and real-Pi session tests).
-        # The nightly run adds Homebrew's current node, Linux only.
+        # One job per suite, in parallel, on macOS and Linux every time (PRs and main pushes). Parity needs a
+        # Linux-only default-host-model run, so it is not run on macOS. The nightly run adds Homebrew's current
+        # node, Linux only, for every suite.
+        suite: [cargo, host, sessions, parity]
+        os: [macos-15, ubuntu-24.04]
+        node: ["24.16.0"]
+        exclude:
+          - suite: parity
+            os: macos-15
         include: >-
           ${{ fromJSON(
           github.event_name == 'schedule'
-          && '[{"os":"macos-15","node":"24.16.0"},{"os":"ubuntu-24.04","node":"24.16.0"},{"os":"ubuntu-24.04","node":"26"}]'
-          || '[{"os":"macos-15","node":"24.16.0"},{"os":"ubuntu-24.04","node":"24.16.0"}]') }}
-    name: test (${{ matrix.os }}, node ${{ matrix.node }})
+          && '[{"suite":"cargo","os":"ubuntu-24.04","node":"26"},{"suite":"host","os":"ubuntu-24.04","node":"26"},{"suite":"sessions","os":"ubuntu-24.04","node":"26"},{"suite":"parity","os":"ubuntu-24.04","node":"26"}]'
+          || '[]') }}
+    name: ${{ matrix.suite }} (${{ matrix.os }}, node ${{ matrix.node }})
     runs-on: ${{ matrix.os }}
     # A hung test should fail fast rather than run to GitHub's six-hour default.
     timeout-minutes: 15
@@ -73,6 +79,8 @@ jobs:
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          # The cargo suite builds the test profile; the others only build the binaries, and share that cache.
+          key: ${{ matrix.suite == 'cargo' && 'cargo' || 'bins' }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # The host tests and the Rust tests' stub provider import Pi from tests/harness/node_modules.
       - run: npm ci
@@ -81,17 +89,27 @@ jobs:
         working-directory: host
       # The broker tests mostly wait on sleeps and sockets, so more threads than the runner's 2 cores cut the wall
       # time. 4, not more: the real-Pi tests have 10 s waits, and oversubscribing the runner would make them flaky.
-      - run: cargo test --locked
+      - name: cargo test
+        if: matrix.suite == 'cargo'
+        run: cargo test --locked
         env:
           RUST_TEST_THREADS: 4
-      - run: npm test
+      - name: host tests
+        if: matrix.suite == 'host'
+        run: npm test
         working-directory: host
-      # Real Pi through light (cargo test built it) and stock pi: where sessions live, -c/-r/--session, one writer.
-      - run: npm run test:sessions
+      # The harness suites run light and lightd from target/debug, which `cargo test` builds in the cargo suite.
+      - name: build light and lightd
+        if: matrix.suite == 'sessions' || matrix.suite == 'parity'
+        run: cargo build --locked --bins
+      # Real Pi through light and stock pi: where sessions live, -c/-r/--session, one writer.
+      - name: sessions
+        if: matrix.suite == 'sessions'
+        run: npm run test:sessions
         working-directory: tests/harness
       # The parity suites against light's default host model: LIGHT_HOST_MODEL stays unset, and the job sets none.
       - name: parity and screens on the default host model
-        if: runner.os == 'Linux'
+        if: matrix.suite == 'parity'
         run: |
           LIGHT_TEST_TARGET=light npm test
           node --test --test-concurrency=1 screens.test.mjs
