@@ -773,6 +773,17 @@ def verdict(name, value):
     return "pass" if value < GATES["retained_mib"] else "fail"
 
 
+def nap_note(cells):
+    """Which nap setting the wakes ran with, once any cell measured them."""
+    if not any((c.get("latency") or {}).get("nap_quiet_ms") for c in cells):
+        return []
+    quiet, default = f"{NAP_FAST_MS / 1000:g} s", f"{NAP_QUIET_MS // 1000} s"
+    return [
+        f"Wakes ran with sessions napping after {quiet} of quiet (lightd's default is {default}, used by every other phase).",
+        "",
+    ]
+
+
 def report(result):
     meta, matrix, cells = result["meta"], result["matrix"], result["cells"]
     hosts, counts, sessions = matrix["hosts"], matrix["extensions"], sorted(matrix["sessions"])
@@ -875,9 +886,7 @@ def report(result):
         "",
         "## Key-to-paint while another session starts or wakes, ms",
         "",
-        "Wakes ran with sessions napping after "
-        + f"{NAP_FAST_MS / 1000:g} s of quiet (lightd's default is {NAP_QUIET_MS // 1000} s, which every other phase ran with).",
-        "",
+        *nap_note(cells),
         "| extensions | host | while starting: n / p50 / p99 | while waking: n / p50 / p99 | wake, median ms |",
         "|---:|---|---|---|---:|",
     ]
