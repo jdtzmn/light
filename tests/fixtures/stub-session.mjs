@@ -56,11 +56,14 @@ parentPort.on('message', message => {
     state.renderer = 'awake';
     say('[woke]');
   }
-  parentPort.postMessage({
-    type: 'reply',
-    id: message.id,
-    reply: { ok: true, renderer: state.renderer, activity: state.activity, reason: `stub ${op}`, woke: state.woke },
-  });
+  const reply = () =>
+    parentPort.postMessage({
+      type: 'reply',
+      id: message.id,
+      reply: { ok: true, renderer: state.renderer, activity: state.activity, reason: `stub ${op}`, woke: state.woke },
+    });
+  if (op === 'status' && process.env.STUB_STATUS_DELAY_MS) setTimeout(reply, Number(process.env.STUB_STATUS_DELAY_MS));
+  else reply();
   if (op === 'quit' && !process.env.STUB_IGNORE_QUIT) setImmediate(() => process.exit(0));
 });
 
@@ -101,7 +104,8 @@ process.stdin.on('data', chunk => {
         ),
       );
       say(`env ${JSON.stringify({ env, cwd: process.cwd() })}`);
-    } else if (command === 'selfwake')
+    } else if (command === 'draw') setTimeout(() => say('[draw]'), Number(arg));
+    else if (command === 'selfwake')
       setTimeout(() => {
         if (state.renderer !== 'napped') return;
         Object.assign(state, { renderer: 'awake', woke: reason });

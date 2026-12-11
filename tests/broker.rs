@@ -816,6 +816,23 @@ fn input_while_napped_is_delivered_in_order_after_wake(model: &str) {
     assert_eq!(output.matches("[woke]").count(), 1, "{output}");
 }
 
+/// Pi drawing while it is napped has lightd check on it, with a `status` no client asked for. A key typed while that
+/// check is in flight must still wake the session: nothing else will, however long it waits.
+fn input_during_lightds_own_status_check_wakes_a_napped_session(model: &str) {
+    let daemon = Daemon::start_with(model, &[("LIGHT_NAP_IDLE_MS", "1500")]);
+    let (mut conn, id, _) = daemon.create(&[], json!({"STUB_STATUS_DELAY_MS":"2000"}), 80, 24);
+    conn.input("draw 3000\r");
+    napped(&daemon, &id);
+    conn.output_until(b"[draw]");
+    // Let lightd start its check, which the host holds for two seconds.
+    std::thread::sleep(Duration::from_millis(300));
+    conn.input("x\r");
+    let output = conn.output_until(b"echo:x");
+    let output = String::from_utf8_lossy(&output);
+    assert!(output.contains("[woke]"), "{output}");
+    until("the renderer to report awake", || renderer(&daemon, &id) == "awake");
+}
+
 /// A resize while napped wakes the pane: it must look exactly like an awake one at its new size.
 fn a_resize_wakes_a_napped_session(model: &str) {
     let daemon = quick_nap(model);
@@ -1309,6 +1326,7 @@ all_hosts!(
     focus_reports_for_pi_are_not_typing,
     focus_in_for_pi_is_delivered_after_the_wake,
     input_while_napped_is_delivered_in_order_after_wake,
+    input_during_lightds_own_status_check_wakes_a_napped_session,
     a_resize_wakes_a_napped_session,
     a_client_coming_back_wakes_a_napped_session,
     a_session_that_wakes_itself_is_logged_and_naps_again,
