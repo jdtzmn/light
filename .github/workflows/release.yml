@@ -79,3 +79,78 @@ jobs:
         with:
           files: light-*.tar.gz*
           fail_on_unmatched_files: true
+
+  # Publishes the formula for the release to the tap (jdtzmn/homebrew-light) from the archives' checksums, which the
+  # release job has just published. It pushes over SSH with HOMEBREW_TAP_DEPLOY_KEY, the private half of a write
+  # deploy key on the tap, stored as a secret of the `release` environment (only v* tags may deploy to it). Without
+  # the key the job skips and says so; the tap is then updated by hand.
+  homebrew:
+    needs: release
+    runs-on: ubuntu-latest
+    environment: release
+    timeout-minutes: 10
+    outputs:
+      pushed: ${{ steps.push.outputs.pushed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist
+      - name: Render the formula
+        run: |
+          scripts/render-homebrew-formula.sh "${GITHUB_REF_NAME#v}" dist >light.rb
+          ruby -c light.rb
+          cat light.rb
+      - name: Push it to the tap
+        id: push
+        env:
+          DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+        run: |
+          if [ -z "$DEPLOY_KEY" ]; then
+            echo "::notice::HOMEBREW_TAP_DEPLOY_KEY is not set: the tap's formula was not updated for ${GITHUB_REF_NAME}"
+            exit 0
+          fi
+          key="$RUNNER_TEMP/tap_deploy_key"
+          (umask 077 && printf '%s\n' "$DEPLOY_KEY" >"$key")
+          # GitHub's published ed25519 host key (https://api.github.com/meta), pinned rather than scanned.
+          echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' >"$RUNNER_TEMP/tap_known_hosts"
+          export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RUNNER_TEMP/tap_known_hosts"
+          git clone --depth 1 git@github.com:jdtzmn/homebrew-light.git tap
+          mkdir -p tap/Formula
+          cp light.rb tap/Formula/light.rb
+          cd tap
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "::notice::The tap already has the formula for ${GITHUB_REF_NAME}"
+          else
+            git add Formula/light.rb
+            git -c user.name=github-actions[bot] -c user.email=41898282+github-actions[bot]@users.noreply.github.com \
+              commit -m "light ${GITHUB_REF_NAME#v}"
+            git push origin HEAD
+          fi
+          echo "pushed=true" >>"$GITHUB_OUTPUT"
+      - name: Remove the deploy key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/tap_deploy_key" "$RUNNER_TEMP/tap_known_hosts"
+
+  # Installs the published formula the way a user does and runs its test block, so a formula that does not work for
+  # the release shows here rather than in a user's terminal.
+  homebrew-verify:
+    needs: homebrew
+    if: needs.homebrew.outputs.pushed == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - name: Install and test from the tap
+        run: |
+          if [ -x /home/linuxbrew/.linuxbrew/bin/brew ]; then eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"; fi
+          brew install jdtzmn/light/light
+          brew test jdtzmn/light/light
+          light --version
