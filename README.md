@@ -14,9 +14,9 @@
 </div>
 
 Light runs [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) coding-agent sessions behind one small
-Rust daemon. Up to ten sessions share one Node process instead of each starting its own, so fifteen agents fit in the
-memory stock Pi needs for about three. Every session is still stock Pi, with the same TUI, your extensions and your
-settings.
+Rust daemon. Up to ten sessions share one Node process instead of each starting its own, so twenty agents with twenty
+extensions each fit in the memory stock Pi needs for about six. Every session is still stock Pi, with the same TUI,
+your extensions and your settings.
 
 ![Memory with N Pi sessions open on Linux, PSS plus swap: stock Pi and Light](https://github.com/jdtzmn/light/raw/benchmarks/memory.svg)
 
