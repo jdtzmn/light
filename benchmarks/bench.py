@@ -652,6 +652,11 @@ def metadata(args, matrix):
     }
 
 
+def result_name(matrix_name):
+    """Matrix name plus platform, so results from different metrics never share a file name (`ci-linux` has it)."""
+    return matrix_name if matrix_name.endswith(f"-{OS.platform}") else f"{matrix_name}-{OS.platform}"
+
+
 def run(args):
     matrix, packages = load_matrix(args.matrix)
     if args.hosts:
@@ -668,7 +673,7 @@ def run(args):
     out = (
         Path(args.out)
         if args.out
-        else REPO / "benchmarks/results" / f"{datetime.now():%Y-%m-%d}-{matrix['name']}-{OS.platform}.json"
+        else REPO / "benchmarks/results" / f"{datetime.now():%Y-%m-%d}-{result_name(matrix['name'])}.json"
     )
     if out.exists():
         raise SystemExit(f"refusing to overwrite {out}")
@@ -897,7 +902,7 @@ def main():
     sub = parser.add_subparsers(dest="command", required=True)
     run_parser = sub.add_parser("run", help="run a matrix; writes RESULT.json and RESULT.md")
     run_parser.add_argument("matrix", help="matrix JSON (benchmarks/matrix/*.json or your own)")
-    run_parser.add_argument("--out", help="result JSON path (default benchmarks/results/<date>-<name>.json)")
+    run_parser.add_argument("--out", help="result JSON path (default benchmarks/results/<date>-<name>-<platform>.json)")
     run_parser.add_argument("--hosts", nargs="+", choices=HOSTS, help="run only these hosts from the matrix")
     run_parser.add_argument("--settle", type=float, help="seconds to wait before each memory sample")
     run_parser.add_argument("--keep", action="store_true", help="keep each cell's sandbox under /tmp")

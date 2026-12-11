@@ -1,6 +1,9 @@
 name: Benchmark
 
-# Runs benchmarks/matrix/ci.json (or the smoke matrix on demand) and publishes the result and the README chart to the `benchmarks` branch.
+# Runs the CI matrix (or the smoke matrix on demand) on macOS and Linux and publishes each platform's results and
+# chart to the `benchmarks` branch. The platforms measure memory differently (macOS phys_footprint, Linux PSS plus
+# swap), so each has its own result files and chart and the two are never combined. Only tags and `ci` runs on the
+# default branch publish; any other run keeps its results as artifacts.
 on:
   push:
     tags: ["v*"]
@@ -11,20 +14,39 @@ on:
         type: choice
         options: [smoke, ci]
         default: smoke
+      platform:
+        description: Which runners to use
+        type: choice
+        options: [both, macos, linux]
+        default: both
 
 permissions:
   contents: read
 
+# One run at a time, so two publishes never race for the `benchmarks` branch.
 concurrency:
   group: benchmark
   cancel-in-progress: false
 
+env:
+  # Which platform's run draws memory.svg, the chart in the main README. memory-macos.svg and memory-linux.svg are
+  # always published as well.
+  CHART_PLATFORM: macos
+
 jobs:
   run:
-    runs-on: macos-15
+    name: run (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: >-
+          ${{ fromJSON(
+          inputs.platform == 'macos' && '["macos"]'
+          || inputs.platform == 'linux' && '["linux"]'
+          || '["macos","linux"]') }}
+    # macos-15 has as little as 7 GB; ubuntu-24.04 has 16 GB and 4 vCPUs, enough for 20 sessions with 20 extensions.
+    runs-on: ${{ matrix.platform == 'linux' && 'ubuntu-24.04' || 'macos-15' }}
     timeout-minutes: 240
-    outputs:
-      name: ${{ steps.bench.outputs.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -37,7 +59,8 @@ jobs:
             benchmarks/extensions/package-lock.json
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: brew install tmux
+      - name: Install tmux
+        run: command -v tmux || if [ "$RUNNER_OS" = macOS ]; then brew install tmux; else sudo apt-get install -y tmux; fi
       - run: cargo build --release --locked
       - run: npm ci
         working-directory: host
@@ -45,25 +68,31 @@ jobs:
         working-directory: tests/harness
       - run: npm ci
         working-directory: benchmarks/extensions
-      - name: Run the CI matrix
-        id: bench
+      - name: Run the matrix
         env:
           MATRIX: ${{ inputs.matrix || 'ci' }}
+          PLATFORM: ${{ matrix.platform }}
         run: |
-          name="$(date -u +%F)-$MATRIX-${GITHUB_REF_NAME//\//-}-${GITHUB_SHA::7}"
-          echo "name=$name" >> "$GITHUB_OUTPUT"
-          python3 benchmarks/bench.py run "benchmarks/matrix/$MATRIX.json" --out "out/results/$name.json"
-          python3 benchmarks/chart.py "out/results/$name.json" --out out/memory.svg
+          # Linux has its own ci matrix (20 sessions fit there; 15 are all a macOS runner holds).
+          file="$MATRIX"
+          if [ "$MATRIX" = ci ] && [ "$PLATFORM" = linux ]; then file=ci-linux; fi
+          name="$(date -u +%F)-$MATRIX-$PLATFORM-${GITHUB_REF_NAME//\//-}-${GITHUB_SHA::7}"
+          python3 benchmarks/bench.py run "benchmarks/matrix/$file.json" --out "out/results/$name.json"
+          python3 benchmarks/chart.py "out/results/$name.json" --out "out/memory-$PLATFORM.svg"
+          touch out/PASSED # a run with a failed cell is kept as an artifact but not published
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: benchmark
+          name: benchmark-${{ matrix.platform }}
           path: out/
           if-no-files-found: ignore
 
-  # A run with a failed cell is kept as an artifact but not published.
+  # Each platform that passed is published on its own; a failed or skipped one leaves the branch as it was.
   publish:
     needs: run
+    if: >-
+      ${{ !cancelled() && (startsWith(github.ref, 'refs/tags/v')
+      || (inputs.matrix == 'ci' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -71,27 +100,50 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: benchmark
+          pattern: benchmark-*
           path: ${{ runner.temp }}/out
       - name: Commit to the benchmarks branch
         env:
           OUT: ${{ runner.temp }}/out
-          NAME: ${{ needs.run.outputs.name }}
         run: |
           if git fetch --depth 1 origin benchmarks; then
             git switch -c benchmarks FETCH_HEAD
           else
             git switch --orphan benchmarks
-            cat >README.md <<'EOF'
+          fi
+          cat >README.md <<'EOF'
           # Benchmarks
 
           Results of the [Benchmark workflow](../../actions/workflows/benchmark.yml): `results/` holds every run (raw
-          JSON and its Markdown report) and `memory.svg` is the chart from the latest one, shown in the main README.
-          No code lives here; the method is in `benchmarks/README.md` on the default branch.
+          JSON and its Markdown report), named by date, matrix, platform and ref. `memory.svg` is the chart shown in
+          the main README; `memory-macos.svg` and `memory-linux.svg` are the latest chart from each platform.
+          macOS results measure `phys_footprint` and Linux results PSS plus swap, so numbers are comparable within
+          a platform, not across them. No code lives here; the method is in `benchmarks/README.md` on the default branch.
           EOF
-          fi
-          cp -R "$OUT/results" . && cp "$OUT/memory.svg" memory.svg
-          git add README.md results memory.svg
+          published="" skipped="" charted=no
+          for platform in macos linux; do
+            dir="$OUT/benchmark-$platform"
+            if [ ! -d "$dir" ]; then
+              skipped="$skipped$platform: not run. "
+            elif [ ! -f "$dir/PASSED" ]; then
+              skipped="$skipped$platform: failed or incomplete, see its run job. "
+            else
+              mkdir -p results
+              cp -R "$dir/results/." results/
+              cp "$dir/memory-$platform.svg" "memory-$platform.svg"
+              if [ "$platform" = "$CHART_PLATFORM" ]; then cp "memory-$platform.svg" memory.svg && charted=yes; fi
+              published="$published$platform "
+            fi
+          done
+          {
+            echo "Published: ${published:-nothing}"
+            echo "Skipped: ${skipped:-none}"
+            if [ "$charted" = no ]; then
+              echo "memory.svg not redrawn: $CHART_PLATFORM did not pass."
+            fi
+          } | tee -a "$GITHUB_STEP_SUMMARY" > "$RUNNER_TEMP/message"
+          if [ -z "$published" ]; then exit 0; fi
+          git add -A
           git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-            commit -m "Benchmark $NAME"
+            commit -m "Benchmark ${GITHUB_REF_NAME}: ${published}" -m "$(cat "$RUNNER_TEMP/message")"
           git push origin benchmarks

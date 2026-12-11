@@ -30,6 +30,11 @@ def run(argv, check=True, timeout=30):
 # ---------------------------------------------------------------- shared, pure
 
 
+def is_tmux(name):
+    """The tmux server is `tmux` on macOS and `tmux: server` on Linux, where it retitles itself."""
+    return name == "tmux" or name.startswith("tmux:")
+
+
 def build_tree(rows, roots, env_pids):
     """Rows for `roots` and their descendants, plus processes outside that tree carrying the sandbox HOME
     (daemons that detached and were reparented to init, launchd or a subreaper; the tmux server excluded) and their
@@ -46,7 +51,7 @@ def build_tree(rows, roots, env_pids):
             pids |= children
 
     inside = descend(set(roots))
-    outside = descend({p for p in env_pids if p in rows and rows[p][2] != "tmux"} - inside)
+    outside = descend({p for p in env_pids if p in rows and not is_tmux(rows[p][2])} - inside)
     return [
         {"pid": p, "ppid": rows[p][0], "rss_kib": rows[p][1], "name": rows[p][2], "outside": p in outside}
         for p in sorted(inside | outside)

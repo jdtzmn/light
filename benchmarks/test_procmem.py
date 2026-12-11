@@ -87,6 +87,10 @@ class TreeTest(unittest.TestCase):
         self.assertNotIn(10, {r["pid"] for r in tree})
         self.assertIn(11, {r["pid"] for r in tree if r["outside"]})
 
+    def test_the_linux_tmux_server_title_is_excluded_too(self):
+        rows = {**ROWS, 10: (1, 5000, "tmux: server")}
+        self.assertNotIn(10, {r["pid"] for r in procmem.build_tree(rows, [20], {10, 30})})
+
     def test_unrelated_processes_are_excluded(self):
         pids = {r["pid"] for r in procmem.build_tree(ROWS, [20], {30})}
         self.assertNotIn(40, pids)
