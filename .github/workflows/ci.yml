@@ -106,4 +106,5 @@ jobs:
         run: |
           LIGHT_TEST_TARGET=light npm test
           node --test --test-concurrency=1 screens.test.mjs
+          node --test --test-concurrency=1 nap-screen.test.mjs
         working-directory: tests/harness

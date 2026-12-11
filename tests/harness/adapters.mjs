@@ -136,6 +136,7 @@ export async function createAdapter(target, sandbox, diagnostics, cleanup) {
       await assertNapped(live);
     },
     assertNapped,
+    command,
     async wake(live) {
       live.tty.write('\x1b[I');
       await waitStatus(live, 'renderer awake', value => value.view === 'awake' || value.renderer === 'awake');

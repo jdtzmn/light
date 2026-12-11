@@ -36,6 +36,14 @@ const resourceLimits = { maxOldGenerationSizeMb: Number(process.env.LIGHT_WORKER
 const SHUTDOWN_TIMEOUT = 5000;
 const sessions = new Map();
 
+// A session's report for lightd.log (stderr is lightd's), once per distinct text however many sessions say it.
+const logged = new Set();
+function logOnce(message) {
+  if (logged.has(message)) return;
+  logged.add(message);
+  process.stderr.write(`worker-host: ${message}\n`);
+}
+
 function spawnSession({ session, args = [], cwd, env = process.env, columns = 80, rows = 24 }) {
   if (typeof session !== 'string' || !session || sessions.has(session)) throw new Error('session id missing or in use');
   if (typeof cwd !== 'string') throw new Error('cwd is required');
@@ -79,6 +87,7 @@ function spawnSession({ session, args = [], cwd, env = process.env, columns = 80
       for (const socket of state.waiters) socket.write(`${JSON.stringify({ warning: state.warning })}\n`);
       return;
     }
+    if (message.type === 'log') return logOnce(message.message);
     if (message.type === 'progress') {
       state.progress = { index: message.index, name: message.name };
       for (const socket of state.waiters) socket.write(`${JSON.stringify({ progress: state.progress })}\n`);

@@ -3,6 +3,13 @@ import { rmSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
 import { Collector } from './idle-collect.mjs';
 
+// What Pi's stop() writes to give the terminal back that nap holds back, so the last frame stays: it leaves the
+// alternate screen and shows the cursor. Only these exact sequences, only while nap() stops the renderer.
+export const LEAVE_ALT_SCREEN = '\x1b[?1049l';
+export const SHOW_CURSOR = '\x1b[?25h';
+// The footer status key and text that mark the frozen frame; Pi lays it into its own status row.
+const NAP_STATUS = ['light-nap', 'napping'];
+
 // Owns one InteractiveMode's renderer lifecycle. Napping stops only the view: the mode stays
 // subscribed to the session, so the agent loop, extensions and dialogs keep their normal paths.
 export class HostController {
@@ -29,6 +36,14 @@ export class HostController {
 
   // Broker notices for whoever is looking, held while the view is not drawn.
   notices = [];
+
+  // Tells lightd about a problem with Pi's terminal handling, once per lightd; the shared host logs it itself.
+  warn = text => {
+    this.warning = text;
+    this.emit({ warning: text });
+  };
+  // Whether a nap left the alternate screen on, which only the host can leave (see quit()).
+  holdingScreen = false;
 
   // Agent events and extension loads seen, so a host can tell a session that is moving from one that is stuck; and
   // the tool calls running and model requests in flight (a turn's until its reply ends, or a compaction's), which may
@@ -119,9 +134,14 @@ export class HostController {
     if (this.renderer !== 'awake') return this.refuse('renderer is starting');
     if (mode.isShuttingDown) return this.refuse('shutting down');
     this.renderer = 'napped';
+    // The last frame stays on screen, marked in Pi's footer; the status is withdrawn at once so a wake draws stock cells.
+    mode.setExtensionStatus(...NAP_STATUS);
+    mode.ui.renderNow();
+    this.stopKeepingScreen();
+    mode.setExtensionStatus(NAP_STATUS[0], undefined);
     // Keep the PTY quiet: stop() restores the terminal, then nothing reaches it until wake.
-    mode.ui.stop({ preserveScreen: true });
     this.muteOutput();
+    this.watchResize();
     this.discardInput();
     this.hideWidgets();
     this.releaseView();
@@ -130,6 +150,48 @@ export class HostController {
     // A worker's stdout reaches the host after a reply would, so reply once stop()'s restore has gone out.
     await this.flushOutput();
     return this.status();
+  }
+
+  // Pi's stop() restores the terminal, including a return from the alternate screen to the shell's, which would blank
+  // the pane. Withhold that and the cursor, so the terminal keeps the last frame until a wake or a resize.
+  stopKeepingScreen() {
+    const { ui } = this.mode;
+    const fullscreen = ui.mode === 'fullscreen';
+    const write = ui.terminal.write;
+    let left = false;
+    ui.terminal.write = function (data) {
+      if (typeof data === 'string') {
+        left ||= data.includes(LEAVE_ALT_SCREEN);
+        data = data.replaceAll(LEAVE_ALT_SCREEN, '').replaceAll(SHOW_CURSOR, '');
+      }
+      return write.call(this, data);
+    };
+    try {
+      ui.stop({ preserveScreen: true });
+    } finally {
+      ui.terminal.write = write;
+    }
+    this.holdingScreen = left;
+    // A Pi that stops differently would go back to a blank pane without a word; make that visible in lightd's log.
+    if (fullscreen && !left)
+      this.warn('nap: Pi did not leave the alternate screen on stop, so the napped pane is not held');
+  }
+
+  // A pane resized while napped cannot show the frame: it was cropped or padded, and the view is not kept to redraw it.
+  watchResize() {
+    if (!this.holdingScreen) return;
+    const { columns, rows } = process.stdout;
+    this.napResize = () => {
+      if (process.stdout.columns === columns && process.stdout.rows === rows) return;
+      this.writes[0].call(process.stdout, '\x1b[2J');
+    };
+    process.stdout.on('resize', this.napResize);
+  }
+
+  unwatchResize() {
+    if (!this.napResize) return;
+    process.stdout.off('resize', this.napResize);
+    this.napResize = undefined;
   }
 
   // Drop everything that only exists to draw the transcript; wake rebuilds it from the session.
@@ -155,6 +217,7 @@ export class HostController {
     if (this.renderer !== 'napped') return this.refuse('renderer is starting');
     // The view is about to be rebuilt, so there is nothing left to free.
     this.cancelCollection();
+    this.unwatchResize();
     // handleEvent kept the live assistant message and its tool rows while napped; keep them.
     const live = mode.streamingComponent ? [...mode.pendingTools] : [];
     // Pi's rebuildChatFromMessages, with launch notices first: the transcript spaces itself from them as at launch.
@@ -169,6 +232,7 @@ export class HostController {
     }
     this.restoreInput();
     this.restoreOutput();
+    this.holdingScreen = false;
     this.renderer = 'awake';
     this.showWidgets();
     this.startTerminal();
@@ -261,9 +325,13 @@ export class HostController {
     this.quitting = true;
     const result = this.status();
     if (this.renderer === 'napped') {
-      // shutdown() stops the renderer again and prints the resume hint, so give it the terminal back.
+      // shutdown() stops the renderer again and prints the resume hint, so give it the terminal back; the hint belongs
+      // on the shell's screen, which Pi thinks it is already on, so leave the alternate screen first.
+      this.unwatchResize();
       this.restoreInput();
       this.restoreOutput();
+      if (this.holdingScreen) process.stdout.write(LEAVE_ALT_SCREEN + SHOW_CURSOR);
+      this.holdingScreen = false;
     }
     setImmediate(() => (this.mode ? void this.mode.shutdown() : process.exit(0)));
     return result;

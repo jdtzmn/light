@@ -606,6 +606,8 @@ function spawnSession({ session: id, args = [], cwd, env = hostEnv, columns = 80
       state.step = step;
       for (const socket of state.waiters) socket.write(`${JSON.stringify({ progress: step })}\n`);
     },
+    // A problem with Pi's terminal handling that lightd.log should show, once per cause.
+    warn: message => logEvery(message, `session ${state.id}: ${message}`),
     // Asks to move to its own process, as harm does; for session programs with their own reasons (the broker tests').
     move: message => demote(state, String(message)),
     restart: message => restart(state, 'a session program asked', String(message)),

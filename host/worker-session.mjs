@@ -53,6 +53,7 @@ process.argv[1] = fileURLToPath(`${bundle}cli.js`);
 const { HostController } = await import('./controller.mjs');
 const controller = new HostController();
 controller.progress = step => parentPort.postMessage({ type: 'progress', ...step });
+controller.warn = message => parentPort.postMessage({ type: 'log', message });
 const patched = installBundleImporter(file => controller.loading(file));
 const pi = await import(`${bundle}index.js`);
 const { InteractiveMode, SessionManager, parseArgs } = pi;

@@ -108,6 +108,7 @@ step "parity stock" "$root/tests/harness" env LIGHT_TEST_TARGET=stock npm test
 for model in dedicated worker shared; do
   step "parity light $model" "$root/tests/harness" env LIGHT_TEST_TARGET=light LIGHT_HOST_MODEL=$model npm test
   step "screens $model" "$root/tests/harness" env LIGHT_HOST_MODEL=$model node --test --test-concurrency=1 screens.test.mjs
+  step "nap screen $model" "$root/tests/harness" env LIGHT_TEST_MODELS=$model node --test --test-concurrency=1 nap-screen.test.mjs
 done
 step "sessions" "$root/tests/harness" npm run test:sessions
 if [ -n "$real_extensions" ]; then
