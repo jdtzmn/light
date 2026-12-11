@@ -5,7 +5,8 @@
 
 Memory awake, whole process tree, against sessions open: one line for stock Pi and one for Light's shared host, the
 value at each line's end, and how many times less Light's shared host uses than stock Pi at the largest session count. Later files override
-earlier ones cell by cell, so a rerun of one host can be layered on a full run.
+earlier ones cell by cell, so a rerun of one host can be layered on a full run. The subtitle names the memory metric
+(macOS phys_footprint or Linux PSS + swap); results measured with different metrics are refused, not mixed.
 """
 
 import argparse
@@ -13,6 +14,8 @@ import json
 import sys
 from html import escape
 from pathlib import Path
+
+import procmem
 
 GB = 1024**3  # binary, as Activity Monitor counts
 W, H = 820, 430
@@ -39,8 +42,17 @@ STYLE = """
   """
 
 
+def metric_of(results):
+    """The one metric all `results` were measured with; mixing macOS and Linux numbers would chart two quantities."""
+    metrics = {procmem.metric_of(r) for r in results}
+    if len(metrics) > 1:
+        raise ValueError(f"results use different memory metrics: {sorted(metrics)}; chart one platform at a time")
+    return metrics.pop() if metrics else procmem.DEFAULT_METRIC
+
+
 def points(results, extensions):
     """{host: {sessions: footprint_bytes}} for awake memory at `extensions`; later results win."""
+    metric_of(results)
     series = {}
     for result in results:
         for cell in result["cells"]:
@@ -77,7 +89,7 @@ def spread(ys, gap=22, low=TOP - 6, high=BOTTOM):
     return out
 
 
-def render(series, extensions, note=""):
+def render(series, extensions, note="", metric=procmem.DEFAULT_METRIC):
     hosts = [s for s in SERIES if series.get(s[0])]
     if not hosts:
         raise ValueError(f"no awake memory samples at {extensions} extensions")
@@ -90,7 +102,7 @@ def render(series, extensions, note=""):
     sessions = sorted({n for host, *_ in hosts for n in series[host]})
     plural = "" if extensions == 1 else "s"
     ext = f"Same {extensions} public extension{plural} in every session" if extensions else "No extensions"
-    subtitle = f"{ext} · whole process tree · macOS phys_footprint"
+    subtitle = f"{ext} · whole process tree · {procmem.LABELS[metric]}"
     out = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" font-family="{FONT}">',
         f"  <style>{STYLE}</style>",
@@ -175,10 +187,10 @@ def main():
     extensions = args.extensions
     if extensions is None:
         extensions = max(c["extensions"] for r in results for c in r["cells"] if c.get("memory"))
+    metric = metric_of(results)
     meta = results[-1]["meta"]
-    model = meta.get("host", {}).get("hw.model") or meta.get("host", {}).get("machine", "")
-    note = f"{meta['utc'][:10]} · Pi {meta['pi']} · {model}".strip(" ·")
-    svg = render(points(results, extensions), extensions, note)
+    note = f"{meta['utc'][:10]} · Pi {meta['pi']} · {procmem.describe_model(meta)}".strip(" ·")
+    svg = render(points(results, extensions), extensions, note, metric)
     if args.out:
         Path(args.out).write_text(svg)
     else:
