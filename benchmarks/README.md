@@ -69,7 +69,8 @@ Phases, in the order a cell runs them:
 4. **latency** (local only): while sessions 2..N start, the runner types into session 1 and times each key from
    `tmux send-keys` until the character is painted (polling `capture-pane` every 2 ms). For Light it also waits
    for `wakes` sessions to nap (a session naps once nothing has drawn or been typed for a quiet period, whatever
-   has focus), types into each and times the wake while typing continues in session 1. To avoid waiting a minute
+   has focus), types into each and times the wake while typing continues in session 1. A key that does not wake the session
+   is typed again after 5 s (up to 3 keys); the report counts those wakes. To avoid waiting a minute
    per wake, `light reload` sets the quiet period to 2 s for the wakes only and back to the default (60 s)
    after; every other phase runs with the default, and the report says which applied. Typing pauses for memory samples. This needs a quiet machine; CI
    leaves it out.
