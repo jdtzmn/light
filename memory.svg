@@ -1,12 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 430" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
   <style>
     .bg{fill:#ffffff}.fg{fill:#1f2328}.muted{fill:#656d76}.grid{stroke:#d0d7de}
-    .stock{stroke:#8c959f}.ded{stroke:#57606a}.shared{stroke:#bf3989}
-    .stockf{fill:#8c959f}.dedf{fill:#57606a}.sharedf{fill:#bf3989}
+    .stock{stroke:#8c959f}.shared{stroke:#bf3989}
+    .stockf{fill:#8c959f}.sharedf{fill:#bf3989}
     @media (prefers-color-scheme: dark){
       .bg{fill:#0d1117}.fg{fill:#e6edf3}.muted{fill:#8d96a0}.grid{stroke:#30363d}
-      .stock{stroke:#6e7681}.ded{stroke:#9198a1}.shared{stroke:#ff7bb8}
-      .stockf{fill:#6e7681}.dedf{fill:#9198a1}.sharedf{fill:#ff7bb8}
+      .stock{stroke:#6e7681}.shared{stroke:#ff7bb8}
+      .stockf{fill:#6e7681}.sharedf{fill:#ff7bb8}
     }
   </style>
   <rect class="bg" width="820" height="430" rx="8"/>
@@ -35,24 +35,19 @@
   </g>
   <g fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
     <polyline class="stock" points="266.7,258.5 453.3,165.4 640.0,81.6"/>
-    <polyline class="ded" points="266.7,235.2 453.3,170.7 640.0,85.4" stroke-dasharray="7 5"/>
     <polyline class="shared" points="266.7,327.8 453.3,294.9 640.0,300.3" stroke-width="4"/>
   </g>
   <g>
     <circle class="stockf" cx="266.7" cy="258.5" r="4"/>
     <circle class="stockf" cx="453.3" cy="165.4" r="4"/>
     <circle class="stockf" cx="640.0" cy="81.6" r="4"/>
-    <circle class="dedf" cx="266.7" cy="235.2" r="4"/>
-    <circle class="dedf" cx="453.3" cy="170.7" r="4"/>
-    <circle class="dedf" cx="640.0" cy="85.4" r="4"/>
     <circle class="sharedf" cx="266.7" cy="327.8" r="5"/>
     <circle class="sharedf" cx="453.3" cy="294.9" r="5"/>
     <circle class="sharedf" cx="640.0" cy="300.3" r="5"/>
   </g>
   <g font-size="13">
     <text class="muted" x="652.0" y="85.6">Stock Pi <tspan font-weight="600">3.7 GB</tspan></text>
-    <text class="muted" x="652.0" y="107.6">Light, dedicated <tspan font-weight="600">3.7 GB</tspan></text>
-    <text class="fg" x="652.0" y="304.3" font-weight="600">Light, shared <tspan class="sharedf">0.8 GB</tspan></text>
+    <text class="fg" x="652.0" y="304.3" font-weight="600">Light <tspan class="sharedf">0.8 GB</tspan></text>
   </g>
   <g>
     <line class="shared" x1="600.0" x2="600.0" y1="87.6" y2="294.3" stroke-width="1.5" stroke-dasharray="3 3"/>
