@@ -10,6 +10,15 @@ import { screenScenarios } from '../scenarios/screens.mjs';
 
 const scenarios = { ...parity, ...screenScenarios };
 const harness = fileURLToPath(new URL('.', import.meta.url));
+
+// The Node the run must use: the pin, unless CI says which Node it asked setup-node for (LIGHT_TEST_NODE, an exact
+// version or a major like the nightly's "26"). Either way a different Node fails, so a wrong binary cannot pass.
+function assertExpectedNode() {
+  const expected = process.env.LIGHT_TEST_NODE || pins.node;
+  const actual = process.versions.node;
+  assert.ok(actual === expected || actual.startsWith(`${expected}.`), `use Node ${expected}, not ${actual}`);
+}
+
 const quote = value => `'${String(value).replaceAll("'", "'\\''")}'`;
 
 async function run(name, target, seed, profile, stock) {
@@ -24,7 +33,7 @@ async function run(name, target, seed, profile, stock) {
   };
   let failure;
   try {
-    assert.equal(process.versions.node, pins.node, 'use the pinned Node binary');
+    assertExpectedNode();
     const adapter = await createAdapter(target, sandbox, diagnostics, cleanup, { napMs: scenarios[name].napMs });
     const actual = await scenarios[name](sandbox, adapter);
     if (stock)
