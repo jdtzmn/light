@@ -108,8 +108,8 @@ SESSION     FOLDER      MODEL   STATE   ACTIVITY  AGE
 | `light -- [pi args]` | Pass every argument to Pi, even `ls` or `--help` |
 
 > [!TIP]
-> SESSION can be the number from `light ls`, the Pi session name (`-n`), the folder name, or a prefix of the session
-> ID.
+> SESSION can be the number from `light ls`, the Pi session name (`-n`), the folder name, a prefix of the session
+> ID, the Pi session file, or a prefix of the Pi session ID.
 
 Pi's own commands and non-interactive modes (`light -p`, `light config`, …) run Pi directly, without a session.
 `light --help` shows Light's help; `light -- --help` shows Pi's. More in [Using Light](docs/usage.md).

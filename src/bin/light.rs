@@ -256,17 +256,31 @@ fn control(op: &str, reference: &str) -> io::Result<Value> {
         .iter()
         .flat_map(|daemon| daemon.sessions.iter().map(move |session| (daemon, session)))
         .collect();
+    // A session file names its session however the path is spelled.
+    let canonical = |path: &str| fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path));
+    let files: Vec<_> = sessions
+        .iter()
+        .map(|(_, session)| session["sessionFile"].as_str().map(canonical))
+        .collect();
     let named: Vec<_> = sessions
         .iter()
-        .map(|(_, session)| daemons::Named {
+        .zip(&files)
+        .map(|((_, session), file)| daemons::Named {
             id: session["id"].as_str().unwrap(),
             number: session["number"].as_u64().unwrap_or(0),
             name: session["name"].as_str(),
             cwd: Path::new(session["cwd"].as_str().unwrap_or("")),
+            file: file.as_deref(),
+            pi_id: session["piSessionId"].as_str(),
         })
         .collect();
     let numbered = daemons::numbered(socket_path()?.parent().expect("validated socket path"))?;
-    let found = daemons::resolve(reference, &named, |number| number <= numbered).map_err(io::Error::other)?;
+    // Only a path that is there is canonical, so a reference that is not a path stays as it was.
+    let reference = match fs::canonicalize(reference) {
+        Ok(path) if reference.contains('/') || Path::new(reference).is_file() => path.to_string_lossy().into_owned(),
+        _ => reference.to_owned(),
+    };
+    let found = daemons::resolve(&reference, &named, |number| number <= numbered).map_err(io::Error::other)?;
     let (daemon, session) = sessions[found];
     send(&daemon.socket, &json!({"op":op, "id":session["id"]}))
 }

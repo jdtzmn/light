@@ -25,9 +25,10 @@ without a terminal and stock `pi` can still open the file.
 | `light reload` | Apply changed `host.*` and `nap.*` settings to the running `lightd` ([Reloading](configuration.md#reloading)) |
 | `light -- [pi args]` | Like `light [pi args]`, but every argument goes to Pi, even `ls` or `--help` |
 
-SESSION is a session's number from `light ls`, its Pi session name (`-n`), its folder name, or a prefix of its ID.
-Light tries them in that order, and the first kind that matches any session decides: `2` means session 2 even if a
-folder is named `2`. A reference that matches several sessions of one kind is an error that lists them. Numbers count
+SESSION is a session's number from `light ls`, its Pi session name (`-n`), its folder name, a prefix of its ID, the
+Pi session file it has open, or a prefix of its Pi session ID (the one `pi --session` takes). Light tries them in that
+order, and the first kind that matches any session decides: `2` means session 2 even if a folder is named `2`, and a
+Light ID prefix wins over a Pi session ID prefix. A reference that matches several sessions of one kind is an error that lists them. Numbers count
 up from 1 for each `lightd` and aren't reused while it runs, so an ended session's number is an error, not a folder
 or name.
 

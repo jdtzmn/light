@@ -520,7 +520,20 @@ impl Session {
         if let Some(moved) = &self.moved {
             value["moved"] = json!(moved);
         }
+        if let Some(file) = self.file() {
+            value["sessionFile"] = json!(file);
+            value["piSessionId"] = json!(self.pi_session_id());
+        }
         value
+    }
+
+    /// The session file Pi has open: while it switches, the one it is switching to.
+    fn file(&self) -> Option<&Path> {
+        self.files.last().map(|held| held.file.as_path())
+    }
+
+    fn pi_session_id(&self) -> Option<String> {
+        self.file().and_then(daemons::pi_session_id)
     }
 
     fn start(&mut self, client: Option<ClientId>, action: Action, op: &'static str) -> io::Result<()> {
@@ -1406,14 +1419,18 @@ impl Broker {
     fn target(&self, client: ClientId, frame: &Value) -> Result<SessionId, String> {
         if let Some(reference) = frame.get("id") {
             let reference = reference.as_str().ok_or("invalid session id")?;
+            let pi_ids: Vec<_> = self.sessions.values().map(Session::pi_session_id).collect();
             let named: Vec<_> = self
                 .sessions
                 .values()
-                .map(|s| daemons::Named {
+                .zip(&pi_ids)
+                .map(|(s, pi_id)| daemons::Named {
                     id: &s.id,
                     number: s.number,
                     name: s.name.as_deref(),
                     cwd: &s.launch.cwd,
+                    file: s.file(),
+                    pi_id: pi_id.as_deref(),
                 })
                 .collect();
             let found = daemons::resolve(reference, &named, |number| self.numbers.contains(&number))?;

@@ -17,7 +17,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { connect } from 'node:net';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import test from 'node:test';
 import { promisify } from 'node:util';
@@ -341,6 +341,25 @@ for (const hostModel of models) {
     const reply = JSON.parse(await w.run('kill', id));
     assert.equal(reply.forced, true, JSON.stringify(reply));
     assert.ok(performance.now() - start >= 4900, `forced only after the quit timeout: ${performance.now() - start}ms`);
+    assert.deepEqual(await w.list(), []);
+  });
+
+  // #165: the Pi session ID, which `pi --session` and Pi's own listings show, or the session file names a session too.
+  test(`${hostModel}: light status and kill find a session by its Pi session ID or file`, async t => {
+    const w = world(t, hostModel);
+    const tty = w.light([]);
+    await say(tty, 'Named');
+    const [file] = w.files();
+    const [session] = await w.list();
+    const piId = JSON.parse(readFileSync(file, 'utf8').split('\n')[0]).id;
+    assert.equal(session.piSessionId, piId);
+    assert.equal(realpathSync(session.sessionFile), realpathSync(file));
+    // A path as typed, relative or through a symlink, names the file it leads to.
+    assert.equal(JSON.parse(await w.run('status', file)).id, session.id);
+    assert.equal(JSON.parse(await w.run('status', relative(join(w.root, 'project'), file))).id, session.id);
+    const reply = JSON.parse(await w.run('kill', piId.slice(0, 13)));
+    assert.equal(reply.id, session.id, JSON.stringify(reply));
+    await tty.waitForExit();
     assert.deepEqual(await w.list(), []);
   });
 
