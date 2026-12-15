@@ -6,8 +6,8 @@
 #   scripts/check-pi-upgrade.sh 1.8.0              # another Pi, installed into a temporary copy; pins untouched
 #   scripts/check-pi-upgrade.sh --real-extensions  # also run tests/real-extensions/ (needs your ~/.pi/agent)
 #
-# Needs Node 24.16.0 (the harness pin) first on PATH, cargo, and `npm ci` in host/ and tests/harness/. Runs every
-# step even after a failure, prints a summary, and exits non-zero when any step fails. Logs are kept on failure.
+# Needs the harness's Node first on PATH (its pin, or LIGHT_TEST_NODE: an exact version or a major like 24), cargo,
+# and `npm ci` in host/ and tests/harness/. Runs every step even after a failure and exits non-zero if any fails.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 2
 repo=$PWD
@@ -30,8 +30,12 @@ for arg in "$@"; do
 done
 
 node_pin=$(sed -n "s/^export const pins = { node: '\([^']*\)'.*/\1/p" tests/harness/sandbox.mjs)
-if [ "$(node --version)" != "v$node_pin" ]; then
-  echo "need Node $node_pin first on PATH (the harness pin), found $(node --version)" >&2
+node_want=${LIGHT_TEST_NODE:-$node_pin}
+node_have=$(node --version)
+node_have=${node_have#v}
+# The parity steps check the same (tests/harness/replay.mjs), so fail here rather than in every one of them.
+if [ "$node_have" != "$node_want" ] && [ "${node_have#"$node_want".}" = "$node_have" ]; then
+  echo "need Node $node_want first on PATH (LIGHT_TEST_NODE or the harness pin), found v$node_have" >&2
   exit 2
 fi
 pinned=$(node -p "require('./host/package.json').dependencies['@earendil-works/pi-coding-agent']")
