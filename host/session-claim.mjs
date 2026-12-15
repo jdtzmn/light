@@ -112,7 +112,8 @@ export function installClaims({ InteractiveMode, SessionManager, AgentSessionRun
     const owner = await claims.claim(sessionPath, false, true);
     if (owner) {
       // Pi treats a thrown switch as fatal; a cancelled one leaves this session as it was.
-      claims.controller.mode?.showWarning(`that session is already open in ${where(owner)}`);
+      const remedy = owner.number == null ? '' : `; run \`light kill ${owner.number}\` to quit it there`;
+      claims.controller.mode?.showWarning(`that session is already open in ${where(owner)}${remedy}`);
       return { cancelled: true };
     }
     let result;

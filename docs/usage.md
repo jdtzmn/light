@@ -11,8 +11,11 @@ file is complete and `light -c`, `light -r` or `light --session` resumes it. Lig
 Light resumes sessions you started with `pi`, and `pi -c` resumes Light's.
 
 Light won't open a session file twice. If the session you continue is open in another terminal, `light` says which
-one and exits, and Pi's `/resume` won't switch to it either. The check covers hosted sessions only: `light -p`, runs
-without a terminal and stock `pi` can still open the file.
+one and how to quit it there (`light kill N`), and asks whether to move it here; on yes, the other terminal says the
+session moved and exits, and the session, with any turn in progress, carries on in this one. If that session's
+terminal is gone (for example, a `light` stopped with no shell to continue it), `light` moves it here without asking.
+Pi's `/resume` won't switch to a session open elsewhere either. The check covers hosted sessions only: `light -p`,
+runs without a terminal and stock `pi` can still open the file.
 
 ## Commands
 
@@ -28,9 +31,9 @@ without a terminal and stock `pi` can still open the file.
 SESSION is a session's number from `light ls`, its Pi session name (`-n`), its folder name, a prefix of its ID, the
 Pi session file it has open, or a prefix of its Pi session ID (the one `pi --session` takes). Light tries them in that
 order, and the first kind that matches any session decides: `2` means session 2 even if a folder is named `2`, and a
-Light ID prefix wins over a Pi session ID prefix. A reference that matches several sessions of one kind is an error that lists them. Numbers count
-up from 1 for each `lightd` and aren't reused while it runs, so an ended session's number is an error, not a folder
-or name.
+Light ID prefix wins over a Pi session ID prefix. A reference that matches several sessions of one kind is an error
+that lists them. Numbers count up from 1 for each `lightd` and aren't reused while it runs, so an ended session's
+number is an error, not a folder or name.
 
 Pi's own commands (`install`, `remove`, `uninstall`, `update`, `list`, `config`, `auth`, `mcp`), its non-interactive
 modes (`-p`, `--mode json|rpc`, `--export`, `--list-models`) and any run whose stdin or stdout isn't a terminal run Pi

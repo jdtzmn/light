@@ -379,6 +379,49 @@ for (const hostModel of models) {
     await quit(again);
   });
 
+  test(`${hostModel}: a session whose terminal is gone carries on in the next terminal to open it`, async t => {
+    const w = world(t, hostModel);
+    const first = w.light([]);
+    await say(first, 'Orphan');
+    await typeAndSubmit(first, 'fixture park Midturn');
+    await shows(first, 'Midturn-chunk1');
+    // A client stopped where no shell will continue it never hears its terminal close, so lightd still has it (#165).
+    process.kill(first.pid, 'SIGSTOP');
+    first.close();
+    const [{ id }] = await w.list();
+    const [file] = w.files();
+
+    // Opening it again takes the session over, mid-reply, instead of starting another Pi on its file.
+    const again = w.light(['--session', file]);
+    await shows(again, 'Resumed session 1 — its previous terminal was gone.');
+    await shows(again, 'Midturn-chunk1');
+    writeFileSync(join(w.root, 'control', 'release-Midturn'), '');
+    await shows(again, 'Midturn-complete');
+    await eventually('only the first session', async () => (await w.list()).map(s => s.id).join() === id, slow);
+    process.kill(first.pid, 'SIGCONT');
+    await say(again, 'After');
+    await quit(again);
+    assert.deepEqual(prompts(file), ['fixture fast Orphan', 'fixture park Midturn', 'fixture fast After']);
+  });
+
+  test(`${hostModel}: opening a session while it quits waits for it to end`, async t => {
+    const w = world(t, hostModel, { PI_TEST_SHUTDOWN: 'hang' });
+    const first = w.light([]);
+    await say(first, 'Quitting');
+    const [{ id }] = await w.list();
+    const [file] = w.files();
+    // Its Pi hangs on the way out, so the quit takes until lightd forces it, 5 s on.
+    const killed = w.run('kill', id);
+    await sleep(1500);
+    const again = w.light(['--session', file]);
+    await shows(again, 'Quitting-complete');
+    assert.equal(JSON.parse(await killed).forced, true);
+    const [reopened] = await w.list();
+    assert.notEqual(reopened.id, id);
+    // Its Pi hangs on the way out too, so it is killed here rather than left to the teardown.
+    assert.equal(JSON.parse(await w.run('kill', reopened.id)).forced, true);
+  });
+
   test(`${hostModel}: history survives a lightd restart`, async t => {
     const w = world(t, hostModel);
     let tty = w.light([]);
@@ -397,9 +440,13 @@ for (const hostModel of models) {
     const [file] = w.files();
     const before = readJsonl(file).length;
 
-    // A session lives in one terminal (#88): -c, --session and the -r picker each say where it is and exit.
+    // A session lives in one terminal (#88): -c, --session and the -r picker each say where it is and how to quit it
+    // there (#165), and offer to move it here; declined, they exit.
     const refused = async tty => {
-      await shows(tty, 'this session is already open in light session 1');
+      await shows(tty, 'Session 1 is open in another terminal');
+      await shows(tty, '`light kill 1`');
+      await shows(tty, 'Move it here? [y/N]');
+      tty.write('n\r');
       assert.deepEqual(await tty.waitForExit(), { exitCode: 1, signal: 0 });
     };
     await refused(w.light(['-c', '--thinking', 'off']));
@@ -422,11 +469,24 @@ for (const hostModel of models) {
     await shows(other, 'fixture fast Eight');
     other.write('\r');
     await shows(other, 'that session is already open in light session 1');
+    await shows(other, '`light kill 1`');
     assert.equal((await w.list()).length, 2);
     await quit(other);
 
-    await say(first, 'Ten');
-    await quit(first);
+    // Moved here, the session carries on in this terminal, and the one it left says so and exits.
+    const [{ id }] = await w.list();
+    const moved = w.light(['--session', file]);
+    await shows(moved, 'Move it here? [y/N]');
+    moved.write('y\r');
+    await shows(first, 'Session 1 moved to another terminal.');
+    assert.deepEqual(await first.waitForExit(), { exitCode: 0, signal: 0 });
+    await shows(moved, 'Nine-complete');
+    assert.deepEqual(
+      (await w.list()).map(session => session.id),
+      [id],
+    );
+    await say(moved, 'Ten');
+    await quit(moved);
     assert.deepEqual(w.files(), [file]);
     assert.deepEqual(prompts(file), ['fixture fast Eight', 'fixture fast Nine', 'fixture fast Ten']);
   });
@@ -492,8 +552,10 @@ for (const hostModel of models) {
       );
     }
 
+    // The other lightd's session cannot move here, but it says where it is.
     const refused = newer(['--session', file]);
-    await shows(refused, 'this session is already open in light session 1');
+    await shows(refused, 'Session 1 is open in another terminal');
+    await shows(refused, '`light kill 1`');
     assert.deepEqual(await refused.waitForExit(), { exitCode: 1, signal: 0 });
     await say(first, 'Four');
     await quit(first);

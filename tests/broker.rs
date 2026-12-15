@@ -1031,24 +1031,52 @@ fn opening_a_session_open_elsewhere_is_refused(model: &str) {
     let file = file.to_str().unwrap();
     let (mut first, id, _) = daemon.create(&["--session", file], json!({}), 80, 24);
 
-    // One terminal per session file (#88): a second open is told where it is and ends; the first keeps its terminal.
+    // One terminal per session file (#88): a second open is told where it is and ends; the first keeps its terminal,
+    // which this lightd can move to the second's (#165).
     for argv in [json!(["-c", "--session", file]), json!(["--resume", "--session", file])] {
         let mut second = daemon.connect();
         second.send(
             json!({"op":"create", "cwd":daemon.dir.canonicalize().unwrap(), "env":{},
-            "argv":argv, "cols":90, "rows":30}),
+            "argv":argv, "cols":90, "rows":30, "tty":"/light-test/second"}),
         );
         let grant = second.next();
         assert_eq!(grant["op"], "grant", "{grant}");
         assert_ne!(grant["id"], id.as_str());
         assert_eq!(
             second.next_control(),
-            json!({"op":"error", "message":"this session is already open in light session 1"})
+            json!({"op":"held", "number":1, "id":id, "tty":null, "movable":true})
         );
         until("second session ended", || daemon.list().len() == 1);
     }
     first.input("kept\r");
     first.output_until(b"echo:kept");
+
+    // Moved, the session is the new terminal's (one not under /dev, so never found hung up), and the one it left is told so.
+    let mut moved = daemon.connect();
+    moved.send(json!({"op":"take", "id":id, "cols":90, "rows":30, "tty":"/light-test/moved"}));
+    let grant = moved.next();
+    assert_eq!((&grant["op"], &grant["id"]), (&json!("grant"), &json!(id)), "{grant}");
+    moved.epoch = grant["epoch"].as_u64().unwrap();
+    assert_eq!(first.next_control(), json!({"op":"taken", "number":1}));
+    let mut first = moved;
+    first.input("moved\r");
+    first.output_until(b"echo:moved");
+    let mut third = daemon.connect();
+    third.send(
+        json!({"op":"create", "cwd":daemon.dir.canonicalize().unwrap(), "env":{},
+        "argv":["--session", file], "cols":90, "rows":30}),
+    );
+    assert_eq!(third.next()["op"], "grant");
+    assert_eq!(
+        third.next_control()["tty"],
+        "/light-test/moved",
+        "the refusal names the terminal it is open in"
+    );
+    until("third session ended", || daemon.list().len() == 1);
+    // A taken session is gone from its old terminal: taking it again needs a free connection and a live session.
+    let mut late = daemon.connect();
+    late.send(json!({"op":"take", "id":"no-such-session", "cols":90, "rows":30}));
+    assert_eq!(late.next(), json!({"op":"error", "message":"that session has ended"}));
 
     // Once the first session ends, the file is free again.
     first.input("exit 0\r");
@@ -1064,10 +1092,77 @@ fn refused_at_start(daemon: &Daemon, argv: Value, number: u64) {
         json!({"op":"create", "cwd":daemon.dir.canonicalize().unwrap(), "env":{}, "argv":argv, "cols":80, "rows":24}),
     );
     assert_eq!(conn.next()["op"], "grant");
+    let held = conn.next_control();
     assert_eq!(
-        conn.next_control(),
-        json!({"op":"error", "message":format!("this session is already open in light session {number}")})
+        (&held["op"], &held["number"], &held["movable"]),
+        (&json!("held"), &json!(number), &json!(false)),
+        "{held}"
     );
+}
+
+/// A session whose terminal has hung up, as one left behind by a stopped light (#165), goes to the next terminal to
+/// open its file, Pi and all.
+fn a_session_whose_terminal_hung_up_goes_to_the_next_to_open_it(model: &str) {
+    let daemon = Daemon::start(model);
+    let file = daemon.dir.join("orphan.jsonl");
+    let file = file.to_str().unwrap();
+    let (mut master, mut slave) = (-1, -1);
+    use std::ptr::null_mut;
+    assert_eq!(
+        unsafe { libc::openpty(&mut master, &mut slave, null_mut(), null_mut(), null_mut()) },
+        0
+    );
+    let (master, slave) = unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) };
+    for fd in [&master, &slave] {
+        assert_eq!(
+            unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) },
+            0
+        );
+    }
+    let name = unsafe { std::ffi::CStr::from_ptr(libc::ttyname(slave.as_raw_fd())) };
+    let tty = PathBuf::from(name.to_str().unwrap());
+    let mut first = daemon.connect();
+    first.send(
+        json!({"op":"create", "cwd":daemon.dir.canonicalize().unwrap(), "env":{},
+        "argv":["--session", file], "cols":80, "rows":24, "tty":tty}),
+    );
+    let grant = first.next();
+    first.epoch = grant["epoch"].as_u64().unwrap();
+    let id = grant["id"].as_str().unwrap().to_owned();
+    first.output_until(b"ready ");
+    first.input("before\r");
+    first.output_until(b"echo:before");
+
+    // While its terminal is there, the session is its own.
+    refused_at(&daemon, file, &tty);
+    drop(master);
+    let mut second = daemon.connect();
+    second.send(
+        json!({"op":"create", "cwd":daemon.dir.canonicalize().unwrap(), "env":{},
+        "argv":["--session", file], "cols":90, "rows":30}),
+    );
+    assert_eq!(second.next()["op"], "grant");
+    let grant = second.next_control();
+    assert_eq!((&grant["op"], &grant["id"]), (&json!("grant"), &json!(id)), "{grant}");
+    second.epoch = grant["epoch"].as_u64().unwrap();
+    assert_eq!(first.next_control(), json!({"op":"taken", "number":1}));
+    second.input("after\r");
+    second.output_until(b"echo:after");
+    until("only the resumed session", || daemon.list().len() == 1);
+    drop(slave);
+}
+
+/// Opens `file`, which a session in the terminal `tty` has open, and checks it is told where.
+fn refused_at(daemon: &Daemon, file: &str, tty: &Path) {
+    let mut conn = daemon.connect();
+    conn.send(
+        json!({"op":"create", "cwd":daemon.dir.canonicalize().unwrap(), "env":{},
+        "argv":["--session", file], "cols":80, "rows":24}),
+    );
+    assert_eq!(conn.next()["op"], "grant");
+    let held = conn.next_control();
+    assert_eq!((&held["op"], &held["tty"]), (&json!("held"), &json!(tty)), "{held}");
+    until("refused session ended", || daemon.list().len() == 1);
 }
 
 /// One writer per session file across releases (#94): each lightd refuses its sessions a file a session of the other
@@ -1343,6 +1438,7 @@ all_hosts!(
     lightd_exits_after_its_last_session,
     light_starts_lightd_and_numbering_restarts_with_it,
     opening_a_session_open_elsewhere_is_refused,
+    a_session_whose_terminal_hung_up_goes_to_the_next_to_open_it,
     a_resumed_client_has_the_host_redraw,
     switching_to_a_session_open_elsewhere_is_refused,
     a_session_holds_the_file_it_switches_to_until_it_settles,
@@ -2377,10 +2473,8 @@ fn shared_create_is_granted_while_the_host_is_busy() {
     let output = fresh.output_until(b"echo:early");
     assert!(String::from_utf8_lossy(&output).contains("ready size 80x24"));
     // Granted early, then refused once the host finds the file open in the first session.
-    assert_eq!(
-        joining.next_control(),
-        json!({"op":"error", "message":"this session is already open in light session 1"})
-    );
+    let held = joining.next_control();
+    assert_eq!((&held["op"], &held["number"]), (&json!("held"), &json!(1)), "{held}");
 }
 
 /// A shared create is granted before its spawn is answered, so a start that fails afterwards reaches the client as
@@ -3044,10 +3138,8 @@ fn crash_relaunch_keeps_the_session_file(model: &str) {
     );
     // The relaunched session still holds its file.
     assert_eq!(other.next()["op"], "grant");
-    assert_eq!(
-        other.next_control(),
-        json!({"op":"error", "message":"this session is already open in light session 1"})
-    );
+    let held = other.next_control();
+    assert_eq!((&held["op"], &held["number"]), (&json!("held"), &json!(1)), "{held}");
     conn.input("again\r");
     conn.output_until(b"echo:again");
     assert_eq!(find(&daemon.list(), &id).unwrap()["hostPid"], relaunched);
