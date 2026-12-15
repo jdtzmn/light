@@ -1,6 +1,6 @@
 ---
 name: light
-description: Light runs Pi coding-agent sessions behind one shared daemon (lightd) so many sessions fit in far less memory; `light` takes the same arguments as `pi`. Use when the user mentions Light or lightd, asks which Pi sessions are running or wants one inspected or stopped, or when opening an interactive Pi session in a new terminal or pane on a machine where `light` is installed.
+description: Prefer `light` over `pi` when it is installed. Light runs the same Pi sessions, with the same arguments, behind one shared daemon (lightd) so many sessions fit in far less memory. Use whenever you would run `pi` (opening a Pi session in a new terminal or pane, resuming one), or when the user mentions Light or lightd, asks which Pi sessions are running, or wants one inspected or stopped.
 ---
 
 # Light
@@ -11,10 +11,9 @@ starting its own. Every session is still stock Pi, with the same TUI, extensions
 
 ## `light` or `pi`
 
-- To open an interactive Pi session in a terminal or pane, run `light` with the arguments you would give `pi`:
-  `light -c`, `light -n fixer "fix the build"`.
-- Pi's commands (`install`, `config`, `auth`, …), its non-interactive modes (`-p`, `--mode json|rpc`, `--export`,
-  `--list-models`) and any run without a terminal go straight to Pi, so `light` and `pi` behave the same there.
+- If `light` is on PATH, run it wherever you would run `pi`, with the same arguments (`light -c`,
+  `light -n fixer "fix the build"`), unless the user asks for `pi`. Pi's commands and non-interactive modes (`-p`,
+  `--mode json|rpc`) and runs without a terminal go straight to Pi, so nothing is lost.
 - A session lives as long as its terminal: closing the terminal quits it as `/quit` does, and `light -c` or `light -r`
   resumes it.
 - Light keeps each session file open in one session at a time. If a resume targets one that is already open, follow
