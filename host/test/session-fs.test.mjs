@@ -91,7 +91,7 @@ test('relative paths, in strings and bytes, land in the session cwd; others pass
   assert.deepEqual(fs.readdirSync(elsewhere).sort(), ['absolute.txt', 'url.txt']);
 });
 
-test('errors and the paths mkdir and mkdtemp return keep the relative path, as stock', async t => {
+test('errors and the paths mkdir, mkdtemp and mkstemp return keep the relative path, as stock', async t => {
   const dir = inDirectory(t);
   // Stock fs, run from a real cwd of dir.
   const stock = fn => {
@@ -133,6 +133,38 @@ test('errors and the paths mkdir and mkdtemp return keep the relative path, as s
   assert.equal(await new Promise(resolve => sfs.mkdir('e/f', { recursive: true }, (_, made) => resolve(made))), 'e');
   assert.match(sfs.mkdtempSync('t-'), /^t-\w{6}$/);
   assert.match(await sfsp.mkdtemp('t-'), /^t-\w{6}$/);
+  const templated = mod => caught(() => mod.mkdtempSync('missing/t-'));
+  assert.deepEqual(
+    templated(sfs),
+    stock(() => templated(fs)),
+  );
+  if (fs.mkdtempDisposableSync) {
+    const disposable = sfs.mkdtempDisposableSync('u-');
+    assert.match(disposable.path, /^u-\w{6}$/);
+    disposable.remove();
+    assert.ok(!fs.existsSync(`${dir}/${disposable.path}`));
+  }
+  // Node 26's mkstemp: a file from a template, as { path, fd } (fs/promises: { path, handle }).
+  if (fs.mkstempSync) {
+    const sync = sfs.mkstempSync('s-');
+    fs.closeSync(sync.fd);
+    const promised = await sfsp.mkstemp('s-');
+    await promised.handle.close();
+    const called = await new Promise((resolve, reject) =>
+      sfs.mkstemp('s-', (error, made) => (error ? reject(error) : resolve(made))),
+    );
+    fs.closeSync(called.fd);
+    for (const { path } of [sync, promised, called]) {
+      assert.match(path, /^s-\w{6}$/);
+      assert.ok(fs.existsSync(`${dir}/${path}`));
+    }
+    const failed = mod => caught(() => mod.mkstempSync('missing/s-'));
+    assert.deepEqual(
+      failed(sfs),
+      stock(() => failed(fs)),
+    );
+    assert.equal(failed(sfs).path, 'missing/s-XXXXXX');
+  }
   assert.ok(fs.existsSync(`${dir}/a/b`) && fs.existsSync(`${dir}/c/d`) && fs.existsSync(`${dir}/e/f`));
 });
 

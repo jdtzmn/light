@@ -408,10 +408,11 @@ const inPi = within('./node_modules/');
 // blocks leave behind is the async id stack, which the cut-off rebalances, and the async context frame, which the
 // next task sets. listOnTimeout's skips its own timer's cleanup, checked and accepted: a repeating timer is not
 // re-armed, and a spent one is not marked destroyed, stays in knownTimersById, keeps its count in the refed-timer
-// total and gets no destroy hook; all of it the ended session's timer, and the count only keeps alive a loop the
-// shard ends with process.exit. Not processImmediate, whose skipped finally loses the rest of its batch or throws in
-// the next.
-// Checked in Node 24.16.0's source; the cut-off tests fail for a Node that renames one or gives it a finally block.
+// total, gets no destroy hook and (in Node 26) keeps its async context frame's stores; all of it the ended session's
+// timer, and the count only keeps alive a loop the shard ends with process.exit. Not processImmediate, whose skipped
+// finally loses the rest of its batch or throws in the next.
+// Checked in Node 24.16.0's and 26.15.0's source; the cut-off tests fail for a Node that renames one or gives it a
+// finally block.
 const nodeFrames = new Set([
   'node:internal/process/task_queues processTicksAndRejections',
   'node:internal/process/task_queues runMicrotask',

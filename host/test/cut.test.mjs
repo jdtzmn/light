@@ -331,8 +331,9 @@ for (const when of ['in', 'later', 'after'])
     assert.ok(host.alive());
   });
 
-// The Node frames the cut-off may unwind (nodeFrames in host/shared-host.mjs) were read in Node 24.16.0's source, with
-// these finally blocks; a Node that renames one, or adds a finally block to one, fails here until it is checked again.
+// The Node frames the cut-off may unwind (nodeFrames in host/shared-host.mjs) were read in Node 24.16.0's and
+// 26.15.0's source, with these finally blocks; a Node that renames one, or adds a finally block to one, fails here
+// until it is checked again.
 test('cut-off: the Node frames a termination may unwind are as they were checked', () => {
   const finallyBlocks = {
     'node:internal/process/task_queues processTicksAndRejections': 1,
