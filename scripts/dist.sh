@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build release binaries for this machine and package dist/light-<version>-<target>.tar.gz (+ .sha256).
-# Layout is an install prefix: bin/{light,lightd} find share/light/<version>/host beside them. Node 24 is not bundled.
+# Layout is an install prefix: bin/{light,lightd} find share/light/<version>/host beside them. Node is not bundled.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -29,7 +29,7 @@ cp LICENSE "$share/THIRD_PARTY_NOTICES.md" "$stage/"
 cat >"$stage/INSTALL.md" <<EOF
 # Light $version ($target)
 
-Requires Node.js 24 (>= 24.8). lightd runs \`node\` from PATH, or set LIGHT_NODE to an absolute path.
+Requires Node.js >= 24.8 (tested on 26 and 24). lightd runs \`node\` from PATH, or set LIGHT_NODE to an absolute path.
 
 Install into a prefix with the bundled installer, from the extracted archive:
 

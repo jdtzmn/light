@@ -1,18 +1,19 @@
 # Light built from this checkout, laid out like a release archive: the real binaries sit in libexec/light/bin beside
 # libexec/light/share/light/<version>/host, which is where lightd looks for its host. bin/ holds wrappers that default
-# LIGHT_NODE to a Node that satisfies the host's engines range (>= 24.8). The wrappers are not the binaries, so
-# `lightd` keeps its process name and each store path is a release that a running lightd keeps until it is collected.
+# LIGHT_NODE to Node 26, the line the host is tested on (its engines range is >= 24.8). The wrappers are not the
+# binaries, so `lightd` keeps its process name and each store path is a release that a running lightd keeps until it is
+# collected.
 {
   lib,
   rustPlatform,
   buildNpmPackage,
   importNpmLock,
   makeWrapper,
-  nodejs_24,
+  nodejs_26,
 }:
 
-assert lib.assertMsg (lib.versionAtLeast nodejs_24.version "24.8.0")
-  "the host needs Node >= 24.8, and this nixpkgs has ${nodejs_24.version}";
+assert lib.assertMsg (lib.versionAtLeast nodejs_26.version "24.8.0")
+  "the host needs Node >= 24.8, and this nixpkgs has ${nodejs_26.version}";
 
 let
   cargoToml = lib.importTOML ../Cargo.toml;
@@ -30,7 +31,7 @@ let
         (lib.fileset.fileFilter (file: file.hasExt "mjs") ../host)
       ]) ../host/test;
     };
-    nodejs = nodejs_24;
+    nodejs = nodejs_26;
     npmDeps = importNpmLock { npmRoot = ../host; };
     inherit (importNpmLock) npmConfigHook;
     npmFlags = [ "--omit=dev" ];
@@ -72,7 +73,7 @@ rustPlatform.buildRustPackage {
     cp LICENSE $libexec/share/light/${version}/
     for name in light lightd; do
       makeWrapper $libexec/bin/$name $out/bin/$name \
-        --set-default LIGHT_NODE ${nodejs_24}/bin/node
+        --set-default LIGHT_NODE ${nodejs_26}/bin/node
     done
   '';
 

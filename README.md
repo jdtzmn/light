@@ -39,7 +39,8 @@ proportional set size plus swap, which counts shared pages once. [Method and mac
 ## Installation
 
 > [!NOTE]
-> Light needs Node.js 24.8 or newer on `PATH` (or set `LIGHT_NODE`). The Homebrew and Nix packages install it for you.
+> Light needs Node.js 24.8 or newer on `PATH` (or set `LIGHT_NODE`), and is tested on Node 26 and 24. The Homebrew
+> package installs Homebrew's `node` for you, and the Nix package Node 26.
 
 **Install script** (macOS and Linux, arm64 and x86_64), into `~/.local` unless you set `PREFIX`:
 
