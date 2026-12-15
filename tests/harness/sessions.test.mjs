@@ -379,7 +379,11 @@ for (const hostModel of models) {
     await quit(again);
   });
 
-  test(`${hostModel}: a session whose terminal is gone carries on in the next terminal to open it`, async t => {
+  // Linux continues a stopped session leader when its terminal hangs up, so a session cannot outlive its terminal there.
+  const linux = process.platform !== 'darwin' && 'Linux continues a stopped light when its terminal hangs up';
+  test(`${hostModel}: a session whose terminal is gone carries on in the next terminal to open it`, {
+    skip: linux,
+  }, async t => {
     const w = world(t, hostModel);
     const first = w.light([]);
     await say(first, 'Orphan');

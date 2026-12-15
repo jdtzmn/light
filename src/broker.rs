@@ -2409,8 +2409,16 @@ mod hung_up_tests {
         let path = PathBuf::from(unsafe { CStr::from_ptr(libc::ttyname(slave)) }.to_str().unwrap());
         assert!(!hung_up(&path), "a terminal with its other side open");
         unsafe { libc::close(master) };
-        // Still held, as by a stopped client, but nothing will read or write its other side.
-        assert!(hung_up(&path), "a terminal whose other side closed");
+        // Still held, as by a stopped client, but nothing will read or write its other side. A process another
+        // test spawned between openpty and FD_CLOEXEC can hold the other side open until it exits, so this waits.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !hung_up(&path) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "a terminal whose other side closed"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         unsafe { libc::close(slave) };
         assert!(hung_up(Path::new("/dev/light-no-such-terminal")));
         // What is not a terminal, or not a device, cannot say; the session keeps its terminal.
