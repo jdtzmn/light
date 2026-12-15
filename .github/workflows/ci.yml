@@ -6,6 +6,8 @@ on:
     branches: [main]
   schedule:
     - cron: "17 7 * * *"
+  # Runs the nightly matrix (the Node 26 legs too) on any branch, to check a change to those legs before it reaches main.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -50,8 +52,8 @@ jobs:
       fail-fast: false
       matrix:
         # One job per suite, in parallel, on macOS and Linux every time (PRs and main pushes). Parity needs a
-        # Linux-only default-host-model run, so it is not run on macOS. The nightly run adds Homebrew's current
-        # node, Linux only, for every suite.
+        # Linux-only default-host-model run, so it is not run on macOS. The nightly run (and a manual dispatch) adds
+        # Homebrew's current node, Linux only, for every suite.
         suite: [cargo, host, sessions, parity]
         os: [macos-15, ubuntu-24.04]
         node: ["24.16.0"]
@@ -60,7 +62,7 @@ jobs:
             os: macos-15
         include: >-
           ${{ fromJSON(
-          github.event_name == 'schedule'
+          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
           && '[{"suite":"cargo","os":"ubuntu-24.04","node":"26"},{"suite":"host","os":"ubuntu-24.04","node":"26"},{"suite":"sessions","os":"ubuntu-24.04","node":"26"},{"suite":"parity","os":"ubuntu-24.04","node":"26"}]'
           || '[]') }}
     name: ${{ matrix.suite }} (${{ matrix.os }}, node ${{ matrix.node }})
@@ -110,6 +112,9 @@ jobs:
       # The parity suites against light's default host model: LIGHT_HOST_MODEL stays unset, and the job sets none.
       - name: parity and screens on the default host model
         if: matrix.suite == 'parity'
+        env:
+          # The harness refuses to run on any other Node than the one this job asked setup-node for.
+          LIGHT_TEST_NODE: ${{ matrix.node }}
         run: |
           LIGHT_TEST_TARGET=light npm test
           node --test --test-concurrency=1 screens.test.mjs
