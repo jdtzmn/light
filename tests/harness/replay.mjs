@@ -11,8 +11,8 @@ import { screenScenarios } from '../scenarios/screens.mjs';
 const scenarios = { ...parity, ...screenScenarios };
 const harness = fileURLToPath(new URL('.', import.meta.url));
 
-// The Node the run must use: the pin, unless CI says which Node it asked setup-node for (LIGHT_TEST_NODE, an exact
-// version or a major like the nightly's "26"). Either way a different Node fails, so a wrong binary cannot pass.
+// The Node the run must use: the pin, unless the caller says which Node it set up (LIGHT_TEST_NODE, an exact version
+// like CI's Node 24 leg's or a major like "24"). Either way a different Node fails, so a wrong binary cannot pass.
 function assertExpectedNode() {
   const expected = process.env.LIGHT_TEST_NODE || pins.node;
   const actual = process.versions.node;

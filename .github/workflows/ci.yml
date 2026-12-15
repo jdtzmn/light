@@ -51,19 +51,25 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # One job per suite, in parallel, on macOS and Linux every time (PRs and main pushes). Parity needs a
-        # Linux-only default-host-model run, so it is not run on macOS. The nightly run (and a manual dispatch) adds
-        # Homebrew's current node, Linux only, for every suite.
+        # One job per suite, in parallel, every time (PRs and main pushes): Node 26 (the harness pin) on macOS and
+        # Linux, and Node 24, the oldest line package.json's engines allow, on Linux only and not for cargo, whose
+        # broker tests load the same host code the host suite covers. Parity needs a Linux-only default-host-model run,
+        # so it is not run on macOS. The nightly run (and a manual dispatch) adds Homebrew's current node on macOS,
+        # every suite: the Homebrew formula depends on it, so a new Node major fails a nightly before users get it.
         suite: [cargo, host, sessions, parity]
         os: [macos-15, ubuntu-24.04]
-        node: ["24.16.0"]
+        node: ["26.15.0", "24.16.0"]
         exclude:
           - suite: parity
             os: macos-15
+          - os: macos-15
+            node: "24.16.0"
+          - suite: cargo
+            node: "24.16.0"
         include: >-
           ${{ fromJSON(
           (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-          && '[{"suite":"cargo","os":"ubuntu-24.04","node":"26"},{"suite":"host","os":"ubuntu-24.04","node":"26"},{"suite":"sessions","os":"ubuntu-24.04","node":"26"},{"suite":"parity","os":"ubuntu-24.04","node":"26"}]'
+          && '[{"suite":"cargo","os":"macos-15","node":"homebrew"},{"suite":"host","os":"macos-15","node":"homebrew"},{"suite":"sessions","os":"macos-15","node":"homebrew"},{"suite":"parity","os":"macos-15","node":"homebrew"}]'
           || '[]') }}
     name: ${{ matrix.suite }} (${{ matrix.os }}, node ${{ matrix.node }})
     runs-on: ${{ matrix.os }}
@@ -72,12 +78,23 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: matrix.node != 'homebrew'
         with:
           node-version: ${{ matrix.node }}
           cache: npm
           cache-dependency-path: |
             host/package-lock.json
             tests/harness/package-lock.json
+      # Homebrew's node at its newest, first on PATH, and its version for the harness's Node check.
+      - name: Homebrew's node
+        if: matrix.node == 'homebrew'
+        run: |
+          brew update --quiet
+          if brew list --formula node >/dev/null 2>&1; then brew upgrade node; else brew install node; fi
+          bin=$(brew --prefix node)/bin
+          echo "$bin" >> "$GITHUB_PATH"
+          echo "HOMEBREW_NODE=$("$bin/node" -p process.versions.node)" >> "$GITHUB_ENV"
+          "$bin/node" --version
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -113,8 +130,8 @@ jobs:
       - name: parity and screens on the default host model
         if: matrix.suite == 'parity'
         env:
-          # The harness refuses to run on any other Node than the one this job asked setup-node for.
-          LIGHT_TEST_NODE: ${{ matrix.node }}
+          # The harness refuses to run on any other Node than the one this job asked setup-node (or Homebrew) for.
+          LIGHT_TEST_NODE: ${{ matrix.node == 'homebrew' && env.HOMEBREW_NODE || matrix.node }}
         run: |
           LIGHT_TEST_TARGET=light npm test
           node --test --test-concurrency=1 screens.test.mjs
