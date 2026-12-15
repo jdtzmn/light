@@ -452,8 +452,12 @@ impl Relay<'_> {
     }
 
     /// Job control: give the shell the terminal back and stop, keeping the session. Once continued, take the
-    /// terminal again and have Pi set it up anew, at its current size.
+    /// terminal again and have Pi set it up anew, at its current size. Without a shell to continue it, a
+    /// stopped client would hold its session after its terminal closed (#165), so then it does not stop.
     fn suspend(&mut self) -> io::Result<()> {
+        if !job_control() {
+            return Ok(());
+        }
         // Whatever the decoder was holding, such as a lone Esc, was typed before the stop.
         let held = self.input.flush();
         if !held.is_empty() {
@@ -525,6 +529,15 @@ impl Read for Relay<'_> {
             }
         }
     }
+}
+
+/// Whether a shell can continue this process once it stops: its parent is in the same session, in another
+/// process group. Otherwise the process group is orphaned, as when a terminal app runs `light` directly, and
+/// nothing sends the SIGCONT; not even the hangup when the terminal closes, which waits for it.
+fn job_control() -> bool {
+    let parent = unsafe { libc::getppid() };
+    let group = unsafe { libc::getpgid(parent) };
+    group != -1 && group != unsafe { libc::getpgrp() } && unsafe { libc::getsid(parent) == libc::getsid(0) }
 }
 
 fn write_until(fd: &mut (impl Write + AsRawFd), bytes: &[u8], timeout: Duration, stop: bool) -> io::Result<()> {

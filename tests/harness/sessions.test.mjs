@@ -344,6 +344,22 @@ for (const hostModel of models) {
     assert.deepEqual(await w.list(), []);
   });
 
+  // #165: a terminal app that runs light itself has no shell to continue a stopped client, so a suspend that stopped
+  // it left the session running, holding its file, after the window closed.
+  test(`${hostModel}: closing a terminal after a suspend request ends the session`, async t => {
+    const w = world(t, hostModel);
+    const tty = w.light([]);
+    await say(tty, 'Suspended');
+    process.kill(tty.pid, 'SIGTSTP');
+    await sleep(300);
+    tty.close();
+    await eventually('the session ends with its terminal', async () => (await w.list()).length === 0, slow);
+    const [file] = w.files();
+    const again = w.light(['--session', file]);
+    await shows(again, 'Suspended-complete');
+    await quit(again);
+  });
+
   test(`${hostModel}: history survives a lightd restart`, async t => {
     const w = world(t, hostModel);
     let tty = w.light([]);

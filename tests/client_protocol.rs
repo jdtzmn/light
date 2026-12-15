@@ -177,6 +177,48 @@ impl Pty {
         Client::spawn(cmd)
     }
 
+    /// Runs `cmd` as a shell's job: a stand-in shell leads the terminal's session and waits, ignoring stops,
+    /// while `light` runs in its own foreground process group; `job` finds light's pid.
+    fn spawn_job(&self, cmd: &mut Command) -> Client {
+        cmd.stdin(self.slave.try_clone().unwrap())
+            .stdout(self.slave.try_clone().unwrap());
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() == -1 || libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY as libc::c_ulong, 0) == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                let job = libc::fork();
+                if job == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                if job == 0 {
+                    libc::signal(libc::SIGTTOU, libc::SIG_IGN);
+                    if libc::setpgid(0, 0) == -1 || libc::tcsetpgrp(libc::STDIN_FILENO, libc::getpid()) == -1 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    libc::signal(libc::SIGTTOU, libc::SIG_DFL);
+                    return Ok(());
+                }
+                // Close spawn's exec-status pipe, among the rest, or spawn would wait for this shell to exit.
+                for fd in 3..1024 {
+                    libc::close(fd);
+                }
+                let mut status = 0;
+                while libc::waitpid(job, &mut status, 0) == -1 {
+                    if io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+                        libc::_exit(127);
+                    }
+                }
+                libc::_exit(if libc::WIFEXITED(status) {
+                    libc::WEXITSTATUS(status)
+                } else {
+                    128 + libc::WTERMSIG(status)
+                });
+            });
+        }
+        Client::spawn(cmd)
+    }
+
     fn mode(&self) -> libc::termios {
         let mut mode = unsafe { std::mem::zeroed() };
         // macOS revokes the slave when the client session leader exits; the master stays readable.
@@ -746,13 +788,37 @@ fn a_session_restores_on_bad_epoch_eof_and_term() {
     }
 }
 
+/// The `light` a stand-in shell from `Pty::spawn_job` runs.
+fn job(shell: &Client) -> libc::pid_t {
+    let mut job = 0;
+    until(|| {
+        let children = Command::new("pgrep")
+            .args(["-P", &shell.pid().to_string()])
+            .output()
+            .unwrap();
+        job = String::from_utf8_lossy(&children.stdout).trim().parse().unwrap_or(0);
+        job != 0
+    });
+    job
+}
+
+/// What `ps` says of `pid`'s state, such as "T" for stopped.
+fn state(pid: libc::pid_t) -> String {
+    let output = Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
 #[test]
 fn suspend_restores_the_terminal_and_keeps_the_session() {
     let broker = Broker::fixture();
     let mut pty = Pty::open();
     let saved = pty.mode();
-    let client = pty.spawn(&mut broker.client(&[]), None);
+    let shell = pty.spawn_job(&mut broker.client(&[]));
     let (mut socket, _) = broker.request();
+    let client = job(&shell);
     grant(&mut socket);
     let screen = b"\x1b[?1049hscreen";
     send(
@@ -761,17 +827,15 @@ fn suspend_restores_the_terminal_and_keeps_the_session() {
     );
     pty.output_through(screen);
     pty.raw();
-    assert_eq!(unsafe { libc::kill(client.pid(), libc::SIGTSTP) }, 0);
-    let mut status = 0;
-    until(|| unsafe { libc::waitpid(client.pid(), &mut status, libc::WUNTRACED | libc::WNOHANG) } == client.pid());
-    assert!(libc::WIFSTOPPED(status));
+    assert_eq!(unsafe { libc::kill(client, libc::SIGTSTP) }, 0);
+    until(|| state(client).starts_with('T'));
     pty.assert_restored(saved);
     // The shell gets its screen back.
     pty.output_through(b"\x1b[?7;25h\x1b[?1049l");
 
     // Continued at another size: raw again, and Pi resized and asked to set the terminal up anew.
     pty.resize(90, 30);
-    assert_eq!(unsafe { libc::kill(client.pid(), libc::SIGCONT) }, 0);
+    assert_eq!(unsafe { libc::kill(client, libc::SIGCONT) }, 0);
     assert_eq!(
         receive(&mut socket),
         json!({"op":"resize", "epoch":42, "cols":90, "rows":30})
@@ -782,8 +846,28 @@ fn suspend_restores_the_terminal_and_keeps_the_session() {
     let frame = receive(&mut socket);
     assert_eq!(STANDARD.decode(frame["data"].as_str().unwrap()).unwrap(), b"hi");
     send(&mut socket, json!({"op":"exit", "code":0}));
-    code(client.finish(), 0);
+    code(shell.finish(), 0);
     pty.assert_restored(saved);
+}
+
+/// #165: run straight from a terminal app, with no shell to continue it, a stopped client would hold its
+/// session past the terminal's close. It stays attached instead.
+#[test]
+fn without_job_control_a_suspend_is_ignored() {
+    let broker = Broker::fixture();
+    let pty = Pty::open();
+    let client = pty.spawn(&mut broker.client(&[]), None);
+    let (mut socket, _) = broker.request();
+    grant(&mut socket);
+    pty.raw();
+    assert_eq!(unsafe { libc::kill(client.pid(), libc::SIGTSTP) }, 0);
+    let mut master = pty.master.try_clone().unwrap();
+    master.write_all(b"hi").unwrap();
+    let frame = receive(&mut socket);
+    assert_eq!(STANDARD.decode(frame["data"].as_str().unwrap()).unwrap(), b"hi");
+    assert!(!state(client.pid()).starts_with('T'));
+    send(&mut socket, json!({"op":"exit", "code":0}));
+    code(client.finish(), 0);
 }
 
 fn write_config(path: PathBuf, text: &str) {
