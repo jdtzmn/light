@@ -2,7 +2,7 @@
 // the real fs and fs/promises it gives each session. A relative path is joined onto process.cwd(), the calling
 // session's cwd in a host that shims it (session-shims.mjs), as stock Pi's resolves against the OS cwd. Joined,
 // not path.resolve()d: the OS resolves `..` after symlinks, as it would against a real cwd. Errors, and what
-// mkdir and mkdtemp return, keep the path as given.
+// mkdir, mkdtemp and mkstemp return, keep the path as given.
 import path from 'node:path';
 import util from 'node:util';
 
@@ -26,6 +26,7 @@ export const PATH_ARGS = {
   mkdir: [0],
   mkdtemp: [0],
   mkdtempDisposable: [0],
+  mkstemp: [0],
   open: [0],
   openAsBlob: [0],
   opendir: [0],
@@ -50,7 +51,7 @@ export const PATH_ARGS = {
 // Classes taking a path; Utf8Stream takes it as its dest option.
 export const PATH_CLASSES = ['ReadStream', 'WriteStream', 'FileReadStream', 'FileWriteStream', 'Utf8Stream'];
 // Stock returns the given (relative) path from these.
-const ECHOES = new Set(['mkdir', 'mkdtemp']);
+const ECHOES = new Set(['mkdir', 'mkdtemp', 'mkdtempDisposable', 'mkstemp']);
 // Their listener's identity is how unwatchFile and removeListener find it.
 const LISTENERS = new Set(['watch', 'watchFile', 'unwatchFile']);
 const SKIP = new Set(['length', 'name', 'prototype', 'arguments', 'caller']);
@@ -63,16 +64,26 @@ function inCwd(file, dir = base()) {
   return Buffer.concat([Buffer.from(dir), file]);
 }
 
-// Puts the given paths back where the call answers with the joined ones.
+// Puts the given paths back where the call answers with the joined ones. mkdtemp's and mkstemp's errors name the
+// template, the prefix and XXXXXX.
 function restore(value, given, dir, echoes) {
   if (value instanceof Error) {
     for (const [joined, original] of given) {
-      if (value.path === joined) value.path = original;
-      if (value.dest === joined) value.dest = original;
-      for (const key of ['message', 'stack'])
-        if (typeof value[key] === 'string') value[key] = value[key].replaceAll(`'${joined}'`, `'${original}'`);
+      for (const suffix of ['', 'XXXXXX']) {
+        if (value.path === joined + suffix) value.path = original + suffix;
+        if (value.dest === joined + suffix) value.dest = original + suffix;
+        for (const key of ['message', 'stack'])
+          if (typeof value[key] === 'string')
+            value[key] = value[key].replaceAll(`'${joined}${suffix}'`, `'${original}${suffix}'`);
+      }
     }
-  } else if (echoes && typeof value === 'string' && value.startsWith(dir)) return value.slice(dir.length);
+  } else if (echoes) {
+    const relative = file => (typeof file === 'string' && file.startsWith(dir) ? file.slice(dir.length) : file);
+    if (typeof value === 'string') return relative(value);
+    // mkstemp's { path, fd } (fs/promises': { path, handle }) and mkdtempDisposable's { path, remove }.
+    if (value !== null && typeof value === 'object' && typeof value.path === 'string')
+      value.path = relative(value.path);
+  }
   return value;
 }
 

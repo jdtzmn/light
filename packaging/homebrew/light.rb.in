@@ -6,8 +6,9 @@ class Light < Formula
   version "@VERSION@"
   license "MIT"
 
-  # The host needs Node >= 24.8; node@24 is keg-only, so the wrappers below point at it.
-  depends_on "node@24"
+  # The host needs Node >= 24.8. CI runs the tests on Homebrew's current node nightly, so a new major that breaks Light
+  # shows up there first. The wrappers below point at this node, so another node earlier on PATH does not change it.
+  depends_on "node"
 
   on_macos do
     on_arm do
@@ -38,7 +39,7 @@ class Light < Formula
 
     # Wrappers rather than symlinks or write_env_script, so a LIGHT_NODE the user sets wins, and the real binaries
     # keep their names (`pkill -x lightd`).
-    node = formula_opt_bin("node@24")/"node"
+    node = formula_opt_bin("node")/"node"
     %w[light lightd].each do |name|
       (bin/name).write <<~SH
         #!/bin/sh
@@ -50,7 +51,7 @@ class Light < Formula
 
   def caveats
     <<~EOS
-      Light runs on node@24; set LIGHT_NODE to use another Node (>= 24.8).
+      Light runs on Homebrew's node; set LIGHT_NODE to use another Node (>= 24.8).
 
       Each lightd runs the host files of the release it came from, and `brew upgrade` removes the old release. A
       lightd without its files keeps its sessions, but cannot start a host for a new one. Upgrade while no session is

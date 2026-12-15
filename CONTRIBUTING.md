@@ -24,9 +24,10 @@ scripts/check-pi-upgrade.sh 1.10.0 --real-extensions  # also your own extensions
 
 It builds the binaries, checks that every patch still matches, and runs the host suite, the parity and screen
 scenarios against stock Pi under each host model, and the session tests. It prints a pass/fail summary, exits
-non-zero if any step fails, and keeps the logs. Run it with Node 24.16.0 first on `PATH`. A patch that no longer
-matches names the file and line where Pi changed: update the patch in `host/pi-patches.mjs` and the module that relies
-on it, then bump both pins together.
+non-zero if any step fails, and keeps the logs. Run it with Node 26.15.0 (the harness pin) first on `PATH`, or set
+`LIGHT_TEST_NODE=24` with Node 24 first to check on Node 24. A patch that no longer matches names the file and line
+where Pi changed: update the patch in `host/pi-patches.mjs` and the module that relies on it, then bump both pins
+together.
 
 ## Design docs
 

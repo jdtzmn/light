@@ -44,7 +44,7 @@ jobs:
       # The session test below runs on the runner's own Node: it drives the pty. light itself must find the package's.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24.16.0
+          node-version: 26.15.0
       - run: npm ci --prefix tests/harness
       # Builds every output for this system, and runs the smoke check: `light --version` and `light ls` in the sandbox.
       - run: nix flake check --print-build-logs
