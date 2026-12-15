@@ -71,6 +71,13 @@ export PATH="$PWD/target/release:$PATH"
 > `brew upgrade` deletes the previous release, which a running `lightd` still needs to start new sessions. Upgrade
 > with no sessions open, or see [Upgrading](docs/upgrading.md#homebrew).
 
+**Agent skill** (optional): tells your coding agent what Light is and when to use `light` instead of `pi`. Installs
+with [skills](https://skills.sh) into the current project, or for every project with `-g`:
+
+```sh
+npx skills add jdtzmn/light
+```
+
 ## Usage
 
 ```sh
