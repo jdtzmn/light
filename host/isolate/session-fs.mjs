@@ -81,7 +81,8 @@ function restore(value, given, dir, echoes) {
     const relative = file => (typeof file === 'string' && file.startsWith(dir) ? file.slice(dir.length) : file);
     if (typeof value === 'string') return relative(value);
     // mkstemp's { path, fd } (fs/promises': { path, handle }) and mkdtempDisposable's { path, remove }.
-    if (value !== null && typeof value === 'object' && typeof value.path === 'string') value.path = relative(value.path);
+    if (value !== null && typeof value === 'object' && typeof value.path === 'string')
+      value.path = relative(value.path);
   }
   return value;
 }
