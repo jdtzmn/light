@@ -50,6 +50,9 @@ const NOTICE: &str = "LIGHT_HOST_NOTICE";
 const IO_CHUNK: usize = 16 * 1024;
 /// How long a broker that has had a session lingers with no sessions and no clients before it exits.
 const IDLE_EXIT: Duration = Duration::from_secs(3);
+/// How long a claim of a file whose session is quitting waits for it to end; within the host's claim timeout
+/// (host/session-claim.mjs).
+const CLAIM_WAIT: Duration = Duration::from_secs(10);
 static STOP_REQUESTS: AtomicUsize = AtomicUsize::new(0);
 
 type ClientId = u64;
@@ -78,6 +81,8 @@ struct Client {
     out: VecDeque<Packet>,
     queued: usize,
     attachment: Option<(SessionId, u64)>,
+    /// The terminal device the client relays, as it said in its create.
+    tty: Option<PathBuf>,
     closing: bool,
     /// When the client last drained queued output (or the queue last became non-empty).
     progress: Instant,
@@ -94,6 +99,7 @@ impl Client {
             out: VecDeque::new(),
             queued: 0,
             attachment: None,
+            tty: None,
             closing: false,
             progress: Instant::now(),
         }
@@ -395,6 +401,13 @@ struct Asking {
     answer: Receiver<Option<(u64, String)>>,
 }
 
+/// A claim of a file whose session is quitting, which waits until it has ended, at most until `until`.
+struct Waiting {
+    slot: SessionId,
+    claim: Claim,
+    until: Instant,
+}
+
 struct Work {
     client: Option<ClientId>,
     action: Action,
@@ -520,7 +533,20 @@ impl Session {
         if let Some(moved) = &self.moved {
             value["moved"] = json!(moved);
         }
+        if let Some(file) = self.file() {
+            value["sessionFile"] = json!(file);
+            value["piSessionId"] = json!(self.pi_session_id());
+        }
         value
+    }
+
+    /// The session file Pi has open: while it switches, the one it is switching to.
+    fn file(&self) -> Option<&Path> {
+        self.files.last().map(|held| held.file.as_path())
+    }
+
+    fn pi_session_id(&self) -> Option<String> {
+        self.file().and_then(daemons::pi_session_id)
     }
 
     fn start(&mut self, client: Option<ClientId>, action: Action, op: &'static str) -> io::Result<()> {
@@ -637,6 +663,7 @@ struct Broker {
     numbers: BTreeSet<u64>,
     /// Claims of session files another lightd holds, waiting to hear which of its sessions has the file.
     asking: Vec<Asking>,
+    waiting: Vec<Waiting>,
     stopping: bool,
     // Set by the first create, so a hand-started lightd waits for its first session.
     used: bool,
@@ -715,6 +742,7 @@ pub fn run() -> io::Result<()> {
         serial: 0,
         numbers: BTreeSet::new(),
         asking: Vec::new(),
+        waiting: Vec::new(),
         stopping: false,
         used: false,
         idle_since: None,
@@ -1065,6 +1093,7 @@ impl Broker {
             }
             "status" => self.control(client, &frame, "status"),
             "kill" => self.kill(client, &frame),
+            "take" => self.take_over(client, &frame),
             "reload" if !self.stopping => self.reload(client, &frame),
             "reload" => Err("broker is shutting down".into()),
             "owner" => {
@@ -1095,6 +1124,7 @@ impl Broker {
     fn create(&mut self, client: ClientId, frame: Value) -> Result<(), String> {
         self.available(client)?;
         let progress = frame["progress"] == true;
+        self.clients.get_mut(&client).unwrap().tty = frame["tty"].as_str().map(PathBuf::from);
         let launch: Launch = serde_json::from_value(frame).map_err(|_| "invalid launch request")?;
         let number =
             daemons::number(self.socket.parent()).map_err(|error| format!("could not number the session: {error}"))?;
@@ -1406,14 +1436,18 @@ impl Broker {
     fn target(&self, client: ClientId, frame: &Value) -> Result<SessionId, String> {
         if let Some(reference) = frame.get("id") {
             let reference = reference.as_str().ok_or("invalid session id")?;
+            let pi_ids: Vec<_> = self.sessions.values().map(Session::pi_session_id).collect();
             let named: Vec<_> = self
                 .sessions
                 .values()
-                .map(|s| daemons::Named {
+                .zip(&pi_ids)
+                .map(|(s, pi_id)| daemons::Named {
                     id: &s.id,
                     number: s.number,
                     name: s.name.as_deref(),
                     cwd: &s.launch.cwd,
+                    file: s.file(),
+                    pi_id: pi_id.as_deref(),
                 })
                 .collect();
             let found = daemons::resolve(reference, &named, |number| self.numbers.contains(&number))?;
@@ -1656,10 +1690,15 @@ impl Broker {
         self.retire();
         self.start_shards();
         self.answered();
+        for Waiting { slot, claim, until } in std::mem::take(&mut self.waiting) {
+            if self.sessions.contains_key(&slot) {
+                self.claim(slot, claim, true, Some(until));
+            }
+        }
         let slots: Vec<_> = self.sessions.keys().copied().collect();
         for slot in slots {
             for claim in self.sessions.get_mut(&slot).unwrap().claims() {
-                self.claim(slot, claim, true);
+                self.claim(slot, claim, true, None);
             }
             let session = self.sessions.get_mut(&slot).unwrap();
             // A dedicated host whose terminal closed writes no more (a shard session's may yet be relaunched).
@@ -1831,9 +1870,19 @@ impl Broker {
     /// One writer per session file, across this user's lightds: a session that opens a file another live session has
     /// is told which one; if it opened it as it started, its client is refused and it ends (its host exits on hearing
     /// the owner). Another lightd's session is found by asking the lightds beside this one, off the event loop.
-    fn claim(&mut self, slot: SessionId, claim: Claim, ask: bool) {
+    /// A claim of a file whose session here is quitting waits for it to end, until `until` once it has waited.
+    fn claim(&mut self, slot: SessionId, claim: Claim, ask: bool, until: Option<Instant>) {
         let file = daemons::canonical(&claim.file);
         if let Some(owner) = self.holder(&file, Some(slot)) {
+            let until = until.unwrap_or_else(|| Instant::now() + CLAIM_WAIT);
+            let ending = self.local(&owner.1).is_some_and(|holder| {
+                let holder = &self.sessions[&holder];
+                holder.quit.is_some() && holder.moving.is_none()
+            });
+            if ending && Instant::now() < until {
+                self.waiting.push(Waiting { slot, claim, until });
+                return;
+            }
             return self.refuse_claim(slot, claim, Some(owner));
         }
         let session = self.sessions.get_mut(&slot).unwrap();
@@ -1848,7 +1897,7 @@ impl Broker {
                         .name("owner".into())
                         .spawn(move || tell.send(daemons::owner(&socket, &file)));
                     if asked.is_err() {
-                        return self.claim(slot, claim, false);
+                        return self.claim(slot, claim, false, until);
                     }
                     self.asking.push(Asking { slot, claim, answer });
                     return;
@@ -1873,7 +1922,7 @@ impl Broker {
                 Err(TryRecvError::Empty) => self.asking.push(Asking { slot, claim, answer }),
                 _ if !self.sessions.contains_key(&slot) => {}
                 Ok(Some(owner)) => self.refuse_claim(slot, claim, Some(owner)),
-                Ok(None) | Err(TryRecvError::Disconnected) => self.claim(slot, claim, false),
+                Ok(None) | Err(TryRecvError::Disconnected) => self.claim(slot, claim, false, None),
             }
         }
     }
@@ -1891,9 +1940,49 @@ impl Broker {
             .map(|(_, session)| (session.number, session.id.clone()))
     }
 
+    /// This lightd's session with the ID `id`.
+    fn local(&self, id: &str) -> Option<SessionId> {
+        self.sessions
+            .iter()
+            .find_map(|(&slot, session)| (session.id == id).then_some(slot))
+    }
+
+    /// The session has no terminal any more: its client is gone, or the terminal it relayed has hung up, as when it
+    /// closed while the client was stopped (#165). A client stopped in a terminal still open keeps its session.
+    fn orphaned(&self, slot: SessionId) -> bool {
+        let session = &self.sessions[&slot];
+        if session.quit.is_some() || session.moving.is_some() || session.pty_closed {
+            return false;
+        }
+        session.writer.is_none_or(|writer| {
+            self.clients
+                .get(&writer.client)
+                .is_none_or(|client| client.tty.as_deref().is_some_and(hung_up))
+        })
+    }
+
+    /// Moves the session to `client`'s terminal, of `size`, from the one it had, which hears it was taken.
+    fn take(&mut self, client: ClientId, slot: SessionId, size: Size) {
+        let session = &self.sessions[&slot];
+        let number = session.number;
+        if let Some(old) = session.writer {
+            self.send(old.client, json!({"op":"taken","number":number}));
+        }
+        self.release(slot);
+        self.grant(client, slot);
+        let session = self.sessions.get_mut(&slot).unwrap();
+        let _ = session.resize(size);
+        // The new terminal has a screen to fill, as after a suspend.
+        session.redraw = true;
+        session.auto_nap.typed(Instant::now());
+    }
+
     /// Tells the session the file is open in the session `owner` (one of another lightd that did not say which, if
-    /// None), and ends it if it opened the file as it started.
+    /// None), and ends it if it opened the file as it started. If the owner is a session here whose terminal is
+    /// gone, the client that opened the file takes that session over instead (#165).
     fn refuse_claim(&mut self, slot: SessionId, claim: Claim, owner: Option<(u64, String)>) {
+        let holder = owner.as_ref().and_then(|(_, id)| self.local(id));
+        let orphan = holder.filter(|&holder| self.orphaned(holder));
         let session = self.sessions.get_mut(&slot).unwrap();
         let (number, id) = owner.map_or((None, None), |(number, id)| (Some(number), Some(id)));
         session
@@ -1906,11 +1995,38 @@ impl Broker {
         let Some(writer) = session.writer else {
             return;
         };
+        let size = session.launch.size;
         self.release(slot);
-        let session = number.map_or("another light session".into(), |number| {
-            format!("light session {number}")
-        });
-        self.error(writer.client, format!("this session is already open in {session}"));
+        if let Some(holder) = orphan {
+            self.take(writer.client, holder, size);
+            let session = &self.sessions[&holder];
+            let text = format!("Resumed session {} — its previous terminal was gone.", session.number);
+            session.control.notify(json!({"op":"notice","text":text}));
+            return;
+        }
+        // Where it is open, for the client to say, and to offer to move here if it is open in this lightd.
+        let holder = holder.map(|holder| &self.sessions[&holder]);
+        let movable = holder.is_some_and(|holder| holder.quit.is_none() && holder.moving.is_none());
+        let tty = holder
+            .and_then(|holder| self.clients.get(&holder.writer?.client)?.tty.clone())
+            .map(|tty| tty.to_string_lossy().into_owned());
+        let held = json!({"op":"held","number":number,"id":id,"tty":tty,"movable":movable});
+        self.send(writer.client, held);
+    }
+
+    /// A client that heard its session's file is held moves that session to its terminal.
+    fn take_over(&mut self, client: ClientId, frame: &Value) -> Result<(), String> {
+        self.available(client)?;
+        let id = frame["id"].as_str().ok_or("expected a session id")?;
+        let slot = self.local(id).ok_or("that session has ended")?;
+        let session = &self.sessions[&slot];
+        if session.quit.is_some() || session.moving.is_some() || session.pty_closed {
+            return Err("that session is closing".into());
+        }
+        let size = size(frame)?;
+        self.clients.get_mut(&client).unwrap().tty = frame["tty"].as_str().map(PathBuf::from);
+        self.take(client, slot, size);
+        Ok(())
     }
 
     fn complete(&mut self, slot: SessionId, result: io::Result<Report>) {
@@ -2237,4 +2353,76 @@ fn size(frame: &Value) -> Result<Size, String> {
         return Err("invalid terminal size".into());
     }
     Ok(size)
+}
+
+/// Whether the terminal at `path` has hung up: gone, or still there with nothing on its other side. Only a character
+/// device under /dev is opened to check; anything else, or anything that cannot be checked, counts as open.
+fn hung_up(path: &Path) -> bool {
+    use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+    if !path.starts_with("/dev/") {
+        return false;
+    }
+    let gone = |error: io::Error| matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ENXIO | libc::EIO));
+    match fs::metadata(path) {
+        Ok(metadata) if metadata.file_type().is_char_device() => {}
+        Ok(_) => return false,
+        Err(error) => return gone(error),
+    }
+    let tty = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK)
+        .open(path);
+    match tty {
+        Ok(tty) if unsafe { libc::isatty(tty.as_raw_fd()) } == 1 => {
+            let mut poll = libc::pollfd {
+                fd: tty.as_raw_fd(),
+                events: libc::POLLOUT,
+                revents: 0,
+            };
+            let ready = unsafe { libc::poll(&mut poll, 1, 0) };
+            ready == 1 && poll.revents & libc::POLLHUP != 0
+        }
+        Ok(_) => false,
+        Err(error) => gone(error),
+    }
+}
+
+#[cfg(test)]
+mod hung_up_tests {
+    use super::hung_up;
+    use std::ffi::CStr;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn a_terminal_hangs_up_once_its_other_side_closes() {
+        let (mut master, mut slave) = (-1, -1);
+        use std::ptr::null_mut;
+        assert_eq!(
+            unsafe { libc::openpty(&mut master, &mut slave, null_mut(), null_mut(), null_mut()) },
+            0
+        );
+        // Kept from processes other tests spawn meanwhile, which would hold the other side open.
+        for fd in [master, slave] {
+            assert_eq!(unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) }, 0);
+        }
+        let path = PathBuf::from(unsafe { CStr::from_ptr(libc::ttyname(slave)) }.to_str().unwrap());
+        assert!(!hung_up(&path), "a terminal with its other side open");
+        unsafe { libc::close(master) };
+        // Still held, as by a stopped client, but nothing will read or write its other side. A process another
+        // test spawned between openpty and FD_CLOEXEC can hold the other side open until it exits, so this waits.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !hung_up(&path) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "a terminal whose other side closed"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        unsafe { libc::close(slave) };
+        assert!(hung_up(Path::new("/dev/light-no-such-terminal")));
+        // What is not a terminal, or not a device, cannot say; the session keeps its terminal.
+        assert!(!hung_up(Path::new(env!("CARGO_MANIFEST_PATH"))));
+        assert!(!hung_up(Path::new("/light-no-such-terminal")));
+    }
 }

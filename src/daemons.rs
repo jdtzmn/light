@@ -320,11 +320,34 @@ pub struct Named<'a> {
     pub number: u64,
     pub name: Option<&'a str>,
     pub cwd: &'a Path,
+    /// The session file Pi has open, if any, and the ID Pi gave that session.
+    pub file: Option<&'a Path>,
+    pub pi_id: Option<&'a str>,
 }
 
-/// Which of `sessions` a reference names: by ID, number, name, folder name or ID prefix, in that order. A reference
-/// that matches several sessions of the first kind it matches is ambiguous, and the number of an ended session, one
-/// `taken` but not among `sessions`, is an error rather than a name or folder.
+/// The ID Pi gave the session in `file`: its header's, or for a file not yet written, the one Pi names it after
+/// (`<timestamp>_<id>.jsonl`).
+pub fn pi_session_id(file: &Path) -> Option<String> {
+    let mut line = String::new();
+    if let Ok(opened) = File::open(file) {
+        // A header is one short line; a longer one is not a header.
+        let _ = io::BufRead::read_line(&mut io::BufReader::new(opened.take(64 * 1024)), &mut line);
+    }
+    match serde_json::from_str::<Value>(&line) {
+        Ok(header) if header["type"] == "session" => header["id"].as_str().map(str::to_owned),
+        _ if !line.is_empty() => None,
+        _ => {
+            let stem = file.file_stem()?.to_str()?;
+            let (_, id) = stem.split_once('_')?;
+            (!id.is_empty()).then(|| id.to_owned())
+        }
+    }
+}
+
+/// Which of `sessions` a reference names: by ID, number, name, folder name, ID prefix, session file or Pi session ID
+/// (prefix), in that order. A reference that matches several sessions of the first kind it matches is ambiguous, and
+/// the number of an ended session, one `taken` but not among `sessions`, is an error rather than a name or folder.
+/// The kinds that came later keep every reference an earlier kind resolves resolving as it did.
 pub fn resolve(reference: &str, sessions: &[Named], taken: impl Fn(u64) -> bool) -> Result<usize, String> {
     // A number that named a session never names another.
     if let Ok(number) = reference.parse::<u64>()
@@ -335,12 +358,14 @@ pub fn resolve(reference: &str, sessions: &[Named], taken: impl Fn(u64) -> bool)
         return Err(format!("session {number} has ended"));
     }
     // The first kind of match with any sessions decides.
-    let kinds: [&dyn Fn(&Named) -> bool; 5] = [
+    let kinds: [&dyn Fn(&Named) -> bool; 7] = [
         &|s| s.id == reference,
         &|s| reference.parse() == Ok(s.number),
         &|s| s.name == Some(reference),
         &|s| s.cwd.file_name().is_some_and(|folder| folder == reference),
         &|s| !reference.is_empty() && s.id.starts_with(reference),
+        &|s| s.file == Some(Path::new(reference)),
+        &|s| !reference.is_empty() && s.pi_id.is_some_and(|id| id.starts_with(reference)),
     ];
     let found = kinds
         .iter()
@@ -394,6 +419,8 @@ mod tests {
             number,
             name,
             cwd: Path::new(cwd),
+            file: None,
+            pi_id: None,
         }
     }
 
@@ -487,5 +514,58 @@ mod tests {
             resolve("h1"),
             Err("ambiguous session \"h1\" matches: 1 h1-1 /src/alpha; 4 h1-4 /src/2".into())
         );
+    }
+
+    #[test]
+    fn a_session_file_or_pi_session_id_names_its_session_after_every_other_kind() {
+        let files = ["/s/a_7a9b2c.jsonl", "/s/b_7a9c7d.jsonl", "/s/c_h1ffee.jsonl"];
+        let ids = ["7a9b2c", "7a9c7d", "h1ffee"];
+        let mut sessions = vec![
+            named("h1-1", 1, None, "/src/alpha"),
+            named("h2-2", 2, None, "/src/beta"),
+            named("h1-3", 3, Some("7a"), "/src/gamma"),
+        ];
+        for (session, (file, id)) in sessions.iter_mut().zip(files.iter().zip(ids)) {
+            session.file = Some(Path::new(file));
+            session.pi_id = Some(id);
+        }
+        let resolve = |reference| resolve(reference, &sessions, |n| n <= 3);
+        assert_eq!(resolve("/s/b_7a9c7d.jsonl"), Ok(1));
+        assert_eq!(resolve("7a9c7d"), Ok(1));
+        assert_eq!(resolve("7a9c"), Ok(1));
+        // Earlier kinds keep what they named: a name, then a Light ID prefix, before a Pi session ID.
+        assert_eq!(resolve("7a"), Ok(2));
+        assert_eq!(
+            resolve("h1"),
+            Err("ambiguous session \"h1\" matches: 1 h1-1 /src/alpha; 3 h1-3 /src/gamma".into())
+        );
+        assert_eq!(
+            resolve("7a9"),
+            Err("ambiguous session \"7a9\" matches: 1 h1-1 /src/alpha; 2 h2-2 /src/beta".into())
+        );
+        assert_eq!(
+            resolve("/s/other.jsonl"),
+            Err("unknown session \"/s/other.jsonl\"".into())
+        );
+    }
+
+    #[test]
+    fn a_pi_session_id_comes_from_the_header_or_the_file_name() {
+        let dir = std::env::temp_dir().join(format!("light-pi-id-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let written = dir.join("2026-01-01T00-00-00-000Z_from-name.jsonl");
+        fs::write(
+            &written,
+            "{\"type\":\"session\",\"version\":3,\"id\":\"from-header\"}\n{}\n",
+        )
+        .unwrap();
+        assert_eq!(pi_session_id(&written).as_deref(), Some("from-header"));
+        let unwritten = dir.join("2026-01-01T00-00-00-000Z_0199aa.jsonl");
+        assert_eq!(pi_session_id(&unwritten).as_deref(), Some("0199aa"));
+        let foreign = dir.join("notes_x.jsonl");
+        fs::write(&foreign, "{\"type\":\"message\"}\n").unwrap();
+        assert_eq!(pi_session_id(&foreign), None);
+        assert_eq!(pi_session_id(&dir.join("plain.jsonl")), None);
+        fs::remove_dir_all(dir).unwrap();
     }
 }

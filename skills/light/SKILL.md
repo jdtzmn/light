@@ -16,8 +16,9 @@ starting its own. Every session is still stock Pi, with the same TUI, extensions
   `--mode json|rpc`) and runs without a terminal go straight to Pi, so nothing is lost.
 - A session lives as long as its terminal: closing the terminal quits it as `/quit` does, and `light -c` or `light -r`
   resumes it.
-- Light keeps each session file open in one session at a time. If a resume targets one that is already open, follow
-  what `light` prints.
+- Light keeps each session file open in one session at a time. A resume of one whose terminal is gone moves it to the
+  new terminal. If it is open in another terminal, `light` says where and asks `Move it here?`; answer no unless the
+  user asked to move it.
 
 ## Commands
 
@@ -29,7 +30,8 @@ starting its own. Every session is still stock Pi, with the same TUI, extensions
 | `light reload` | Apply changed settings to the running `lightd` |
 | `light -- [pi args]` | Pass every argument to Pi, even `ls` or `--help` |
 
-SESSION is the number from `light ls`, a Pi session name (`-n`), a folder name or an ID prefix, tried in that order.
+SESSION is the number from `light ls`, a Pi session name (`-n`), a folder name, an ID prefix, a session file or a Pi
+session ID prefix, tried in that order.
 `light --help` shows Light's help and `light -- --help` shows Pi's.
 
 Other sessions may belong to the user or to other agents. Kill one only when the user asks, by its number.

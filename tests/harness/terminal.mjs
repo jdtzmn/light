@@ -88,6 +88,7 @@ export function terminal(command, args, { cwd, env }) {
   }
   const diagnostic = () => JSON.stringify({ ...screen(), exit, rawTail: raw.slice(-1200) });
   return {
+    pid: pty.pid,
     screen,
     cells,
     trace: () => ({ ...screen(), exit, raw, sent, droppedOutputCharacters: lostBytes }),
@@ -114,6 +115,10 @@ export function terminal(command, args, { cwd, env }) {
         },
         { diagnostic, ...options },
       );
+    },
+    // The terminal's window closes: its side of the PTY goes, whatever the process is doing.
+    close() {
+      pty.destroy();
     },
     waitForExit: options =>
       eventually('PTY exit and terminal drain', () => pending === 0 && exit, { diagnostic, ...options }),

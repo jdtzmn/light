@@ -11,7 +11,7 @@ mod client_terminal;
 
 use client_cli::{Route, Verb};
 use client_progress::Spinner;
-use client_terminal::TtyWriter;
+use client_terminal::{Held, TtyWriter};
 use light::{
     broker::{QUIT_TIMEOUT, pi_command},
     config::{Config, DEFAULT_MODEL, default_sessions_per_host},
@@ -256,17 +256,31 @@ fn control(op: &str, reference: &str) -> io::Result<Value> {
         .iter()
         .flat_map(|daemon| daemon.sessions.iter().map(move |session| (daemon, session)))
         .collect();
+    // A session file names its session however the path is spelled.
+    let canonical = |path: &str| fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path));
+    let files: Vec<_> = sessions
+        .iter()
+        .map(|(_, session)| session["sessionFile"].as_str().map(canonical))
+        .collect();
     let named: Vec<_> = sessions
         .iter()
-        .map(|(_, session)| daemons::Named {
+        .zip(&files)
+        .map(|((_, session), file)| daemons::Named {
             id: session["id"].as_str().unwrap(),
             number: session["number"].as_u64().unwrap_or(0),
             name: session["name"].as_str(),
             cwd: Path::new(session["cwd"].as_str().unwrap_or("")),
+            file: file.as_deref(),
+            pi_id: session["piSessionId"].as_str(),
         })
         .collect();
     let numbered = daemons::numbered(socket_path()?.parent().expect("validated socket path"))?;
-    let found = daemons::resolve(reference, &named, |number| number <= numbered).map_err(io::Error::other)?;
+    // Only a path that is there is canonical, so a reference that is not a path stays as it was.
+    let reference = match fs::canonicalize(reference) {
+        Ok(path) if reference.contains('/') || Path::new(reference).is_file() => path.to_string_lossy().into_owned(),
+        _ => reference.to_owned(),
+    };
+    let found = daemons::resolve(&reference, &named, |number| number <= numbered).map_err(io::Error::other)?;
     let (daemon, session) = sessions[found];
     send(&daemon.socket, &json!({"op":op, "id":session["id"]}))
 }
@@ -302,17 +316,54 @@ fn print_json(value: &Value) -> io::Result<u8> {
     Ok(0)
 }
 
-/// Sends a create request and relays the granted session to this terminal.
+/// Sends a create request and relays the granted session to this terminal. If the session file it opens is open in
+/// another terminal, says where, and offers to move that session here.
 fn new(mut request: Value, config: &Config) -> io::Result<u8> {
     let id_fd = id_fd()?;
-    let tty = client_terminal::Terminal::open()?;
+    let mut tty = client_terminal::Terminal::open()?;
     let size @ (cols, rows) = tty.size()?;
     request["cols"] = json!(cols);
     request["rows"] = json!(rows);
+    request["tty"] = json!(tty.path());
     // Now, so that Ctrl-C while lightd starts leaves through the spinner's erase.
     client_terminal::install_signals()?;
-    let mut spinner = Spinner::new(tty.writer()?, Instant::now(), cols, "Starting light…");
-    let (socket, grant) = match create(&request, &mut spinner, config) {
+    let spinner = Spinner::new(tty.writer()?, Instant::now(), cols, "Starting light…");
+    let held = match relay(&mut tty, size, &request, spinner, config, id_fd) {
+        Err(error) => error.downcast::<Held>()?,
+        result => return result,
+    };
+    eprintln!("{}", where_held(&held));
+    let moving = held.movable && io::stdin().is_terminal() && io::stdout().is_terminal();
+    let moving = moving
+        && tty
+            .confirm("Move it here? [y/N] ")
+            .or_else(|error| match client_terminal::interrupted() {
+                Some(_) => Ok(false),
+                None => Err(error),
+            })?;
+    if let Some(code) = client_terminal::interrupted() {
+        return Ok(code);
+    }
+    if !moving {
+        return Ok(1);
+    }
+    let size @ (cols, rows) = tty.size()?;
+    let request = json!({"op":"take", "id":held.id, "cols":cols, "rows":rows, "tty":tty.path()});
+    let spinner = Spinner::new(tty.writer()?, Instant::now(), cols, "Moving the session here…");
+    relay(&mut tty, size, &request, spinner, config, None)
+}
+
+/// Sends `request`, a create or a take, and relays the session it is granted to the terminal; the grant's session
+/// ID goes to `id_fd`.
+fn relay(
+    tty: &mut client_terminal::Terminal,
+    size: (u16, u16),
+    request: &Value,
+    mut spinner: Spinner<TtyWriter>,
+    config: &Config,
+    id_fd: Option<fs::File>,
+) -> io::Result<u8> {
+    let (socket, grant) = match create(request, &mut spinner, config) {
         Ok(granted) => granted,
         Err(error) => return client_terminal::interrupted().ok_or(error),
     };
@@ -326,6 +377,15 @@ fn new(mut request: Value, config: &Config) -> io::Result<u8> {
     }
     spinner.step("Loading Pi…".into());
     client_terminal::run(tty, size, socket, epoch, spinner)
+}
+
+/// Where a session file this terminal opened is open already, and how to free it.
+fn where_held(held: &Held) -> String {
+    let Some(number) = held.number else {
+        return "This session is open in another light session.".into();
+    };
+    let tty = held.tty.as_ref().map(|tty| format!(" ({tty})")).unwrap_or_default();
+    format!("Session {number} is open in another terminal{tty}. Run `light kill {number}` to quit it there.")
 }
 
 fn launch(args: Vec<OsString>) -> io::Result<Value> {

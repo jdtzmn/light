@@ -51,7 +51,8 @@ pub(super) fn install_signals() -> io::Result<()> {
     Ok(())
 }
 
-pub(super) struct Terminal(File);
+/// The terminal and its device path, which lightd checks to tell whether it is still open.
+pub(super) struct Terminal(File, String);
 
 type Size = (u16, u16);
 
@@ -95,7 +96,7 @@ impl Terminal {
             .write(true)
             .custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK)
             .open(OsStr::from_bytes(&path))?;
-        let tty = Self(file);
+        let tty = Self(file, String::from_utf8_lossy(&path).into_owned());
         tty.require_foreground()?;
         Ok(tty)
     }
@@ -118,6 +119,31 @@ impl Terminal {
         let mut size: libc::winsize = unsafe { std::mem::zeroed() };
         checked(unsafe { libc::ioctl(self.0.as_raw_fd(), libc::TIOCGWINSZ, &mut size) })?;
         Ok((size.ws_col, size.ws_row))
+    }
+
+    pub(super) fn path(&self) -> &str {
+        &self.1
+    }
+
+    /// Asks a yes-or-no question, in the terminal's own line mode; no unless answered yes. A stop signal while it
+    /// waits is an error, as during the session.
+    pub(super) fn confirm(&mut self, question: &str) -> io::Result<bool> {
+        write_until(&mut self.0, question.as_bytes(), IO_TIMEOUT, true)?;
+        let mut line = Vec::new();
+        loop {
+            check_stop()?;
+            let mut byte = [0];
+            match self.0.read(&mut byte) {
+                Ok(0) => break,
+                Ok(_) if byte[0] == b'\n' => break,
+                Ok(_) => line.push(byte[0]),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => poll(&mut [poll_fd(&self.0, libc::POLLIN)])?,
+                Err(e) => return Err(e),
+            }
+        }
+        let answer = String::from_utf8_lossy(&line).trim().to_ascii_lowercase();
+        Ok(matches!(answer.as_str(), "y" | "yes"))
     }
 
     /// Another handle on the terminal, for the startup spinner.
@@ -201,7 +227,7 @@ fn set_termios(fd: RawFd, mode: &libc::termios) -> io::Result<()> {
 }
 
 pub(super) fn run(
-    mut tty: Terminal,
+    tty: &mut Terminal,
     size: Size,
     socket: UnixStream,
     epoch: u64,
@@ -225,11 +251,48 @@ pub(super) fn run(
         }
         .run()
     };
+    if let Some(Taken(number)) = result.as_ref().err().and_then(|error| error.get_ref()?.downcast_ref()) {
+        eprintln!("Session {number} moved to another terminal.");
+        return Ok(0);
+    }
     match STOP.load(Relaxed) {
         0 => result,
         signum => Ok((128 + signum) as u8),
     }
 }
+
+/// The session file is open in another session: numbered so, unless it is another lightd's that did not say. A
+/// movable one is open in this lightd and can move to this terminal; `tty` is the one it is open in, if known.
+#[derive(Debug)]
+pub(super) struct Held {
+    pub number: Option<u64>,
+    pub id: String,
+    pub tty: Option<String>,
+    pub movable: bool,
+}
+
+impl std::fmt::Display for Held {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.number {
+            Some(number) => write!(f, "this session is already open in light session {number}"),
+            None => write!(f, "this session is already open in another light session"),
+        }
+    }
+}
+
+impl std::error::Error for Held {}
+
+/// Another terminal took this one's session, numbered so.
+#[derive(Debug)]
+struct Taken(u64);
+
+impl std::fmt::Display for Taken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "session {} moved to another terminal", self.0)
+    }
+}
+
+impl std::error::Error for Taken {}
 
 /// The exit status for the signal that stopped this client, if one has.
 pub(super) fn interrupted() -> Option<u8> {
@@ -398,6 +461,21 @@ impl Relay<'_> {
                         .ok_or_else(|| super::protocol("invalid exit code"));
                 }
                 Some("error") => return Err(super::broker_error(&frame)),
+                Some("held") => {
+                    let text = |key: &str| frame[key].as_str().filter(|text| !text.chars().any(char::is_control));
+                    return Err(io::Error::other(Held {
+                        number: frame["number"].as_u64(),
+                        id: text("id").unwrap_or_default().to_owned(),
+                        tty: text("tty").map(str::to_owned),
+                        movable: frame["movable"] == true && text("id").is_some(),
+                    }));
+                }
+                Some("taken") => {
+                    let number = frame["number"]
+                        .as_u64()
+                        .ok_or_else(|| super::protocol("invalid session number"))?;
+                    return Err(io::Error::other(Taken(number)));
+                }
                 _ => return Err(super::protocol("unexpected attachment frame")),
             }
         }
@@ -452,8 +530,12 @@ impl Relay<'_> {
     }
 
     /// Job control: give the shell the terminal back and stop, keeping the session. Once continued, take the
-    /// terminal again and have Pi set it up anew, at its current size.
+    /// terminal again and have Pi set it up anew, at its current size. Without a shell to continue it, a
+    /// stopped client would hold its session after its terminal closed (#165), so then it does not stop.
     fn suspend(&mut self) -> io::Result<()> {
+        if !job_control() {
+            return Ok(());
+        }
         // Whatever the decoder was holding, such as a lone Esc, was typed before the stop.
         let held = self.input.flush();
         if !held.is_empty() {
@@ -525,6 +607,15 @@ impl Read for Relay<'_> {
             }
         }
     }
+}
+
+/// Whether a shell can continue this process once it stops: its parent is in the same session, in another
+/// process group. Otherwise the process group is orphaned, as when a terminal app runs `light` directly, and
+/// nothing sends the SIGCONT; not even the hangup when the terminal closes, which waits for it.
+fn job_control() -> bool {
+    let parent = unsafe { libc::getppid() };
+    let group = unsafe { libc::getpgid(parent) };
+    group != -1 && group != unsafe { libc::getpgrp() } && unsafe { libc::getsid(parent) == libc::getsid(0) }
 }
 
 fn write_until(fd: &mut (impl Write + AsRawFd), bytes: &[u8], timeout: Duration, stop: bool) -> io::Result<()> {
