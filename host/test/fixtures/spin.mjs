@@ -19,6 +19,9 @@ const host = Function('return globalThis')();
 const CUT = host.Symbol.for('light.stall-cut');
 const RETURNED = host.Symbol.for('light.test.spin-returned');
 const CALLS = host.Symbol.for('light.test.spin-hook-calls');
+// A test's request to cut off no session, which only asks whose the stall is (stuck() in host/test/cut.test.mjs): not
+// a hook call the reports count.
+const PROBE = '-';
 const spinFor = ms => {
   for (const end = Date.now() + Number(ms); Date.now() < end; );
 };
@@ -77,6 +80,7 @@ export default function spinner(pi) {
         const hook = host[CUT];
         let cut = false;
         host[CUT] = (...args) => {
+          if (args[2] === PROBE) return hook(...args);
           host[CALLS] = (host[CALLS] ?? 0) + 1;
           const answer = hook(...args);
           // No call after the hook's: one would take the termination it sent.
@@ -93,6 +97,7 @@ export default function spinner(pi) {
         const hook = host[CUT];
         const noop = () => {};
         host[CUT] = (...args) => {
+          if (args[2] === PROBE) return hook(...args);
           const calls = (host[CALLS] ?? 0) + 1;
           host[CALLS] = calls;
           const answer = hook(...args);
