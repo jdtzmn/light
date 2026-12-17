@@ -17,9 +17,13 @@ Each release keeps its files in `share/light/<version>`, so an upgrade never pul
 
 ## Homebrew
 
-`brew upgrade` deletes the previous release's files, which a running `lightd` needs to start new hosts: it keeps the
-sessions it has, but starting another fails with "Cannot find module". Upgrade when no sessions are open, or keep the
-old release until its sessions end:
+`brew upgrade` deletes the previous release's files, which a running `lightd` needs to start new hosts. Its sessions
+keep running, and the new release's `light` starts its own `lightd`, but the old `lightd` can no longer start a host:
+a new session, a session moving to its own process, or one whose shared host crashed ends with "Light <release> was
+removed (upgraded?) while this lightd ran". `light -r` resumes it with the new release. The old `lightd` exits after
+its last session, or `pkill -x lightd` stops it now (its sessions quit as with /quit).
+
+To keep the old release until its sessions end, skip the cleanup:
 
 ```sh
 HOMEBREW_NO_INSTALL_CLEANUP=1 brew upgrade light
