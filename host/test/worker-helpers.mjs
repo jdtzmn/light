@@ -99,8 +99,9 @@ export async function startWorkerHost({ nodeArgs = [], env = {} } = {}) {
   };
 }
 
-// A client terminal on one session: the same surface host/test/helpers.mjs gives a PTY.
-export async function session(path, id, { columns = 100, rows = 28 } = {}) {
+// A client terminal on one session: the same surface host/test/helpers.mjs gives a PTY. answer(output), if given,
+// stands in for the terminal's own replies to queries xterm does not answer: what it returns is sent first.
+export async function session(path, id, { columns = 100, rows = 28, answer } = {}) {
   const term = new xterm.Terminal({ cols: columns, rows, allowProposedApi: true, scrollback: 100 });
   let socket,
     exit,
@@ -124,15 +125,15 @@ export async function session(path, id, { columns = 100, rows = 28 } = {}) {
         next.off('data', onData);
         const reply = JSON.parse(head.subarray(0, end).toString('utf8'));
         if (!reply.ok) return reject(new Error(reply.reason));
-        next.on('data', data => {
+        const deliver = data => {
           bytes += data.length;
+          const reply = answer?.(data.toString('latin1'));
+          if (reply) next.write(reply);
           show(data);
-        });
+        };
+        next.on('data', deliver);
         const rest = head.subarray(end + 1);
-        if (rest.length) {
-          bytes += rest.length;
-          show(rest);
-        }
+        if (rest.length) deliver(rest);
         resolve(next);
       };
       next.on('connect', () => next.write(`${JSON.stringify({ op: 'attach', session: id })}\n`));

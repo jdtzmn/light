@@ -22,6 +22,7 @@ import { PATCHES, patchFileUrl } from './pi-patches.mjs';
 import { installExtensionIsolation } from './isolate/index.mjs';
 import { endGroup, onLightdGone } from './lifeline.mjs';
 import { installSessionChdir, installSessionShims } from './session-shims.mjs';
+import { installTerminalState } from './terminal-state.mjs';
 import { verdict, watchStalls } from './stall-watch.mjs';
 import { watchClosed } from './close-sentinel.mjs';
 import { LOAD_STUCK_MS, STUCK_MS, harm, hungLoading, stuck } from './harm.mjs';
@@ -35,6 +36,8 @@ const current = () => als.getStore();
 const detachedChildren = installDetachedChildren(current);
 // Each session keeps the API providers its extensions register, through another's /reload.
 const apiProviders = installApiProviders(() => (current()?.id === undefined ? undefined : current()));
+// Each session keeps what its own terminal negotiated (kitty keyboard, image protocol, cell size), before Pi loads.
+const terminalState = installTerminalState(() => (current()?.id === undefined ? undefined : current()));
 // Extension isolation hooks Pi's unbundled extension loader, so it must be installed before anything imports Pi.
 const isolation = await installExtensionIsolation({
   sessionOf: () => current()?.id,
@@ -51,6 +54,7 @@ process.on('exit', () => als.exit(killTrackedDetachedChildren));
 // pi-ai registers its builtin API providers as it loads; loaded here, outside every session, they are the host's, which
 // each session's registry starts from.
 await apiProviders.load();
+await terminalState.load();
 
 // LIGHT_SHARED_SESSION swaps in another per-session program (the broker tests' stub).
 const entry = process.env.LIGHT_SHARED_SESSION
