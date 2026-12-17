@@ -203,6 +203,25 @@ for (const { format, layout, update } of sharedCases) {
   });
 }
 
+// Dedicated and worker hosts run stock Pi, whose /reload keeps a native dependency loaded in Node's cache: the
+// session is told so. A new session is a new process or thread and loads the update.
+for (const model of ['worker', 'dedicated']) {
+  const name = `stale deps: ${model} module hoisted both`;
+  test(name, { timeout, skip: !only(name) }, async t => {
+    const { sandbox, f, host } = await setup(t, model, { format: 'module', layout: 'hoisted' });
+    const a = await open(t, sandbox, host, 'a', f.entry);
+    assert.deepEqual(await greet(a), { version: '1', value: 'v1', count: 1 });
+    updates.both.apply(f);
+    await reload(a);
+    await a.tty.waitForScreen('the stale notice', screen =>
+      screen.rows.join(' ').replace(/\s+/g, ' ').includes('still runs the copy it loaded: dep.'),
+    );
+    assert.deepEqual(await greet(a), { version: '2', error: 'dep.greetLoudly is not a function', count: 2 });
+    const fresh = await greet(await open(t, sandbox, host, 'b', f.entry));
+    assert.deepEqual(fresh, { ...updates.both.fresh, count: 1 });
+  });
+}
+
 // Control: with the host restarted in between, the update loads, so what was stale is the host's state.
 for (const model of ['shared', 'worker']) {
   const name = `stale deps: ${model} restart`;
