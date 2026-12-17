@@ -22,6 +22,8 @@ const PI_AI = '@earendil-works/pi-ai';
 const SESSION_MAP = 'globalThis[Symbol.for("light.sessionMap")]()';
 const TERMINAL_STATE = 'host/terminal-state.mjs';
 const PI_TUI = '@earendil-works/pi-tui';
+const CHALK_PREIMAGE =
+  'const chalk = createChalk();\nexport const chalkStderr = createChalk({level: stderrColor ? stderrColor.level : 0});\n';
 
 // A pi-tui module-level `let name = init;` becomes a per-session global of that name: the module's bare reads and
 // assignments of it, which no longer find a binding of their own, reach the accessor host/terminal-state.mjs
@@ -230,6 +232,16 @@ function useExtensionCacheCwd(cwd) {
   cachedCapabilities: terminalState('terminal-image.js', 'cachedCapabilities', 'null'),
   capabilityOverrides: terminalState('terminal-image.js', 'capabilityOverrides', '{}'),
   cellDimensions: terminalState('terminal-image.js', 'cellDimensions', '{ widthPx: 9, heightPx: 18 }'),
+  // chalk's color level, which Pi's theme styles with, is per session too (host/terminal-state.mjs).
+  chalkLevel: {
+    name: 'chalkLevel',
+    owner: TERMINAL_STATE,
+    package: 'chalk',
+    file: 'index.js',
+    preimage: CHALK_PREIMAGE,
+    replacement: `${CHALK_PREIMAGE}globalThis[Symbol.for("light.terminalState")].chalk(LEVEL, chalk, chalkStderr);\n`,
+    policy: 'fail',
+  },
 };
 
 // Pi's dist/ directory: the package's "import" entry (the only condition it exports) lives there.

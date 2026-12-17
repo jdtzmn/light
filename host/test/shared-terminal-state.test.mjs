@@ -1,5 +1,6 @@
 // What pi-tui learns about a terminal is per session in a shared host (host/terminal-state.mjs): two sessions whose
-// terminals answer differently each decode keys, pick an image protocol and size images for their own terminal.
+// terminals answer differently each decode keys, pick an image protocol and size images for their own terminal, and
+// style text at their own color level.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
@@ -42,7 +43,7 @@ async function settles(session, expected) {
   assert.deepEqual(last, expected);
 }
 
-test("shared: each session keeps its own terminal's keyboard protocol, image protocol and cell size", {
+test("shared: each session keeps its own terminal's keyboard protocol, image protocol, cell size and colors", {
   timeout: 90000,
 }, async t => {
   // Regular mode: a fullscreen iTerm2 session turns its images off in the alternate screen.
@@ -64,10 +65,10 @@ test("shared: each session keeps its own terminal's keyboard protocol, image pro
   };
   // kitty: the kitty keyboard protocol and graphics, truecolor, 10x20 cells.
   const a = await start('a', { TERM_PROGRAM: 'kitty' }, { kitty: true, cell: { widthPx: 10, heightPx: 20 } });
-  // An iTerm2-protocol terminal without the kitty keyboard protocol or truecolor, with 8x16 cells.
+  // An iTerm2-protocol terminal without the kitty keyboard protocol or truecolor, with 8x16 cells, and colors off.
   const b = await start(
     'b',
-    { COLORTERM: '', PI_IMAGE_PROTOCOL: 'iterm2' },
+    { COLORTERM: '', PI_IMAGE_PROTOCOL: 'iterm2', FORCE_COLOR: '0' },
     { kitty: false, cell: { widthPx: 8, heightPx: 16 } },
   );
 
@@ -77,6 +78,7 @@ test("shared: each session keeps its own terminal's keyboard protocol, image pro
     images: 'kitty',
     colorMode: 'truecolor',
     cell: { widthPx: 10, heightPx: 20 },
+    bold: '\x1b[1mx\x1b[22m',
   };
   const iterm = {
     kitty: false,
@@ -84,6 +86,7 @@ test("shared: each session keeps its own terminal's keyboard protocol, image pro
     images: 'iterm2',
     colorMode: '256color',
     cell: { widthPx: 8, heightPx: 16 },
+    bold: 'x',
   };
   await settles(a, kitty);
   await settles(b, iterm);

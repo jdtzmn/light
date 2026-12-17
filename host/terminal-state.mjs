@@ -9,9 +9,15 @@
 // as init, as it would in a process of its own, and the host's is its own. The patches are declared in
 // host/pi-patches.mjs with the 'fail' policy.
 //
-// Call installTerminalState() BEFORE anything imports pi-tui; registerHooks only affects modules loaded after it
-// runs.
+// chalk, which Pi's theme styles text with, settles its color level once, when it loads, from tty.isatty(1) and the
+// environment. Its patch makes the level of its two instances (chalk and chalkStderr) a per-session accessor the same
+// way, starting from what chalk's own supports-color finds for the session's terminal and environment.
+//
+// Call installTerminalState() BEFORE anything imports pi-tui or chalk; registerHooks only affects modules loaded after
+// it runs. Await load() once process.env and tty.isatty answer for the calling session: supports-color reads
+// process.env once, when it loads.
 import fs from 'node:fs';
+import tty from 'node:tty';
 import { installPatches, PATCHES, patchFileUrl, patchSource } from './pi-patches.mjs';
 
 const TUI_PATCHES = [
@@ -20,6 +26,8 @@ const TUI_PATCHES = [
   PATCHES.capabilityOverrides,
   PATCHES.cellDimensions,
 ];
+// chalk's two instances, and the stream each one's level is found for.
+const CHALKS = { 'chalk.stdout': 1, 'chalk.stderr': 2 };
 
 let installed;
 
@@ -43,21 +51,34 @@ export function installTerminalState(sessionOf) {
     if (!values.has(name)) values.set(name, inits.get(name)());
     return values.get(name);
   };
-  globalThis[Symbol.for('light.terminalState')] = (name, init) => {
+  const accessor = name => ({
+    configurable: false,
+    enumerable: false,
+    get: () => value(name),
+    set: next => {
+      record().set(name, next);
+    },
+  });
+  const registrar = (name, init) => {
     // A second copy of the module would share the first one's values; nothing Light loads makes one.
     if (inits.has(name) || Object.hasOwn(globalThis, name))
       throw new Error(`pi-tui's ${name} was declared twice; update host/terminal-state.mjs`);
     inits.set(name, init);
-    Object.defineProperty(globalThis, name, {
-      configurable: false,
-      enumerable: false,
-      get: () => value(name),
-      set: next => {
-        record().set(name, next);
-      },
-    });
+    Object.defineProperty(globalThis, name, accessor(name));
   };
-  installPatches(TUI_PATCHES);
+  let levelOf; // supports-color's level for a stream of the calling session; set by load()
+  // chalk keeps an instance's level as an own property under its LEVEL symbol: its `level` accessor and every style
+  // read it there.
+  registrar.chalk = (LEVEL, ...instances) => {
+    if (levelOf === undefined) throw new Error("chalk loaded before the host's per-session environment");
+    if (inits.has('chalk.stdout')) throw new Error('chalk was loaded twice; update host/terminal-state.mjs');
+    for (const [index, [name, fd]] of Object.entries(CHALKS).entries()) {
+      inits.set(name, () => levelOf(fd));
+      Object.defineProperty(instances[index], LEVEL, accessor(name));
+    }
+  };
+  globalThis[Symbol.for('light.terminalState')] = registrar;
+  installPatches([...TUI_PATCHES, PATCHES.chalkLevel]);
   installed = {
     // Loads pi-tui and proves each value follows the session: a patch that did not reach the pi-tui Pi loads, or a
     // pi-tui that still declares the name for itself, would leave it shared, so that refuses to start.
@@ -74,6 +95,15 @@ export function installTerminalState(sessionOf) {
         if (new RegExp(`\\b(?:let|var|const|function|class)\\s+${patch.name}\\b`).test(source))
           throw new Error(`${url}: pi-tui still declares ${patch.name}; update host/terminal-state.mjs`);
       }
+      const chalkUrl = patchFileUrl(PATCHES.chalkLevel);
+      // As Pi's theme resolves it.
+      const theirs = import.meta.resolve('chalk', patchFileUrl({ file: 'modes/interactive/theme/theme.js' }));
+      if (theirs !== chalkUrl) throw new Error(`Pi loads chalk from ${theirs}, but Light patches ${chalkUrl}`);
+      const { createSupportsColor } = await import(import.meta.resolve('#supports-color', chalkUrl));
+      levelOf = fd => createSupportsColor({ isTTY: tty.isatty(fd) })?.level ?? 0;
+      const { default: chalk, chalkStderr } = await import(chalkUrl);
+      if (!inits.has('chalk.stdout'))
+        throw new Error('chalk did not make its level per session; update host/terminal-state.mjs');
       const keys = await import(keysUrl);
       const image = await import(imageUrl);
       for (const { name } of TUI_PATCHES)
@@ -89,13 +119,13 @@ export function installTerminalState(sessionOf) {
         }
       };
       const follows = (what, ok) => {
-        if (!ok) throw new Error(`pi-tui's ${what} does not follow the session; update host/terminal-state.mjs`);
+        if (!ok) throw new Error(`${what} does not follow the session; update host/terminal-state.mjs`);
       };
       const cell = { widthPx: 1, heightPx: 2 };
       const caps = { images: null, trueColor: false, hyperlinks: false };
       const overrides = { images: 'iterm2', trueColor: false, hyperlinks: false };
       follows(
-        'isKittyProtocolActive()',
+        "pi-tui's isKittyProtocolActive()",
         within({ _kittyProtocolActive: true }, keys.isKittyProtocolActive) === true &&
           within({}, () => {
             keys.setKittyProtocolActive(true);
@@ -103,11 +133,23 @@ export function installTerminalState(sessionOf) {
           }) === true &&
           keys.isKittyProtocolActive() === false,
       );
-      follows('getCellDimensions()', within({ cellDimensions: cell }, image.getCellDimensions) === cell);
-      follows('getCapabilities()', within({ cachedCapabilities: caps }, image.getCapabilities) === caps);
+      follows("pi-tui's getCellDimensions()", within({ cellDimensions: cell }, image.getCellDimensions) === cell);
+      follows("pi-tui's getCapabilities()", within({ cachedCapabilities: caps }, image.getCapabilities) === caps);
       follows(
-        'setCapabilityOverrides()',
+        "pi-tui's setCapabilityOverrides()",
         within({ cachedCapabilities: null, capabilityOverrides: overrides }, image.getCapabilities).images === 'iterm2',
+      );
+      const level = chalk.level;
+      follows(
+        "chalk's level",
+        within({ 'chalk.stdout': 0 }, () => chalk.bold('x')) === 'x' &&
+          within({ 'chalk.stdout': 1 }, () => chalk.bold('x')) !== 'x' &&
+          within({ 'chalk.stderr': 2 }, () => chalkStderr.level) === 2 &&
+          within({}, () => {
+            chalk.level = 3;
+            return chalk.level;
+          }) === 3 &&
+          chalk.level === level,
       );
     },
   };
