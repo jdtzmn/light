@@ -5,7 +5,9 @@
 // host's cut hook has run, then returns, unless the termination the hook sent lands first; `/spin swallow` spins in a
 // timer, making a call after the hook's first answer, which takes the termination that answer sent; `/spin report` (in
 // any session) shows whether `returning` returned and how often the hook ran, and `/spin late [ms]` appends an entry to
-// the session file once a request it makes fails (it times out after ms).
+// the session file once a request it makes fails (it times out after ms). `/spin handoff` spins in a timer until a cut
+// request has found it, then returns just as the next evaluation of the cut hook is sent, so the hook runs in an
+// innocent timer after it, and shows the hook's answer there (`handoff=refused`).
 // LIGHT_TEST_SPIN_HOOK=1 also keeps an async_hooks hook enabled, as some tracing libraries do,
 // LIGHT_TEST_SPIN_HOLD_TURN=1 never lets a turn end, and LIGHT_TEST_SPIN_LOAD=<ms> holds the loop in its factory
 // (LIGHT_TEST_SPIN_LOAD_IDLE=<ms> without spinning),
@@ -19,6 +21,7 @@ const host = Function('return globalThis')();
 const CUT = host.Symbol.for('light.stall-cut');
 const RETURNED = host.Symbol.for('light.test.spin-returned');
 const CALLS = host.Symbol.for('light.test.spin-hook-calls');
+const SAMPLE = host.Symbol.for('light.stall-sample');
 // A test's request to cut off no session, which only asks whose the stall is (stuck() in host/test/cut.test.mjs): not
 // a hook call the reports count.
 const PROBE = '-';
@@ -106,6 +109,47 @@ export default function spinner(pi) {
           return answer;
         };
         return void setTimeout(spin, 10);
+      }
+      if (how === 'handoff') {
+        const [hook, sampler] = [host[CUT], host[SAMPLE]];
+        let spinning = false;
+        let sampled = 0;
+        // [0] handed off, [1] the hook has answered in the timer after: read with Atomics, which an optimized loop
+        // cannot hoist out of it as it may a plain variable that only the hook, run at its interrupt checks, sets.
+        const flags = new Int32Array(new SharedArrayBuffer(8));
+        let landed;
+        // The stall's samples, as the watchdog takes them while it lasts; none once it has ended.
+        host[SAMPLE] = tick => {
+          if (Atomics.load(flags, 0)) return;
+          if (spinning) sampled++;
+          return sampler(tick);
+        };
+        host[CUT] = (...args) => {
+          if (args[2] === PROBE) return hook(...args);
+          // Inside the stall, once sampled: it ends instead of answering, as a stall that returns just as the
+          // evaluation is sent does, and the watchdog sends the next one.
+          if (!Atomics.load(flags, 0)) {
+            if (sampled >= 2) Atomics.store(flags, 0, 1);
+            return { refuse: 'the spin fixture is not handing off yet' };
+          }
+          // In the timer after it. Stores only after the hook: a call would take a termination it sent.
+          host[CUT] = hook;
+          host[SAMPLE] = sampler;
+          landed = hook(...args);
+          Atomics.store(flags, 1, 1);
+          return landed;
+        };
+        setTimeout(() => {
+          spinning = true;
+          for (const end = Date.now() + 60000; !Atomics.load(flags, 0) && Date.now() < end; );
+        }, 10);
+        // Innocent code that runs next, in the same timer list and before the heartbeat's.
+        setTimeout(() => {
+          for (const end = Date.now() + 5000; !Atomics.load(flags, 1) && Date.now() < end; );
+          const answer = landed?.cut ? 'cut' : landed?.refuse ? 'refused' : JSON.stringify(landed);
+          ctx.ui.setStatus('spin', `handoff=${answer}`);
+        }, 10);
+        return;
       }
       await new Promise(resolve => setTimeout(resolve, 10));
       spin();

@@ -11,11 +11,14 @@
 // The watchdog also cuts a stall off when lightd asks, on its own socket since the main thread cannot answer: it
 // evaluates the cut hook inside the blocking code, and if the hook agrees, the hook itself sends
 // Runtime.terminateExecution as its last act, so the termination lands inside the stuck code and not in whatever
-// runs after it. The heartbeat moving again confirms the cut; until it does the watchdog asks
-// again, and whatever it cannot cut off (a refusal that persists, a native call that does not return, a loop the
-// termination did not end) it leaves stuck, and says so. A stall that lasts stuckMs is cut off unasked, whichever
-// session it is in, counting at most STUCK_CPU times its main-thread CPU time: a stall the machine's load stretched
-// is not stuck, and a native call that uses none cannot be cut off anyway.
+// runs after it. The evaluation itself can come too late: stuck code that returns just as it is sent leaves no
+// interrupt check, and it runs in whatever runs next, before the heartbeat moves (a timer in the same list, say). The
+// hook knows the stall by the tasks its samples were taken in, and refuses in another (origin()). The heartbeat
+// moving again confirms the cut; until it does the watchdog asks again, and whatever it cannot cut off (a refusal
+// that persists, a native call that does not return, a loop the termination did not end) it leaves stuck, and says
+// so. A stall that lasts stuckMs is cut off unasked, whichever session it is in, counting at most STUCK_CPU times its
+// main-thread CPU time: a stall the machine's load stretched is not stuck, and a native call that uses none cannot be
+// cut off anyway.
 import inspector from 'node:inspector';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
@@ -215,6 +218,8 @@ function callsites({ internal = false } = {}) {
         file: site.getFileName(),
         line: site.getLineNumber(),
         fn: site.getFunctionName(),
+        // Where the frame's function begins: the same for every frame of a call, wherever it has got to.
+        start: `${site.getEnclosingLineNumber()}:${site.getEnclosingColumnNumber()}`,
         async: site.isAsync(),
       }))
       .filter(site => site.file && (internal || !site.file.startsWith('node:')))
@@ -223,6 +228,15 @@ function callsites({ internal = false } = {}) {
     Error.prepareStackTrace = prepareStackTrace;
     Error.stackTraceLimit = stackTraceLimit;
   }
+}
+
+// The task a stack belongs to, by the function the outermost of its own frames runs: a timer's callback, a
+// microtask's, the listener of an I/O event. Every interrupt check of one task finds the same, while it runs; the next
+// task, another (or the same callback run again, which is as stuck). Frames from async stack traces are where awaits
+// will resume, not callers. A stack only of Node's frames has none.
+function origin(frames) {
+  const outer = frames.findLast(frame => !frame.async && !frame.file.startsWith('node:'));
+  return outer && `${outer.file}:${outer.start}`;
 }
 
 // What a stall's samples agree on, by key(sample): the sample two or more share, ahead of any other
@@ -247,6 +261,8 @@ export function watchStalls({ sample, onStall, onError, cutSocket, cut, stuckMs 
   // [0] the heartbeat; [1] the cut hook evaluation the watchdog is waiting on, if any.
   const beat = new Int32Array(new SharedArrayBuffer(8));
   let samples = [];
+  // The tasks the samples were taken in (origin()).
+  let tasks = new Set();
   let latest = -Infinity;
   // A late sample from a stall that has already ended carries an old tick and is dropped; one closer than
   // STALL_MS / 2 to the last is the same moment, not a second vote.
@@ -254,6 +270,7 @@ export function watchStalls({ sample, onStall, onError, cutSocket, cut, stuckMs 
     const now = performance.now();
     if (tick !== Atomics.load(beat, 0) || now - latest < STALL_MS / 2) return;
     latest = now;
+    tasks.add(origin(callsites({ internal: true })));
     samples.push(sample(callsites()));
   };
   globalThis[CUT] = (tick, ticket, target) => {
@@ -262,6 +279,10 @@ export function watchStalls({ sample, onStall, onError, cutSocket, cut, stuckMs 
     const stalled = target === null ? Math.min(performance.now() - last, ((cpuTime() - cpu) / 1000) * STUCK_CPU) : 0;
     if (stalled < stuckMs && target === null) return { early: true };
     const frames = callsites({ internal: true });
+    // Run after the stall ended, in the task after it, which the heartbeat has not reached yet: not the stall's to
+    // judge. Asked again, it runs in the stall if one is still on, or finds the heartbeat moved. A cut asked for
+    // before the first sample cannot tell.
+    if (tasks.size && !tasks.has(origin(frames))) return { refuse: 'the stall had ended when the cut hook ran' };
     const own = frames.filter(frame => !frame.file.startsWith('node:'));
     const answer = cut({ target, frames, samples: [...samples, sample(own)], ...(target === null && { stalled }) });
     if (answer?.early) return answer;
@@ -290,6 +311,7 @@ export function watchStalls({ sample, onStall, onError, cutSocket, cut, stuckMs 
     [last, cpu] = [now, used];
     const taken = samples;
     samples = [];
+    tasks = new Set();
     if (ms >= STALL_MS) onStall({ ms, cpuMs, samples: taken });
   }, TICK_MS);
   timer.unref();

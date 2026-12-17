@@ -136,6 +136,24 @@ test('cut-off: a termination the stuck code took is sent again, and the heartbea
   assert.ok(host.alive());
 });
 
+test('cut-off: a cut hook that runs after the stall has ended, in another task, cuts nothing', {
+  timeout: 120000,
+}, async t => {
+  const { host, start, stuck, works } = await setup(t);
+  const b = await start('b');
+  const a = await start('a');
+  await typeAndSubmit(a, '/spin handoff');
+  await stuck('a');
+  // The stall ends as the hook is sent, and the hook runs in a's next timer: the same session, its own droppable
+  // code, and the heartbeat not yet moved. That timer is not the stall.
+  assert.deepEqual(await host.cut('a'), { ok: true, idle: true });
+  await a.waitForScreen('the hook refused in the timer', screen => has(screen, 'handoff=refused'), { ms: 10000 });
+  assert.doesNotMatch(host.stderr(), /cut off session a/);
+  await works(a, 'a-after');
+  await works(b, 'b-after');
+  assert.ok(host.alive());
+});
+
 test('cut-off: a session stuck in an immediate is left stuck, naming the Node frame that blocks the cut', {
   timeout: 120000,
 }, async t => {
