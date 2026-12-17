@@ -22,7 +22,16 @@ import { sessionOf } from './context.mjs';
 import { hooks, withSid } from './ledger.mjs';
 import { withCwd } from './session-fs.mjs';
 import { bindings } from './session-globals.mjs';
-import { compile, compiling, formatOf, jsonFor, setDynamicImport } from './transpile-cache.mjs';
+import {
+  compile,
+  compiling,
+  formatOf,
+  jsonFor,
+  newEpoch,
+  onEpoch,
+  setDynamicImport,
+  stampOf,
+} from './transpile-cache.mjs';
 
 const realRequire = createRequire(import.meta.url);
 
@@ -53,7 +62,7 @@ export async function capturePiJiti(loadExtensions, dir) {
   return jiti;
 }
 
-// --- resolution (session independent, cached) ---
+// --- resolution (session independent, cached for one load epoch: transpile-cache.mjs) ---
 const TRY_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.mjs', '.cjs', '.json'];
 // package.json "imports" ('#src/*': './src/*') whose target lacks an extension: Node rejects it, jiti tries extensions.
 function subpathImport(spec, parent) {
@@ -93,6 +102,14 @@ const exists = file => {
   }
 };
 const resolutions = new Map();
+// A new epoch resolves afresh, so an update that adds, moves or removes a package (npm nesting or hoisting a
+// dependency) is seen. Node's CommonJS resolver keeps its own cache of results; it goes too. Node never reads a
+// package.json again once read, though, so a package whose update points `main` or `exports` at another file still
+// resolves to the old one until the host restarts (isolate-stale-deps.test.mjs, the known gap).
+onEpoch(() => {
+  resolutions.clear();
+  for (const key of Object.keys(Module._pathCache)) delete Module._pathCache[key];
+});
 // -> { kind: 'builtin', name } | { kind: 'shared', target } | { kind: 'file', file }
 export function resolve(spec, parent, mode) {
   const key = `${mode}\0${parent}\0${spec}`;
@@ -102,6 +119,38 @@ export function resolve(spec, parent, mode) {
   resolutions.set(key, r);
   return r;
 }
+// What a resolution names, to tell whether it moved.
+const named = r => (r.kind === 'builtin' ? `builtin:${r.name}` : r.kind === 'file' ? r.file : `shared:${r.target}`);
+// resolve() for a module's record, which remembers what each specifier named (a moved one makes it stale).
+function resolveFor(rec, spec, parent, mode) {
+  const r = resolve(spec, parent, mode);
+  rec?.links?.set(`${mode}\0${spec}`, named(r));
+  return r;
+}
+// Node's ESM resolver keeps each (specifier, parent) result for the life of the process, so a package npm nested or
+// moved since would still resolve to its old place. The nearest node_modules/<name> says where the package is now;
+// a result outside it is asked for again under a parent URL Node has not seen (it caches that one too, so only a
+// package that moved costs an entry).
+let reasked = 0;
+function packageDir(spec, parent) {
+  if (/^[.#/]/.test(spec) || spec.includes(':')) return undefined;
+  const name = spec
+    .split('/')
+    .slice(0, spec.startsWith('@') ? 2 : 1)
+    .join('/');
+  for (let dir = path.dirname(parent); ; dir = path.dirname(dir)) {
+    const candidate = path.join(dir, 'node_modules', name);
+    if (path.basename(dir) !== 'node_modules' && fs.existsSync(candidate)) return fs.realpathSync(candidate);
+    if (path.dirname(dir) === dir) return undefined;
+  }
+}
+function importResolve(spec, parent) {
+  const base = pathToFileURL(parent).href;
+  const url = import.meta.resolve(spec, base);
+  const dir = url.startsWith('file:') && packageDir(spec, parent);
+  if (!dir || fileURLToPath(url).startsWith(dir + path.sep)) return url;
+  return import.meta.resolve(spec, `${base}?light-resolve=${++reasked}`);
+}
 function resolveUncached(spec, parent, mode) {
   if (spec.startsWith('node:') || isBuiltin(spec)) return { kind: 'builtin', name: spec.replace(/^node:/, '') };
   const alias = aliases.find(([k]) => spec === k || spec.startsWith(`${k}/`));
@@ -110,7 +159,7 @@ function resolveUncached(spec, parent, mode) {
   // Relative paths: stat candidates first; Node's resolver reads process.cwd() for every miss (error message).
   let file = spec.startsWith('.') || path.isAbsolute(spec) ? tolerant(spec, parent) : undefined;
   const viaImport = () => {
-    const u = import.meta.resolve(spec, pathToFileURL(parent).href);
+    const u = importResolve(spec, parent);
     return u.startsWith('file:') ? fileURLToPath(u) : undefined;
   };
   const viaRequire = () => createRequire(parent).resolve(spec);
@@ -276,13 +325,66 @@ export function registry(sid) {
   }
   return S;
 }
-// clearExtensionCache() in this session (its /reload): the next cached loads evaluate the extensions again.
+// clearExtensionCache() in this session (its /reload): the next cached loads evaluate the extensions again, and the
+// next batch of loads begins by dropping the modules an update changed (begin()).
 export function clearFactories(sid) {
   const S = sessions.get(sid);
   if (S) {
     S.factories.clear();
     S.cacheCwd = undefined;
+    S.begun = false;
+    S.reloading = true;
   }
+}
+// A session starts a batch of extension loads (as it starts, or on /reload; Pi's extensionsLoading, else the first
+// load): a new load epoch, so the batch sees the disk as it is now (transpile-cache.mjs). On a reload, the modules
+// the session keeps across reloads (everything not jiti-transformed, as stock Pi keeps them in Node's caches) stay
+// only if nothing they were made of changed.
+export function begin(sid) {
+  const S = registry(sid);
+  newEpoch();
+  S.begun = true;
+  if (S.reloading) {
+    S.reloading = false;
+    invalidate(S);
+  }
+}
+// Whether rec is not what its file would make now: the file changed (or its package's type did), or a specifier it
+// resolved names another file now (a dependency nested, hoisted, added or removed).
+function isStale(rec) {
+  if (stampOf(rec.file) !== rec.stamp) return true;
+  let format, native;
+  try {
+    ({ format, native } = formatOf(rec.file));
+  } catch {
+    return true;
+  }
+  if (format !== rec.format || native !== rec.native) return true;
+  for (const [key, was] of rec.links) {
+    const at = key.indexOf('\0');
+    let now;
+    try {
+      now = named(resolve(key.slice(at + 1), rec.file, key.slice(0, at)));
+    } catch {}
+    if (now !== was) return true;
+  }
+  return false;
+}
+// Drops S's stale records and every record that reached one, so the next load evaluates them afresh as a new
+// process would; the rest keep their state.
+function invalidate(S) {
+  const stale = new Set();
+  for (const rec of S.records.values()) if (rec.status !== 'loading' && isStale(rec)) stale.add(rec);
+  for (let grew = stale.size > 0; grew; ) {
+    grew = false;
+    for (const rec of S.records.values())
+      if (!stale.has(rec) && [...rec.deps].some(dep => stale.has(dep))) grew = stale.add(rec);
+  }
+  for (const rec of stale) {
+    if (S.records.get(rec.file) === rec) S.records.delete(rec.file);
+    if (S.requireCache[rec.file] === rec.module) delete S.requireCache[rec.file];
+  }
+  return stale.size;
 }
 export function close(sid) {
   const S = sessions.get(sid);
@@ -336,6 +438,8 @@ function newRecord(S, file, parent, records) {
   m.filename = file;
   m.paths = Module._nodeModulePaths(path.dirname(file));
   const rec = { file, pkg: infoOf(file)?.pkg ?? 'other', ...formatOf(file), module: m, status: 'loading', parent };
+  rec.stamp = stampOf(file);
+  rec.links = new Map(); // `${mode}\0${spec}` -> what it resolved to (resolveFor)
   rec.scope = transformed(rec) ? records : S.records;
   rec.owner = parent?.owner ?? soleOwner(parent?.file) ?? file;
   rec.deps = new Set();
@@ -360,7 +464,7 @@ function run(S, rec, mode) {
       rec.file,
       path.dirname(rec.file),
       specifier => importFrom(S, rec, specifier),
-      specifier => resolveUrl(rec.file, specifier),
+      specifier => resolveUrl(rec.file, specifier, rec),
     );
   } finally {
     evaluating = outer;
@@ -378,8 +482,8 @@ export function blame(frames) {
   if (evaluating) return { extension: evaluating.owner, at: at ?? evaluating.file };
   if (at) return { at };
 }
-function resolveUrl(parent, specifier) {
-  const r = resolve(specifier, parent, 'import');
+function resolveUrl(parent, specifier, rec) {
+  const r = resolveFor(rec, specifier, parent, 'import');
   return r.kind === 'builtin' ? `node:${r.name}` : pathToFileURL(r.kind === 'file' ? r.file : r.target).href;
 }
 const finish = (rec, error) => {
@@ -414,14 +518,14 @@ function requireFile(S, file, parent) {
 }
 function makeRequire(S, parentFile, rec) {
   const require = specifier => {
-    const r = resolve(specifier, parentFile, 'require');
+    const r = resolveFor(rec, specifier, parentFile, 'require');
     if (r.kind === 'builtin') return builtinFor(S, rec?.pkg ?? infoOf(parentFile)?.pkg ?? 'other', r.name);
     if (r.kind === 'shared') return sharedRequire(r.target);
     return requireFile(S, r.file, rec);
   };
   require.resolve = (specifier, options) => {
     if (options?.paths) return createRequire(parentFile).resolve(specifier, options);
-    const r = resolve(specifier, parentFile, 'require');
+    const r = resolveFor(rec, specifier, parentFile, 'require');
     return r.kind === 'builtin' ? specifier : r.kind === 'file' ? r.file : r.target;
   };
   require.resolve.paths = specifier => createRequire(parentFile).resolve.paths(specifier);
@@ -495,7 +599,7 @@ function exportsFor(rec, importer) {
   return view;
 }
 async function importFrom(S, importer, specifier) {
-  const r = resolve(String(specifier), importer.file, 'import');
+  const r = resolveFor(importer, String(specifier), importer.file, 'import');
   if (r.kind === 'builtin') return builtinNamespace(S, importer.pkg, r.name);
   if (r.kind === 'shared') return sharedImport(r.target);
   return exportsFor(await importFile(S, r.file, importer), importer);
@@ -546,6 +650,7 @@ async function sliced() {
 // with Pi's factory cache kept per session: cached loads (a cacheToken) hit until the session clears it or its cwd changes.
 export async function loadFactory(sid, extensionPath, cacheToken) {
   const S = registry(sid);
+  if (!S.begun) begin(sid);
   if (cacheToken && S.cacheCwd !== cacheToken.cwd) {
     S.factories.clear();
     S.cacheCwd = cacheToken.cwd;

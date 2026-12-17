@@ -90,9 +90,15 @@ export async function installExtensionIsolation({ sessionOf, sessionKeyOf, share
         const sid = sessionOf();
         if (sid) vmLoader.clearFactories(sid);
       },
-      // The extensions a session is about to load: their cold transforms start together (#49).
+      // The extensions a session is about to load: a new load epoch (vm-loader.mjs begin(): what changed on disk since
+      // the last batch is read afresh), then their cold transforms start together (#49).
       // -> the walk's promise (Pi ignores it; the tests await it).
-      batch: (paths, resolvePath) => sessionOf() && prefetchExtensions(paths, resolvePath).catch(() => {}),
+      batch: (paths, resolvePath) => {
+        const sid = sessionOf();
+        if (!sid) return undefined;
+        vmLoader.begin(sid);
+        return prefetchExtensions(paths, resolvePath).catch(() => {});
+      },
     },
   );
 
