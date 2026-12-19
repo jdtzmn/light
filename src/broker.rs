@@ -17,10 +17,13 @@ use shard::{Move, Remote, Shard};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     fs,
-    io::{self, Read, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     os::{
         fd::{AsFd, AsRawFd, RawFd},
-        unix::{fs::MetadataExt, net::UnixStream},
+        unix::{
+            fs::{MetadataExt, OpenOptionsExt},
+            net::UnixStream,
+        },
     },
     path::{Path, PathBuf},
     sync::{
@@ -50,6 +53,10 @@ const NOTICE: &str = "LIGHT_HOST_NOTICE";
 const IO_CHUNK: usize = 16 * 1024;
 /// How long a broker that has had a session lingers with no sessions and no clients before it exits.
 const IDLE_EXIT: Duration = Duration::from_secs(3);
+/// When lightd's log grows past this, its oldest half is dropped so a daemon that runs for weeks does not fill
+/// the disk with stall lines. Checked every LOG_CHECK.
+const LOG_LIMIT: u64 = 4 * 1024 * 1024;
+const LOG_CHECK: Duration = Duration::from_secs(30);
 /// How long a claim of a file whose session is quitting waits for it to end; within the host's claim timeout
 /// (host/session-claim.mjs).
 const CLAIM_WAIT: Duration = Duration::from_secs(10);
@@ -726,6 +733,11 @@ struct Broker {
     exhausted: bool,
     fail_when: Option<PathBuf>,
     nap: NapPolicy,
+    /// lightd's log when it is lightd's stderr (a daemon `light` started), for capping its size (cap_log).
+    log: Option<PathBuf>,
+    log_check: Instant,
+    log_limit: u64,
+    log_every: Duration,
 }
 
 impl Drop for Broker {
@@ -780,7 +792,8 @@ pub fn run() -> io::Result<()> {
     // Configuration errors come before the socket appears, so a `light` starting lightd sees it exit.
     let host = Host::resolve()?;
     let socket = private::Socket::bind(&path)?;
-    restart_log(&daemons::log(&path));
+    let log = daemons::log(&path);
+    let log = restart_log(&log).then_some(log);
     daemons::renumber(&socket.path)?;
     if let Err(error) = raise_open_files() {
         eprintln!("lightd: could not raise the open file limit: {error}");
@@ -806,11 +819,21 @@ pub fn run() -> io::Result<()> {
         // Test-only: a lightd that fails on request, to cover how it ends when the event loop returns an error.
         fail_when: std::env::var_os("LIGHT_TEST_FAIL_WHEN_EXISTS").map(PathBuf::from),
         nap: NapPolicy::from_env(),
+        log,
+        log_check: Instant::now(),
+        // Test-only overrides, so a test need not write megabytes or wait half a minute.
+        log_limit: env_number("LIGHT_TEST_LOG_LIMIT").unwrap_or(LOG_LIMIT),
+        log_every: env_number("LIGHT_TEST_LOG_CHECK_MS").map_or(LOG_CHECK, Duration::from_millis),
     };
     if broker.host.model == Model::Shared {
         let _ = broker.start_spare();
     }
     broker.event_loop()
+}
+
+/// A `LIGHT_TEST_*` number, for tests to shorten a wait or a size.
+fn env_number(name: &str) -> Option<u64> {
+    std::env::var(name).ok()?.parse().ok()
 }
 
 /// Raises the soft open-file limit toward `OPEN_FILES`, as far as the hard limit allows.
@@ -833,16 +856,55 @@ fn raise_open_files() -> io::Result<()> {
 }
 
 /// Empties the log `light` sends lightd's stderr to, once this lightd owns the socket: every starter
-/// appends, so one that loses a race to start cannot wipe the winner's lines.
-fn restart_log(log: &Path) {
+/// appends, so one that loses a race to start cannot wipe the winner's lines. Returns whether stderr is that
+/// log, which a daemon `light` started has as its stderr and a hand-started one does not.
+fn restart_log(log: &Path) -> bool {
     let Ok(stderr) = io::stderr().as_fd().try_clone_to_owned().map(fs::File::from) else {
-        return;
+        return false;
     };
     if let (Ok(ours), Ok(log)) = (stderr.metadata(), fs::metadata(log))
         && (ours.dev(), ours.ino()) == (log.dev(), log.ino())
     {
         let _ = stderr.set_len(0);
+        return true;
     }
+    false
+}
+
+/// Drops the oldest half of lightd's log once it is over `limit`, keeping whole lines. Shards and hosts inherit
+/// the log as their stderr, so it is cut in place: their appends go on at the new end.
+fn cap_log(log: &Path, limit: u64) {
+    let Ok(mut file) = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(log)
+    else {
+        return;
+    };
+    if trim_log(&mut file, limit) {
+        eprintln!("lightd: log was over {limit} bytes; dropped its oldest lines");
+    }
+}
+
+/// Cuts `file` to its newest whole lines, about half of `limit` bytes, when it is longer than `limit`. Returns
+/// whether it cut anything.
+fn trim_log(file: &mut fs::File, limit: u64) -> bool {
+    let Ok(metadata) = file.metadata() else {
+        return false;
+    };
+    if metadata.len() <= limit {
+        return false;
+    }
+    let keep = (limit / 2) as usize;
+    let mut tail = vec![0u8; keep];
+    if file.seek(SeekFrom::End(-(keep as i64))).is_err() || file.read_exact(&mut tail).is_err() {
+        return false;
+    }
+    // Begin at a line boundary, so the kept log starts with a whole line.
+    let start = tail.iter().position(|&byte| byte == b'\n').map_or(0, |at| at + 1);
+    let kept = &tail[start..];
+    file.seek(SeekFrom::Start(0)).is_ok() && file.write_all(kept).is_ok() && file.set_len(kept.len() as u64).is_ok()
 }
 
 #[derive(Clone, Copy)]
@@ -860,6 +922,12 @@ impl Broker {
 
     fn event_loop(&mut self) -> io::Result<()> {
         loop {
+            if self.log_check.elapsed() >= self.log_every {
+                self.log_check = Instant::now();
+                if let Some(log) = &self.log {
+                    cap_log(log, self.log_limit);
+                }
+            }
             let stops = STOP_REQUESTS.load(Ordering::Relaxed);
             if stops != 0 && !self.stopping {
                 self.stopping = true;
@@ -2517,6 +2585,42 @@ fn hung_up(path: &Path) -> bool {
         }
         Ok(_) => false,
         Err(error) => gone(error),
+    }
+}
+
+#[cfg(test)]
+mod log_tests {
+    use super::trim_log;
+    use std::io::{Read, Seek, SeekFrom, Write};
+
+    #[test]
+    fn a_log_over_its_limit_keeps_its_newest_whole_lines() {
+        let dir = std::env::temp_dir().join(format!("light-log-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("lightd.log");
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(true)
+            .open(&path)
+            .unwrap();
+        for n in 0..1000 {
+            writeln!(file, "line {n:04} of the log").unwrap();
+        }
+        assert!(file.metadata().unwrap().len() > 10_000);
+        assert!(trim_log(&mut file, 4000));
+        let after = file.metadata().unwrap().len();
+        assert!(after <= 2048, "{after}");
+        let mut text = String::new();
+        file.seek(SeekFrom::Start(0)).unwrap();
+        file.read_to_string(&mut text).unwrap();
+        assert!(text.starts_with("line "), "{text:?}");
+        assert!(text.ends_with("line 0999 of the log\n"), "{text:?}");
+        // A log under its limit is left alone.
+        assert!(!trim_log(&mut file, 4000));
+        assert_eq!(file.metadata().unwrap().len(), after);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
