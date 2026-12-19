@@ -20,6 +20,25 @@ const EXTENSION_IMPORTER = 'host/isolate/extension-importer.mjs';
 const API_PROVIDERS = 'host/api-providers.mjs';
 const PI_AI = '@earendil-works/pi-ai';
 const SESSION_MAP = 'globalThis[Symbol.for("light.sessionMap")]()';
+const TERMINAL_STATE = 'host/terminal-state.mjs';
+const PI_TUI = '@earendil-works/pi-tui';
+const CHALK_PREIMAGE =
+  'const chalk = createChalk();\nexport const chalkStderr = createChalk({level: stderrColor ? stderrColor.level : 0});\n';
+
+// A pi-tui module-level `let name = init;` becomes a per-session global of that name: the module's bare reads and
+// assignments of it, which no longer find a binding of their own, reach the accessor host/terminal-state.mjs
+// defines on globalThis.
+function terminalState(file, name, init) {
+  return {
+    name,
+    owner: TERMINAL_STATE,
+    package: PI_TUI,
+    file,
+    preimage: `let ${name} = ${init};\n`,
+    replacement: `globalThis[Symbol.for("light.terminalState")](${JSON.stringify(name)}, () => (${init}));\n`,
+    policy: 'fail',
+  };
+}
 
 const LOADER_HEAD = 'async function loadExtensionModule(extensionPath, cacheToken) {\n';
 const LOADER_PREIMAGE = `async function loadExtensionModule(extensionPath, cacheToken) {
@@ -205,6 +224,22 @@ function useExtensionCacheCwd(cwd) {
     file: 'compat.js',
     preimage: 'const builtinApiProviderInstances = new Map();\n',
     replacement: `const builtinApiProviderInstances = ${SESSION_MAP};\n`,
+    policy: 'fail',
+  },
+  // pi-tui's record of what the terminal negotiated (kitty keyboard, image protocol and colors, cell size) becomes
+  // per-session state (host/terminal-state.mjs).
+  kittyProtocolActive: terminalState('keys.js', '_kittyProtocolActive', 'false'),
+  cachedCapabilities: terminalState('terminal-image.js', 'cachedCapabilities', 'null'),
+  capabilityOverrides: terminalState('terminal-image.js', 'capabilityOverrides', '{}'),
+  cellDimensions: terminalState('terminal-image.js', 'cellDimensions', '{ widthPx: 9, heightPx: 18 }'),
+  // chalk's color level, which Pi's theme styles with, is per session too (host/terminal-state.mjs).
+  chalkLevel: {
+    name: 'chalkLevel',
+    owner: TERMINAL_STATE,
+    package: 'chalk',
+    file: 'index.js',
+    preimage: CHALK_PREIMAGE,
+    replacement: `${CHALK_PREIMAGE}globalThis[Symbol.for("light.terminalState")].chalk(LEVEL, chalk, chalkStderr);\n`,
     policy: 'fail',
   },
 };
