@@ -5,7 +5,12 @@
 import fs from 'node:fs';
 import { transformToCache } from './transform.mjs';
 
+// LIGHT_TEST_TRANSFORM_STOP=<file>: stop (SIGSTOP) once this process holds the request for that file, so a test can
+// kill it mid-transform rather than guess when the request has arrived.
+const stopAt = process.env.LIGHT_TEST_TRANSFORM_STOP;
+
 process.on('message', ({ id, file, async }) => {
+  if (stopAt && file === stopAt) process.kill(process.pid, 'SIGSTOP');
   try {
     process.send({ id, cached: transformToCache(file, fs.readFileSync(file, 'utf8'), async).cached });
   } catch (error) {

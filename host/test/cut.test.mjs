@@ -25,19 +25,30 @@ async function setup(t, env = {}, options = {}) {
     await tty.waitForScreen(`${label} ready`, screen => has(screen, 'FIXTURE-READY'), { ms: 20000 });
     return Object.assign(tty, { slot, moves: watchMoves(host.socket, label, t) });
   };
-  // Asks until the session's stall has begun; the reply to the first request that finds it.
-  const cutWhenStuck = label =>
-    eventually(`${label} cut`, async () => {
-      const reply = await host.cut(label);
-      return reply.idle ? undefined : reply;
-    });
+  // Until the session's stall in the spin fixture has begun, asking for no session ('-'), which ends nothing: on a
+  // loaded machine a request for the session itself can find one of its own brief stalls first (its fixture timers,
+  // Pi rendering) and rightly cut it off there.
+  const stuck = label =>
+    eventually(
+      `${label} stuck`,
+      async () => {
+        const reply = await host.cut('-');
+        return reply.busy === label && /spin\.mjs$/.test(reply.extension ?? '');
+      },
+      { ms: 20000 },
+    );
+  // The reply to a request to cut the session off, once its stall has begun.
+  const cutWhenStuck = async label => {
+    await stuck(label);
+    return host.cut(label);
+  };
   // A neighbour still answers and takes a model turn.
   const works = async (tty, marker) => {
     assert.equal((await tty.request('status')).ok, true);
     await typeAndSubmit(tty, `fixture fast ${marker}`);
     await tty.slot.waitForProviderEvent(event => event.type === 'settled', `${marker} settled`, { ms: 20000 });
   };
-  return { host, start, cutWhenStuck, works };
+  return { host, start, stuck, cutWhenStuck, works };
 }
 
 // One per kind of task Node runs the stuck code in, which decides the Node frames the termination unwinds (the
@@ -49,17 +60,17 @@ for (const how of ['sync', 'input', 'tick', 'await', 'microtask', 'timer']) {
   test(`cut-off: a session stuck in ${what} ends alone`, {
     timeout: 120000,
   }, async t => {
-    const { host, start, cutWhenStuck, works } = await setup(t);
-    const b = await start('b');
+    const { host, start, stuck, cutWhenStuck, works } = await setup(t);
+    // Nothing is stuck. Asked before any session starts: on a loaded machine a session's own code can stall the loop
+    // past STALL_MS, and a request for it then cuts it off, as it should.
     assert.deepEqual(await host.cut('b'), { ok: true, idle: true });
+    const b = await start('b');
     const a = await start('a');
     await typeAndSubmit(a, how === 'input' ? 'spin-input' : `/spin ${how}`);
     if (how === 'sync') {
       // Another session's stall is not b's to end.
-      const busy = await eventually('busy', async () => {
-        const reply = await host.cut('b');
-        return reply.idle ? undefined : reply;
-      });
+      await stuck('a');
+      const busy = await host.cut('b');
       assert.equal(busy.busy, 'a');
       assert.match(busy.extension, /spin\.mjs$/);
     }
@@ -125,17 +136,33 @@ test('cut-off: a termination the stuck code took is sent again, and the heartbea
   assert.ok(host.alive());
 });
 
+test('cut-off: a cut hook that runs after the stall has ended, in another task, cuts nothing', {
+  timeout: 120000,
+}, async t => {
+  const { host, start, stuck, works } = await setup(t);
+  const b = await start('b');
+  const a = await start('a');
+  await typeAndSubmit(a, '/spin handoff');
+  await stuck('a');
+  // The stall ends as the hook is sent, and the hook runs in a's next timer: the same session, its own droppable
+  // code, and the heartbeat not yet moved. That timer is not the stall.
+  assert.deepEqual(await host.cut('a'), { ok: true, idle: true });
+  await a.waitForScreen('the hook refused in the timer', screen => has(screen, 'handoff=refused'), { ms: 10000 });
+  assert.doesNotMatch(host.stderr(), /cut off session a/);
+  await works(a, 'a-after');
+  await works(b, 'b-after');
+  assert.ok(host.alive());
+});
+
 test('cut-off: a session stuck in an immediate is left stuck, naming the Node frame that blocks the cut', {
   timeout: 120000,
 }, async t => {
-  const { host, start, works } = await setup(t);
+  const { host, start, stuck, works } = await setup(t);
   const b = await start('b');
   const a = await start('a');
   await typeAndSubmit(a, '/spin immediate 15000');
-  const reply = await eventually('stuck', async () => {
-    const reply = await host.cut('a');
-    return reply.idle ? undefined : reply;
-  });
+  await stuck('a');
+  const reply = await host.cut('a');
   assert.match(reply.stuck, /stuck under processImmediate \(node:internal\/timers:\d+\)/);
   assert.match(host.stderr(), /could not cut off session a: it is stuck under processImmediate .*; leaving it stuck/);
   // Once the loop ends by itself, both sessions carry on.
@@ -147,14 +174,12 @@ test('cut-off: a session stuck in an immediate is left stuck, naming the Node fr
 test('cut-off: a session stuck under host code is left stuck, naming the host frame', {
   timeout: 120000,
 }, async t => {
-  const { host, start, works } = await setup(t);
+  const { host, start, stuck, works } = await setup(t);
   const b = await start('b');
   const a = await start('a');
   await typeAndSubmit(a, '/spin listener 15000');
-  const reply = await eventually('stuck', async () => {
-    const reply = await host.cut('a');
-    return reply.idle ? undefined : reply;
-  });
+  await stuck('a');
+  const reply = await host.cut('a');
   assert.match(reply.stuck, /stuck under \S+ \(\S+\/host\/shared-host\.mjs:\d+\)/);
   await works(b, 'after');
   assert.equal((await a.request('status')).ok, true);
@@ -267,10 +292,16 @@ test('cut-off: a cut in a microtask keeps the shard while its mid-turn neighbour
   const { host, start, cutWhenStuck, works } = await setup(t, { LIGHT_TEST_CUT_PROGRESS_MS: '10000' });
   const b = await start('b');
   await typeAndSubmit(b, 'fixture park moving');
-  await b.slot.waitForProviderEvent(event => event.type === 'request', 'parked', { ms: 20000 });
+  await b.slot.waitForProviderEvent(event => event.type === 'parked', 'parked', { ms: 20000 });
   const a = await start('a');
   await typeAndSubmit(a, '/spin microtask');
   assert.deepEqual(await cutWhenStuck('a'), { ok: true, cut: true });
+  // b moves on only once the host has noted it mid-turn, right after this line: released at the reply, b could
+  // finish its turn first on a loaded machine, and the host then rightly judges no neighbour at all.
+  await eventually('retiring', () => /retiring: the cut-off emptied the microtask queue/.test(host.stderr()), {
+    ms: 10000,
+    diagnostic: host.stderr,
+  });
   b.slot.release('moving');
   await b.slot.waitForProviderEvent(event => event.type === 'settled', 'moving settled', { ms: 20000 });
   // Judged PROGRESS_MS after the cut, about when b has settled: the rest is slack for a loaded machine.
