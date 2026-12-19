@@ -6,6 +6,7 @@ mod shard;
 
 use crate::config::{self, NapSettings};
 use crate::daemons;
+use crate::idle::Idle;
 use crate::wire::{self, Decoder};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use host::{Claim, Control, Host, Launch, Model, Prepared, Report};
@@ -226,49 +227,49 @@ impl NapPolicy {
 /// How many times a session's quiet period may double after it woke with nothing to show for it.
 const MAX_STRAY_DOUBLINGS: u32 = 4;
 
+/// The nap decision for one session: [`Idle`] says when it has been quiet long enough, this adds the policy, the
+/// wake backoff and the retry delay after a refusal. The quiet period counts what [`Idle`] counts as activity, so a
+/// status line redrawn on a timer does not hold a nap off.
 struct AutoNap {
     policy: NapPolicy,
-    /// When the renderer should nap, if it is to.
-    due: Option<Instant>,
+    idle: Idle,
     /// Wakes in a row that the host reported as a render request with no agent work or dialog behind it, and no
     /// typing since: each one doubles the quiet period, so an extension that redraws on a timer settles to
     /// a nap every few minutes at most, not one a minute.
     strays: u32,
-    /// Where the last chunk of output left off in an escape sequence, so a sequence split across reads still hides.
-    parse: Escape,
-}
-
-/// Where the scan for visible output stands: Pi's redraws arrive as escape sequences that may span reads.
-#[derive(Clone, Copy, PartialEq)]
-enum Escape {
-    Text,
-    /// After ESC.
-    Esc,
-    /// Inside CSI (`ESC [`), until its final byte.
-    Csi,
-    /// Inside a string (OSC, DCS, ...), until BEL or ST.
-    Str,
-    /// After ESC inside a string: `\` ends it.
-    StrEsc,
+    /// Not before this, after the host deferred or refused a nap.
+    retry_at: Option<Instant>,
 }
 
 impl AutoNap {
     fn new(policy: NapPolicy, now: Instant) -> Self {
         let mut auto = Self {
             policy,
-            due: None,
+            idle: Idle::new(now, policy.quiet),
             strays: 0,
-            parse: Escape::Text,
+            retry_at: None,
         };
         auto.activity(now);
         auto
     }
 
+    /// When the renderer should nap, if it is to: never while napping is off or something is running.
+    fn due(&self) -> Option<Instant> {
+        let due = self.policy.enabled.then(|| self.idle.due()).flatten()?;
+        Some(self.retry_at.map_or(due, |retry| due.max(retry)))
+    }
+
+    /// Something that counts as activity happened, and the quiet period starts over, backed off by the strays.
     fn activity(&mut self, now: Instant) {
-        self.due = self
-            .policy
-            .enabled
-            .then(|| now + self.policy.quiet * (1 << self.strays.min(MAX_STRAY_DOUBLINGS)));
+        self.idle
+            .set_threshold(self.policy.quiet * (1 << self.strays.min(MAX_STRAY_DOUBLINGS)));
+        self.idle.input(now);
+        self.retry_at = None;
+    }
+
+    /// A nap was asked for: ask again no sooner than the retry delay, whatever the host says.
+    fn asked(&mut self, now: Instant) {
+        self.retry_at = Some(now + self.policy.retry);
     }
 
     /// Takes a reloaded policy for a session that is already running, timing from now.
@@ -283,44 +284,11 @@ impl AutoNap {
         self.activity(now);
     }
 
-    /// Whether `bytes` put anything on screen: text, not just escape sequences and control characters. Pi redraws
-    /// the status line and widgets without changing a cell (synchronized-output begin and end, a cursor move, hide
-    /// cursor), and an extension that sets its status on a timer makes that redraw every second; that is not activity.
-    fn visible(&mut self, bytes: &[u8]) -> bool {
-        let mut visible = false;
-        for &byte in bytes {
-            self.parse = match (self.parse, byte) {
-                (Escape::Text, 0x1b) => Escape::Esc,
-                (Escape::Text, 0x00..=0x1f | 0x7f) => Escape::Text,
-                (Escape::Text, _) => {
-                    visible = true;
-                    Escape::Text
-                }
-                (Escape::Esc, b'[') => Escape::Csi,
-                (Escape::Esc, b']' | b'P' | b'X' | b'^' | b'_') => Escape::Str,
-                (Escape::Esc, 0x1b) => Escape::Esc,
-                // Two-byte sequences (ESC 7, ESC M, ...) and intermediates are not text either.
-                (Escape::Esc, _) => Escape::Text,
-                (Escape::Csi, 0x40..=0x7e) => Escape::Text,
-                (Escape::Csi, 0x1b) => Escape::Esc,
-                (Escape::Csi, _) => Escape::Csi,
-                (Escape::Str, 0x07) => Escape::Text,
-                (Escape::Str, 0x1b) => Escape::StrEsc,
-                (Escape::Str, _) => Escape::Str,
-                (Escape::StrEsc, b'\\') => Escape::Text,
-                (Escape::StrEsc, _) => Escape::Str,
-            };
-        }
-        visible
-    }
-
     /// Pi wrote `bytes` to the terminal. Text means the pane is not quiet. Pi redraws its working spinner every 80 ms
     /// for the whole turn, so a silent tool call still counts; the host refuses a nap while the agent is busy besides
     /// (an extension's static working indicator stops that redraw). A redraw that shows nothing new does not count.
     fn output(&mut self, now: Instant, bytes: &[u8]) {
-        if self.visible(bytes) {
-            self.activity(now);
-        }
+        self.idle.output(now, bytes);
     }
 
     /// A napped host woke itself because Pi asked to draw; `stray` when nothing but a bare render request was behind it.
@@ -345,7 +313,7 @@ mod auto_nap_tests {
     fn a_session_naps_once_it_has_been_quiet_for_the_quiet_period() {
         let start = Instant::now();
         let auto = AutoNap::new(POLICY, start);
-        assert_eq!(auto.due, Some(start + POLICY.quiet));
+        assert_eq!(auto.due(), Some(start + POLICY.quiet));
     }
 
     #[test]
@@ -356,8 +324,11 @@ mod auto_nap_tests {
         for second in 1..=600 {
             let now = start + Duration::from_secs(second);
             auto.output(now, b"text");
-            assert_eq!(auto.due, Some(now + POLICY.quiet));
-            assert!(auto.due.is_some_and(|due| now < due), "due after {second} s of output");
+            assert_eq!(auto.due(), Some(now + POLICY.quiet));
+            assert!(
+                auto.due().is_some_and(|due| now < due),
+                "due after {second} s of output"
+            );
         }
     }
 
@@ -367,7 +338,7 @@ mod auto_nap_tests {
         let mut auto = AutoNap::new(POLICY, start);
         let later = start + Duration::from_secs(40);
         auto.typed(later);
-        assert_eq!(auto.due, Some(later + POLICY.quiet));
+        assert_eq!(auto.due(), Some(later + POLICY.quiet));
     }
 
     #[test]
@@ -378,11 +349,11 @@ mod auto_nap_tests {
             ..POLICY
         };
         let mut auto = AutoNap::new(off, start);
-        assert_eq!(auto.due, None);
+        assert_eq!(auto.due(), None);
         auto.output(start, b"text");
         auto.typed(start);
         auto.woke(true, start);
-        assert_eq!(auto.due, None);
+        assert_eq!(auto.due(), None);
     }
 
     #[test]
@@ -395,18 +366,18 @@ mod auto_nap_tests {
             ..POLICY
         };
         auto.set_policy(quick, later);
-        assert_eq!(auto.due, Some(later + quick.quiet));
+        assert_eq!(auto.due(), Some(later + quick.quiet));
         let off = NapPolicy {
             enabled: false,
             ..quick
         };
         auto.set_policy(off, later);
-        assert_eq!(auto.due, None, "disabling clears the pending nap");
+        assert_eq!(auto.due(), None, "disabling clears the pending nap");
         auto.set_policy(quick, later);
-        assert_eq!(auto.due, Some(later + quick.quiet), "enabling re-arms from now");
+        assert_eq!(auto.due(), Some(later + quick.quiet), "enabling re-arms from now");
         auto.set_policy(POLICY, later);
         assert_eq!(
-            auto.due,
+            auto.due(),
             Some(later + POLICY.quiet),
             "a longer quiet period applies at once"
         );
@@ -423,43 +394,38 @@ mod auto_nap_tests {
             now += expected;
             auto.woke(true, now);
             expected = POLICY.quiet * (1 << strays.min(MAX_STRAY_DOUBLINGS));
-            assert_eq!(auto.due, Some(now + expected), "after {strays} stray wakes");
+            assert_eq!(auto.due(), Some(now + expected), "after {strays} stray wakes");
         }
         assert_eq!(expected, POLICY.quiet * 16, "the backoff stops doubling");
         // The wake's own redraw reaches the pane as output, which is not typing.
         auto.output(now, b"text");
-        assert_eq!(auto.due, Some(now + expected));
+        assert_eq!(auto.due(), Some(now + expected));
         auto.typed(now);
-        assert_eq!(auto.due, Some(now + POLICY.quiet), "typing ends the backoff");
+        assert_eq!(auto.due(), Some(now + POLICY.quiet), "typing ends the backoff");
     }
 
     #[test]
-    fn a_redraw_that_shows_nothing_does_not_keep_a_session_awake() {
+    fn a_status_line_redrawn_every_second_does_not_keep_a_session_awake() {
         let start = Instant::now();
         let mut auto = AutoNap::new(POLICY, start);
-        // What Pi writes each time an extension sets its status to the same text.
         for second in 1..=600 {
-            auto.output(start + Duration::from_secs(second), b"\x1b[?2026h\x1b[26;1H\x1b[?25l\x1b[?2026l");
+            auto.output(
+                start + Duration::from_secs(second),
+                b"\x1b[?2026h\x1b[26;1H\x1b[?25l\x1b[?2026l",
+            );
         }
-        assert_eq!(auto.due, Some(start + POLICY.quiet), "a redraw with no text is not activity");
-        // Sequences with a payload and no text are not either.
-        auto.output(start + Duration::from_secs(5), b"\x1b]0;title\x07\x1b]8;;http://x\x1b\\\r\n\x1b7\x1b8");
-        assert_eq!(auto.due, Some(start + POLICY.quiet));
+        assert_eq!(auto.due(), Some(start + POLICY.quiet));
     }
 
     #[test]
-    fn text_is_activity_even_when_an_escape_sequence_is_split_across_reads() {
+    fn a_nap_that_was_asked_for_waits_for_the_retry_delay_and_activity_ends_the_wait() {
         let start = Instant::now();
         let mut auto = AutoNap::new(POLICY, start);
-        let later = start + Duration::from_secs(30);
-        auto.output(later, b"\x1b[3");
-        auto.output(later, b"8;5;1m");
-        assert_eq!(auto.due, Some(start + POLICY.quiet), "the rest of a split sequence is not text");
-        auto.output(later, b"\x1b[?2026h\x1b[1mhello");
-        assert_eq!(auto.due, Some(later + POLICY.quiet), "text after a sequence counts");
-        let now = later + Duration::from_secs(1);
-        auto.output(now, "\u{2713}".as_bytes());
-        assert_eq!(auto.due, Some(now + POLICY.quiet), "multibyte text counts");
+        let due = start + POLICY.quiet;
+        auto.asked(due);
+        assert_eq!(auto.due(), Some(due + POLICY.retry));
+        auto.typed(due + Duration::from_secs(1));
+        assert_eq!(auto.due(), Some(due + Duration::from_secs(1) + POLICY.quiet));
     }
 
     #[test]
@@ -468,9 +434,9 @@ mod auto_nap_tests {
         let mut auto = AutoNap::new(POLICY, start);
         auto.woke(true, start);
         auto.woke(true, start);
-        assert_eq!(auto.due, Some(start + POLICY.quiet * 4));
+        assert_eq!(auto.due(), Some(start + POLICY.quiet * 4));
         auto.woke(false, start);
-        assert_eq!(auto.due, Some(start + POLICY.quiet), "real work resets the backoff");
+        assert_eq!(auto.due(), Some(start + POLICY.quiet), "real work resets the backoff");
     }
 }
 
@@ -605,8 +571,8 @@ impl Session {
         }
         let now = Instant::now();
         let auto = &mut self.auto_nap;
-        if self.report.renderer != "napped" && self.input.is_empty() && auto.due.is_some_and(|due| now >= due) {
-            auto.due = Some(now + auto.policy.retry);
+        if self.report.renderer != "napped" && self.input.is_empty() && auto.due().is_some_and(|due| now >= due) {
+            auto.asked(now);
             let _ = self.start(None, Action::Nap, "nap");
         }
     }

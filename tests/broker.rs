@@ -3991,3 +3991,33 @@ fn a_shard_crash_is_logged_for_each_session() {
     let text = log.wait_for("restarted: its host exited with status 137");
     assert!(text.contains(&id), "{text}");
 }
+
+/// An extension that sets its status every second makes Pi redraw without changing what is on screen; that is no
+/// reason to stay awake. The session naps once it is quiet, and the nap holds while the extension keeps ticking.
+fn real_pi_with_a_status_ticker_naps(model: &str, variable: &str, script: &str) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let host = root.join(script);
+    let env = [(variable, host.to_str().unwrap()), ("LIGHT_NAP_IDLE_MS", "4000")];
+    let daemon = Daemon::start_with(model, &env);
+    let ticker = root.join("tests/fixtures/status-ticker-extension.mjs");
+    let (_dir, _conn, id, _) = real_pi_with(&daemon, &["--extension", ticker.to_str().unwrap()]);
+    until("the nap despite the status ticks", || {
+        renderer(&daemon, &id) == "napped"
+    });
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(
+        renderer(&daemon, &id),
+        "napped",
+        "ticks that show nothing do not wake it"
+    );
+}
+
+#[test]
+fn real_worker_host_naps_while_an_extension_sets_its_status_every_second() {
+    real_pi_with_a_status_ticker_naps("worker", "LIGHT_WORKER_HOST", "host/worker-host.mjs");
+}
+
+#[test]
+fn real_shared_host_naps_while_an_extension_sets_its_status_every_second() {
+    real_pi_with_a_status_ticker_naps("shared", "LIGHT_SHARED_HOST", "host/shared-host.mjs");
+}
