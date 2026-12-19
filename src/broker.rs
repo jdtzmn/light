@@ -42,11 +42,13 @@ const OUTPUT_LIMIT: usize = 1024 * 1024;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a session gets to quit gracefully before lightd kills it.
 pub const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
-/// How often a forced quit asks a shared shard to cut its session off, and for how long (Broker::cut_again).
 /// How often an awake session's state is asked of its host, so `light ls` does not show an activity that changed
-/// since the last reply (a turn that started or ended, an error). A session with no state yet is asked sooner.
+/// since the last reply (a turn that started or ended, an error). A new session with no state yet is asked sooner,
+/// but only for REPORT_FIRST_FOR: a host that never answers is not asked four times a second for good.
 const REPORT_POLL: Duration = Duration::from_secs(2);
 const REPORT_FIRST: Duration = Duration::from_millis(250);
+const REPORT_FIRST_FOR: Duration = Duration::from_secs(10);
+/// How often a forced quit asks a shared shard to cut its session off, and for how long (Broker::cut_again).
 const CUT_RETRY: Duration = Duration::from_secs(1);
 const CUT_FOR: Duration = Duration::from_secs(60);
 /// Why lightd reopened a session in another host, for that host to show it (host/light-host.mjs, host/shared-host.mjs).
@@ -547,7 +549,7 @@ impl Session {
         if matches!(self.report.renderer.as_str(), "napped" | "exited") {
             return;
         }
-        let every = if self.report.activity == "unknown" {
+        let every = if self.report.activity == "unknown" && self.started.elapsed() < REPORT_FIRST_FOR {
             REPORT_FIRST
         } else {
             REPORT_POLL
