@@ -24,6 +24,37 @@ import { TS, cacheHit, cachePath, readHit, transformToCache } from './transform.
 const ESM_SYNTAX =
   /(?:[\s;]|^)(?:import[\s\w*,{}]*from|import\s*["'*{]|export\b\s*(?:[*{]|default|class|type|function|const|var|let|async function)|import\.meta\b)/m;
 
+// What is on disk decides what runs (#170): every cache below that holds a file's source, or what was made of it,
+// holds it with the file's stamp, and gives it back only while the file still has that stamp. A stamp is the file's
+// inode, size and modification and change times (ns), read once per load epoch: Light starts one as a session
+// begins to load its extensions, or loads them again on /reload, so a batch of loads sees one view of the disk and
+// pays one stat per file, while the next batch sees whatever an update put there since. The per-file facts (type,
+// format) and vm-loader.mjs's resolutions last one epoch. Code stays shared across sessions: a file that did not
+// change keeps its one compiled function; one that did gets a new one, and the old one lives on only in the sessions
+// that ran it.
+let stamps = new Map(); // file -> stamp, this epoch
+const epochListeners = [];
+export function stampOf(file) {
+  let stamp = stamps.get(file);
+  if (stamp === undefined) {
+    try {
+      const s = fs.statSync(file, { bigint: true });
+      stamp = `${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`;
+    } catch {
+      stamp = 'missing';
+    }
+    stamps.set(file, stamp);
+  }
+  return stamp;
+}
+export function newEpoch() {
+  stamps = new Map();
+  typeCache.clear();
+  formats.clear();
+  for (const listener of epochListeners) listener();
+}
+export const onEpoch = listener => epochListeners.push(listener);
+
 const typeCache = new Map(); // dir -> package.json type
 function packageType(dir) {
   if (typeCache.has(dir)) return typeCache.get(dir);
@@ -40,19 +71,20 @@ function packageType(dir) {
   return type;
 }
 
-const sources = new Map();
+const sources = new Map(); // file -> { stamp, text }
 export function readSource(file) {
-  let text = sources.get(file);
-  if (text === undefined) {
-    text = fs.readFileSync(file, 'utf8');
-    sources.set(file, text);
+  const stamp = stampOf(file);
+  let source = sources.get(file);
+  if (source?.stamp !== stamp) {
+    source = { stamp, text: fs.readFileSync(file, 'utf8') };
+    sources.set(file, source);
   }
-  return text;
+  return source.text;
 }
 
 // JSON: parsed once; each session gets its own objects and arrays (modules may mutate them) over the same strings,
 // which are immutable, so a 5 MiB string value (pi-hashline-edit-pro anchor-table.json) is not copied per session.
-const jsonValues = new Map();
+const jsonValues = new Map(); // file -> { stamp, value }
 const copyJson = value =>
   Array.isArray(value)
     ? value.map(copyJson)
@@ -60,16 +92,19 @@ const copyJson = value =>
       ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, copyJson(v)]))
       : value;
 export function jsonFor(file) {
-  if (!jsonValues.has(file)) {
-    jsonValues.set(file, JSON.parse(readSource(file)));
+  const stamp = stampOf(file);
+  let json = jsonValues.get(file);
+  if (json?.stamp !== stamp) {
+    json = { stamp, value: JSON.parse(readSource(file)) };
+    jsonValues.set(file, json);
     sources.delete(file);
   }
-  return copyJson(jsonValues.get(file));
+  return copyJson(json.value);
 }
 
 // 'json' | 'node' | 'esm' | 'cjs'; native: Node itself would load it as ESM (.mjs, type:module .js), which decides
 // how it sees CommonJS dependencies (Node's interop, not babel's).
-const formats = new Map();
+const formats = new Map(); // file -> format, this epoch
 export function formatOf(file) {
   let f = formats.get(file);
   if (f) return f;
@@ -339,7 +374,7 @@ function requestTransform(file, source, priority) {
 
 // Queues the transform of `file` ahead of its import, unless the cache holds it. -> whether it missed.
 export function prefetch(file, source) {
-  if (failures >= MAX_FAILURES || compiled.has(`async\0${file}`)) return false;
+  if (failures >= MAX_FAILURES || isCompiled(file, 'async')) return false;
   const request = requestTransform(file, source, 'prefetch');
   // Remembers a failure a load could not recover from, so the load fails without running it again.
   request.reply?.then(reply => reply.fatal && reply.prefetch && failedPrefetches.set(request.cached, reply.failed));
@@ -347,7 +382,10 @@ export function prefetch(file, source) {
 }
 
 export function compiling(file) {
-  if (failures >= MAX_FAILURES || compiled.has(`async\0${file}`)) return;
+  if (failures >= MAX_FAILURES || isCompiled(file, 'async')) return;
+  // The stamp of the source transformed: should the file change while the transform runs, the code compiled from it
+  // is the old file's, and the next compile of the new one makes its own.
+  const stamp = stampOf(file);
   const source = readSource(file);
   const { hit, reply } = requestTransform(file, source);
   if (hit) return;
@@ -355,9 +393,9 @@ export function compiling(file) {
   const site = stackHere(compiling);
   return reply.then(async reply => {
     const written = entry(file, reply, site);
-    if (compiled.has(`async\0${file}`)) return; // another importer's
-    const code = written ? fs.readFileSync(written, 'utf8') : transformToCache(file, readSource(file), true).code;
-    compile(file, 'async', code);
+    if (isCompiled(file, 'async', stamp)) return; // another importer's
+    const code = written ? fs.readFileSync(written, 'utf8') : transformToCache(file, source, true).code;
+    compile(file, 'async', code, stamp);
     await new Promise(resolve => setImmediate(resolve));
   });
 }
@@ -370,12 +408,15 @@ export function setDynamicImport(fn) {
 }
 
 // mode: 'async' (ESM imported), 'sync' (ESM required), 'cjs'. Returns outer(...NAMES values) -> module function
-// (exports, require, module, __filename, __dirname, jitiImport, jitiESMResolve).
-const compiled = new Map();
-export function compile(file, mode, transformed) {
+// (exports, require, module, __filename, __dirname, jitiImport, jitiESMResolve). `transformed` is code made from the
+// file as it was at `stamp`.
+const compiled = new Map(); // `${mode}\0${file}` -> { stamp, outer }
+const isCompiled = (file, mode, stamp = stampOf(file)) => compiled.get(`${mode}\0${file}`)?.stamp === stamp;
+export function compile(file, mode, transformed, stamp = stampOf(file)) {
   const key = `${mode}\0${file}`;
-  let outer = compiled.get(key);
-  if (outer) return outer;
+  const hit = compiled.get(key);
+  if (hit?.stamp === stamp) return hit.outer;
+  let outer;
   let code = transformed ?? readSource(file);
   if (mode !== 'cjs' && transformed === undefined) code = transform(file, code, mode === 'async');
   if (code.startsWith('#!')) code = `//${code}`;
@@ -396,7 +437,7 @@ export function compile(file, mode, transformed) {
     outer = moduleWrapper(file, source, importModuleDynamically);
   }
   outer ??= script.runInThisContext();
-  compiled.set(key, outer);
+  compiled.set(key, { stamp, outer });
   // The script keeps its source for Function.prototype.toString; JSON text stays for per-session parses.
   sources.delete(file);
   return outer;
