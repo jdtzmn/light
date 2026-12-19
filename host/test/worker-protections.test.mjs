@@ -55,6 +55,7 @@ for (const [mode, expected] of [
     await typeAndSubmit(victim, `/crash ${mode}`);
     const exit = await victim.waitForExit({ ms: 30000 });
     assert.equal(exit.exitCode, expected);
+    if (mode === 'throw') assert.match(exit.reason, /^uncaught error: .*fixture crash/);
     assert.ok(alive(host.pid), 'host died');
     assert.equal((await neighbour.request('status')).renderer, 'awake');
     await typeAndSubmit(neighbour, 'fixture fast N1');

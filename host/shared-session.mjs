@@ -9,6 +9,7 @@ import { trackExtensionEvents } from './quit-watch.mjs';
 import { relaunchArgs } from './relaunch.mjs';
 import { SessionClaims, installClaims } from './session-claim.mjs';
 import { disableSuspend } from './session-shims.mjs';
+import { installEndReason } from './end-reason.mjs';
 
 const dist = new URL('./', import.meta.resolve('@earendil-works/pi-coding-agent'));
 
@@ -24,6 +25,10 @@ export default async function setup(als) {
 
   disableSuspend(InteractiveMode);
   trackExtensionEvents(pi.ExtensionRunner);
+  installEndReason(InteractiveMode, reason => {
+    const state = als.getStore();
+    if (state) state.endReason = reason;
+  });
   const checked = installClaims(pi, () => als.getStore()?.controller?.claims);
   const init = InteractiveMode.prototype.init;
   InteractiveMode.prototype.init = async function (...args) {
@@ -83,6 +88,9 @@ export default async function setup(als) {
     state.controller.progress = state.progress;
     state.controller.warn = state.warn;
     state.controller.log = state.log;
+    state.controller.ended = reason => {
+      state.endReason = reason;
+    };
     if (state.notice) state.controller.notices.push(state.notice);
     live.add(state);
     setupCli();

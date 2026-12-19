@@ -26,7 +26,11 @@ function events(socket) {
     lines.push(...parts.filter(Boolean).map(line => JSON.parse(line)));
   });
   stream.on('error', () => {});
-  return { log: () => lines.flatMap(line => (line.log ? [line.log] : [])).join('\n'), close: () => stream.destroy() };
+  return {
+    log: () => lines.flatMap(line => (line.log ? [line.log] : [])).join('\n'),
+    end: () => lines.find(line => line.end)?.end,
+    close: () => stream.destroy(),
+  };
 }
 
 // One host model: start a session, read its status, its exit code and what the host logged about it.
@@ -54,6 +58,8 @@ async function model(name, t) {
           status: () => live.request('status'),
           exit: async () => (await live.tty.waitForExit(START)).exitCode,
           log: stream.log,
+          // The reason lightd logs with the ended session (#179): its events stream says it before the host exits.
+          reason: stream.end,
         };
       },
     };
@@ -69,6 +75,8 @@ async function model(name, t) {
         status: () => host.call({ op: 'status', session: id }),
         exit: async () => (await tty.waitForExit(START)).exitCode,
         log: () => host.stderr(),
+        // The reason lightd logs with the ended session (#179): the exit report says it.
+        reason: () => tty.waitForExit(START).then(exit => exit.reason),
       };
     },
   };
@@ -126,7 +134,9 @@ for (const name of ['shared', 'worker', 'dedicated']) {
     const line = new RegExp(
       `Pi's quit did not finish in 1s: the agent run never settled after its abort, waiting on agent_end in ${fixture('hang-agent-end')}; ending it`,
     );
+    const why = new RegExp(`^${line.source.replace(/; ending it$/, '')}$`);
     await eventually('the log line', async () => line.test(session.log()), { ms: 10000, diagnostic: session.log });
+    await eventually('the end reason', async () => why.test((await session.reason()) ?? ''), { ms: 10000 });
     await hinted(session.tty);
   });
 
@@ -168,7 +178,9 @@ for (const name of ['shared', 'worker', 'dedicated']) {
     const line = new RegExp(
       `\\^C while Pi quit: session_shutdown never returned, waiting on session_shutdown in one of [^;]*${fixture('hang-shutdown')}; ending it`,
     );
+    const why = new RegExp(`^${line.source.replace(/; ending it$/, '')}$`);
     await eventually('the log line', async () => line.test(session.log()), { ms: 10000, diagnostic: session.log });
+    await eventually('the end reason', async () => why.test((await session.reason()) ?? ''), { ms: 10000 });
     const forced = await hinted(session.tty);
 
     // The same session again, without the extension that hangs: its clean quit prints the same hint.

@@ -123,7 +123,9 @@ test('demotion: an extension that hangs while it loads is cut off after LOAD_STU
   const { host, spawn, start } = await setup(t, { LIGHT_TEST_STUCK_MS: '1000' });
   const b = await start('b');
   const a = await spawn('a', { LIGHT_TEST_SPIN_LOAD: '60000' });
-  assert.deepEqual(await a.waitForExit({ ms: 30000 }), { ok: true, exitCode: 1 });
+  const exit = await a.waitForExit({ ms: 30000 });
+  assert.equal(exit.exitCode, 1);
+  assert.match(exit.reason, /^light ended this session: .*spin\.mjs hung while loading \(stuck for 4 s\)$/);
   assert.match(a.screen().rows.join(''), /light ended this session: \S*spin\.mjs hung while loading \(stuck for 4 s\)/);
   assert.match(host.stderr(), /cut off session a, stuck in extension \S*spin\.mjs/);
   assert.deepEqual(a.moves, []);

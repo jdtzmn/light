@@ -59,8 +59,9 @@ export class HostController {
   quitWatch = undefined;
   // The code the session exits with when Light ended a quit that hung; the hosts' exit paths read it.
   exitCode = undefined;
-  // Why, in that case: the phase it hung in and the extensions that may hold it, for a log line on the session's end.
-  endReason = undefined;
+  // Why, in that case: the phase it hung in and the extensions that may hold it, for lightd's line on the session's end
+  // (end-reason.mjs). The dedicated host says it on its events stream; the shard hosts put it in their exit report.
+  ended = reason => this.emit({ end: reason });
 
   // Agent events and extension loads seen, so a host can tell a session that is moving from one that is stuck; and
   // the tool calls running and model requests in flight (a turn's until its reply ends, or a compaction's), which may
@@ -202,7 +203,7 @@ export class HostController {
     // and Pi's resume hint, written next on the same line, would wrap.
     process.stderr.write(`\r\nlight: ${reason}; ending it\r\n`);
     this.exitCode = code;
-    this.endReason = reason;
+    this.ended(reason);
     watch.release();
     setTimeout(() => watch.closed || process.exit(code), QUIT_TIMEOUT).unref?.();
   }

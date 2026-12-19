@@ -97,7 +97,8 @@ with env:
   (`stopped`/`quitting` once Pi's own quit has begun, which the host ends past `QUIT_TIMEOUT` or on ^C).
   `{op:"events"}` stays open until the host exits and streams NDJSON lines with one top-level key: the broker opens
   it as soon as the host listens and reads `{claim}` (see above), `{progress:{index,name}}` while Pi loads extensions,
-  `{warning}` (logged once by `lightd`) and `{log}` (logged each time, such as a hung quit the host ended).
+  `{warning}` (logged once by `lightd`), `{log}` (logged each time, such as a hung quit the host ended) and `{end}`
+  (why the session is about to end, which `lightd` logs with it: a lost terminal, a crash, a quit the host ended).
 - Broker strips all client-supplied `LIGHT_*` and `OSC7577_TOKEN` from the create env.
 - Fixture env names: `PI_TEST_CONTROL`, `PI_TEST_DIALOG` (`answer|abort|timeout`), `PI_TEST_DIALOG_MS` (fixture also accepts `LIGHT_TEST_*` aliases for direct runs).
 

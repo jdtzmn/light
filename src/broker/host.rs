@@ -552,6 +552,10 @@ pub(super) fn warn(line: &Value) -> bool {
 pub(super) struct Events {
     pub steps: Receiver<Step>,
     pub claims: Receiver<Claim>,
+    /// Reasons the host gave for its exit (`{"end": reason}`), before it exits.
+    pub ends: Receiver<String>,
+    /// Disconnected once the events thread has read everything the host wrote before it exited.
+    pub done: Receiver<()>,
     _session: Sender<()>,
 }
 
@@ -560,8 +564,12 @@ pub(super) fn events(path: PathBuf) -> io::Result<Events> {
     const START_TIMEOUT: Duration = Duration::from_secs(60);
     let (sender, claims) = mpsc::channel();
     let (steps, progress) = mpsc::channel();
+    let (ends, end_reasons) = mpsc::channel();
+    let (done, events_done) = mpsc::channel::<()>();
     let (session, ended) = mpsc::channel::<()>();
     thread::Builder::new().name("light-host-events".into()).spawn(move || {
+        // Dropped when the thread ends, so a waiter hears that everything the host wrote has been read.
+        let _done = done;
         let deadline = Instant::now() + START_TIMEOUT;
         let stream = loop {
             match UnixStream::connect(&path) {
@@ -600,6 +608,9 @@ pub(super) fn events(path: PathBuf) -> io::Result<Events> {
                 // Only a client watching the start wants these.
                 let _ = steps.send(step);
             }
+            if let Some(reason) = line["end"].as_str() {
+                let _ = ends.send(reason.to_owned());
+            }
             warn(&line);
             // Something about this session alone, such as a quit Light had to end (host/controller.mjs).
             if let Some(log) = line["log"].as_str() {
@@ -610,6 +621,8 @@ pub(super) fn events(path: PathBuf) -> io::Result<Events> {
     Ok(Events {
         steps: progress,
         claims,
+        ends: end_reasons,
+        done: events_done,
         _session: session,
     })
 }
