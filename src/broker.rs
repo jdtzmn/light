@@ -857,23 +857,35 @@ fn raise_open_files() -> io::Result<()> {
 
 /// Empties the log `light` sends lightd's stderr to, once this lightd owns the socket: every starter
 /// appends, so one that loses a race to start cannot wipe the winner's lines. Returns whether stderr is that
-/// log, which a daemon `light` started has as its stderr and a hand-started one does not.
+/// log opened to append, as `light` opens it for a daemon it starts, so cap_log may cut it. A hand-started lightd
+/// does not have it, and one started with `2> log` writes at its own offset, which a cut would leave past the end.
 fn restart_log(log: &Path) -> bool {
+    if !fs::metadata(log).is_ok_and(|log| stderr_is(&log)) {
+        return false;
+    }
+    let appends = unsafe { libc::fcntl(libc::STDERR_FILENO, libc::F_GETFL) };
+    let _ = io::stderr()
+        .as_fd()
+        .try_clone_to_owned()
+        .map(|fd| fs::File::from(fd).set_len(0));
+    appends != -1 && appends & libc::O_APPEND != 0
+}
+
+/// Whether lightd's stderr is the file `log` describes.
+fn stderr_is(log: &fs::Metadata) -> bool {
     let Ok(stderr) = io::stderr().as_fd().try_clone_to_owned().map(fs::File::from) else {
         return false;
     };
-    if let (Ok(ours), Ok(log)) = (stderr.metadata(), fs::metadata(log))
-        && (ours.dev(), ours.ino()) == (log.dev(), log.ino())
-    {
-        let _ = stderr.set_len(0);
-        return true;
-    }
-    false
+    stderr
+        .metadata()
+        .is_ok_and(|ours| (ours.dev(), ours.ino()) == (log.dev(), log.ino()))
 }
 
 /// Drops the oldest half of lightd's log once it is over `limit`, keeping whole lines. Shards and hosts inherit
 /// the log as their stderr, so it is cut in place: their appends go on at the new end.
 fn cap_log(log: &Path, limit: u64) {
+    // Opened apart from stderr, whose appends would ignore the seeks a cut makes; and only while it is stderr, so a
+    // log replaced under lightd is not cut for it.
     let Ok(mut file) = fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -882,6 +894,9 @@ fn cap_log(log: &Path, limit: u64) {
     else {
         return;
     };
+    if !file.metadata().is_ok_and(|log| stderr_is(&log)) {
+        return;
+    }
     if trim_log(&mut file, limit) {
         eprintln!("lightd: log was over {limit} bytes; dropped its oldest lines");
     }
@@ -904,7 +919,18 @@ fn trim_log(file: &mut fs::File, limit: u64) -> bool {
     // Begin at a line boundary, so the kept log starts with a whole line.
     let start = tail.iter().position(|&byte| byte == b'\n').map_or(0, |at| at + 1);
     let kept = &tail[start..];
-    file.seek(SeekFrom::Start(0)).is_ok() && file.write_all(kept).is_ok() && file.set_len(kept.len() as u64).is_ok()
+    if file.seek(SeekFrom::Start(0)).is_err() || file.write_all(kept).is_err() {
+        return false;
+    }
+    // Lines shards and hosts appended during the cut are past the old end; they are moved down too. Only what lands
+    // between reading them and the cut is lost.
+    let mut late = Vec::new();
+    if file.seek(SeekFrom::Start(metadata.len())).is_err() || file.read_to_end(&mut late).is_err() {
+        late.clear();
+    }
+    file.seek(SeekFrom::Start(kept.len() as u64)).is_ok()
+        && file.write_all(&late).is_ok()
+        && file.set_len((kept.len() + late.len()) as u64).is_ok()
 }
 
 #[derive(Clone, Copy)]
