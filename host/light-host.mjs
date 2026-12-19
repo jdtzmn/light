@@ -21,6 +21,8 @@ if (control) {
   // Same chunk as the CLI's main, so wrapping its prototype sees the instance main() creates.
   const pi = await import(`${bundle}index.js`);
   const { InteractiveMode } = pi;
+  const { installEndReason } = await import('./end-reason.mjs');
+  installEndReason(InteractiveMode, reason => controller.emit({ end: reason }));
   if (!patched()) controller.warning = PATCHES.bundleLoadExtensionModule.warning;
   warnOnReload(InteractiveMode);
   // Set by lightd, which reads the claims on the events stream; Pi's own children do not inherit it.

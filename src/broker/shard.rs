@@ -341,8 +341,12 @@ fn handshake(control: &Path, id: &str, request: &Value, deadline: Instant, model
                     (Some(session), Ok(args)) => Event::Relaunch(session.into(), args),
                     _ => continue,
                 },
-                (_, Some(code)) => Event::Exit(code as i32, value["moved"] == true),
-                _ => Event::Exit(1, false),
+                (_, Some(code)) => Event::Exit(
+                    code as i32,
+                    value["moved"] == true,
+                    value["reason"].as_str().map(str::to_owned),
+                ),
+                _ => Event::Exit(1, false, None),
             };
             if sender.send(event).is_err() {
                 break;
@@ -357,6 +361,7 @@ fn handshake(control: &Path, id: &str, request: &Value, deadline: Instant, model
         claims: Vec::new(),
         moving: None,
         exit: None,
+        reason: None,
         left: false,
     })
 }
@@ -392,7 +397,8 @@ enum Event {
     Claim(host::Claim),
     Move(Move),
     /// The exit code, and whether the session ended for the move it asked for.
-    Exit(i32, bool),
+    /// The exit code, whether the session ended for the move it asked for, and the host's reason if it gave one.
+    Exit(i32, bool, Option<String>),
 }
 
 /// One session in a shard: its terminal connection and what its host reported about it.
@@ -409,6 +415,8 @@ pub(super) struct Remote {
     exit: Option<i32>,
     /// It ended for the move it asked for (lightd ended it, or a cut-off did), not by itself.
     pub left: bool,
+    /// Why the host said the session ended, if it said.
+    pub reason: Option<String>,
 }
 
 impl Remote {
@@ -419,7 +427,10 @@ impl Remote {
                 Ok(Event::Relaunch(session, args)) => self.relaunch = Some((session, args)),
                 Ok(Event::Claim(claim)) => self.claims.push(claim),
                 Ok(Event::Move(message)) => self.moving = Some(message),
-                Ok(Event::Exit(code, left)) => (self.exit, self.left) = (Some(code), left),
+                Ok(Event::Exit(code, left, reason)) => {
+                    self.reason = reason;
+                    (self.exit, self.left) = (Some(code), left);
+                }
                 // A lost wait means the shard died; its sessions are relaunched, not exited.
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
             }

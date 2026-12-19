@@ -44,6 +44,7 @@ const server = net.createServer(socket => {
       events.add(socket);
       socket.on('close', () => events.delete(socket));
       socket.write(backlog.splice(0).join(''));
+      announce();
       return;
     }
     if (op === 'claimed') verdicts.get(message.serial)?.(message.owner);
@@ -74,11 +75,18 @@ const server = net.createServer(socket => {
     if (op === 'quit' && !process.env.STUB_IGNORE_QUIT) socket.on('close', () => process.exit(0));
   });
 });
+// Like Pi's host, which waits for lightd's events stream before it loads Pi, say ready once it is open.
+let announced = false;
+const announce = () => {
+  if (announced || events.size === 0) return;
+  announced = true;
+  say(`ready ${size()} argv=${JSON.stringify(argv)}`);
+};
 server.listen(control, async () => {
   const file = argv.indexOf('--session');
   if (file !== -1 && (await claim(argv[file + 1], true))) process.exit(0);
   process.stdin.setRawMode(true);
-  if (!process.env.STUB_PROGRESS) say(`ready ${size()} argv=${JSON.stringify(argv)}`);
+  if (!process.env.STUB_PROGRESS) announce();
 });
 
 process.stdout.on('resize', () => say(size()));
@@ -92,8 +100,16 @@ process.stdin.on('data', chunk => {
     }
     const [command, arg, reason] = line.split(' ');
     line = '';
-    if (command === 'exit') process.exit(Number(arg));
-    else if (command === 'burst') {
+    if (command === 'exit') {
+      const code = Number(arg);
+      const reason = process.env.STUB_END_REASON;
+      if (!reason || events.size === 0) process.exit(code);
+      else {
+        let left = events.size;
+        for (const socket of events)
+          socket.write(`${JSON.stringify({ end: reason })}\n`, () => --left || process.exit(code));
+      }
+    } else if (command === 'burst') {
       process.stdout.write(`${'x'.repeat(Number(arg))}\n<burst-end>\n`);
       process.exit(0);
     } else if (command === 'late') {

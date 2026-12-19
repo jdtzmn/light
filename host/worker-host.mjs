@@ -70,6 +70,7 @@ function spawnSession({ session, args = [], cwd, env = process.env, columns = 80
     warning: undefined,
     waiters: new Set(),
     claims: [],
+    endReason: undefined,
   };
   sessions.set(session, state);
   // Like a PTY, stdout and stderr share the one terminal.
@@ -81,6 +82,10 @@ function spawnSession({ session, args = [], cwd, env = process.env, columns = 80
       return;
     }
     if (message.type === 'claim') return claim(state, message.claim);
+    if (message.type === 'end') {
+      state.endReason = message.reason;
+      return;
+    }
     if (message.type === 'warning') {
       // lightd logs it once, however many sessions and shards say it.
       state.warning = message.message;
@@ -98,13 +103,19 @@ function spawnSession({ session, args = [], cwd, env = process.env, columns = 80
     state.replies.delete(message.id);
   });
   // Like a process on a PTY, an uncaught error reaches the terminal before the session ends.
-  worker.on('error', error => output(state, `${error?.stack ?? error}\n`));
+  worker.on('error', error => {
+    output(state, `${error?.stack ?? error}\n`);
+    state.endReason ??= `uncaught error: ${String(error?.stack ?? error).split('\n')[0]}`;
+  });
   worker.on('exit', code => {
     state.exitCode = code;
     for (const resolve of state.replies.values())
       resolve({ ok: false, renderer: 'exited', activity: 'idle', reason: 'session exited' });
     state.client?.end();
-    for (const socket of state.waiters) socket.end(`${JSON.stringify({ ok: true, exitCode: code })}\n`);
+    for (const socket of state.waiters)
+      socket.end(
+        `${JSON.stringify({ ok: true, exitCode: code, ...(state.endReason && { reason: state.endReason }) })}\n`,
+      );
     sessions.delete(session);
   });
   return { ok: true, session, threadId: worker.threadId };

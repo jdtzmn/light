@@ -60,6 +60,10 @@ watchNativeLoads([fileURLToPath(new URL('./', import.meta.url)), fileURLToPath(n
 const patched = installBundleImporter(file => controller.loading(file));
 const pi = await import(`${bundle}index.js`);
 const { InteractiveMode, SessionManager, parseArgs } = pi;
+{
+  const { installEndReason } = await import('./end-reason.mjs');
+  installEndReason(InteractiveMode, reason => parentPort.postMessage({ type: 'end', reason }));
+}
 if (!patched()) parentPort.postMessage({ type: 'warning', message: PATCHES.bundleLoadExtensionModule.warning });
 disableSuspend(InteractiveMode);
 warnOnReload(InteractiveMode);

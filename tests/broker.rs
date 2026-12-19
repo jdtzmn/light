@@ -1426,6 +1426,11 @@ all_hosts!(
     a_client_coming_back_wakes_a_napped_session,
     a_session_that_wakes_itself_is_logged_and_naps_again,
     client_disconnect_ends_the_session,
+    ended_session_is_logged,
+    pi_quit_is_logged,
+    light_kill_is_logged,
+    a_forced_kill_is_logged,
+    a_hosts_reason_for_ending_is_logged,
     light_hangup_ends_the_session,
     light_killed_ends_the_session,
     oversized_frame_is_rejected_and_broker_keeps_serving,
@@ -3848,4 +3853,141 @@ fn light_reload_applies_what_a_fresh_launch_would_start_and_reports_it() {
     );
     assert_eq!(daemon.light_text(&["reload"]), "lightd: settings unchanged\n");
     assert_eq!(model_of(&daemon, &id), "worker");
+}
+
+/// lightd's stderr as it is written, for checking its log lines.
+struct Log {
+    stderr: std::process::ChildStderr,
+    buffer: Vec<u8>,
+}
+
+impl Log {
+    fn new(daemon: &mut Daemon) -> Self {
+        let stderr = daemon.child.as_mut().unwrap().stderr.take().unwrap();
+        unsafe { libc::fcntl(stderr.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
+        Self {
+            stderr,
+            buffer: Vec::new(),
+        }
+    }
+
+    fn text(&mut self) -> String {
+        let _ = self.stderr.read_to_end(&mut self.buffer);
+        String::from_utf8_lossy(&self.buffer).into_owned()
+    }
+
+    fn wait_for(&mut self, needle: &str) -> String {
+        let deadline = Instant::now() + WAIT;
+        while Instant::now() < deadline {
+            let text = self.text();
+            if text.contains(needle) {
+                return text;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("lightd's log never said {needle:?}:\n{}", self.text());
+    }
+}
+
+/// Every ended session gets one lightd.log line naming its number, Light ID, cwd and why it ended.
+fn ended_session_is_logged(model: &str) {
+    let mut daemon = Daemon::start(model);
+    let mut log = Log::new(&mut daemon);
+    let (conn, id, _) = daemon.create(&[], json!({}), 80, 24);
+    let number = daemon.list()[0]["number"].as_u64().unwrap();
+    drop(conn);
+    let text = log.wait_for("ended: client disconnected");
+    let cwd = daemon.dir.canonicalize().unwrap();
+    let line = text
+        .lines()
+        .find(|line| line.contains(&id) && line.contains("ended:"))
+        .unwrap_or_else(|| panic!("no ended line for {id} in:\n{text}"));
+    assert!(line.starts_with(&format!("lightd: session {number} ({id}, ")), "{line}");
+    assert!(line.contains(&cwd.display().to_string()), "{line}");
+    assert!(line.ends_with("ended: client disconnected"), "{line}");
+}
+
+/// `/quit`, Ctrl+D and the like end with status 0 that lightd did not ask for.
+fn pi_quit_is_logged(model: &str) {
+    let mut daemon = Daemon::start(model);
+    let mut log = Log::new(&mut daemon);
+    let (mut conn, id, _) = daemon.create(&[], json!({}), 80, 24);
+    conn.input("exit 0\r");
+    assert_eq!(conn.next_control(), json!({"op":"exit", "code":0}));
+    let text = log.wait_for("ended: Pi quit");
+    assert!(text.contains(&id), "{text}");
+}
+
+/// `light kill` ends the session through Pi, and lightd.log says so.
+fn light_kill_is_logged(model: &str) {
+    let mut daemon = Daemon::start(model);
+    let mut log = Log::new(&mut daemon);
+    let (_conn, id, _) = daemon.create(&[], json!({}), 80, 24);
+    assert_eq!(daemon.light(&["kill", &id])["forced"], false);
+    let text = log.wait_for("ended: light kill");
+    let line = text
+        .lines()
+        .find(|line| line.contains(&id) && line.contains("ended:"))
+        .unwrap();
+    assert!(line.ends_with("ended: light kill"), "{line}");
+}
+
+/// A session that ignores the quit is forced after the quit deadline, and the line says so.
+fn a_forced_kill_is_logged(model: &str) {
+    let mut daemon = Daemon::start(model);
+    let mut log = Log::new(&mut daemon);
+    let (mut conn, id, _) = daemon.create(&[], json!({"STUB_IGNORE_QUIT":"1"}), 80, 24);
+    assert_eq!(daemon.light(&["kill", &id])["forced"], true);
+    assert_eq!(conn.next_control()["op"], "exit");
+    let text = log.wait_for("ended: light kill; forced after 5 s");
+    assert!(text.contains(&id), "{text}");
+}
+
+/// The reason the host gives for its exit (Pi's terminal-lost path, a crash) is part of the line.
+fn a_hosts_reason_for_ending_is_logged(model: &str) {
+    let mut daemon = Daemon::start(model);
+    let mut log = Log::new(&mut daemon);
+    let (mut conn, id, _) = daemon.create(&[], json!({"STUB_END_REASON":"terminal lost (EPIPE)"}), 80, 24);
+    conn.input("exit 129\r");
+    assert_eq!(conn.next_control(), json!({"op":"exit", "code":129}));
+    let text = log.wait_for("ended: terminal lost (EPIPE)");
+    let line = text
+        .lines()
+        .find(|line| line.contains(&id) && line.contains("ended:"))
+        .unwrap();
+    assert!(line.ends_with("ended: terminal lost (EPIPE)"), "{line}");
+}
+
+/// A session moved to its own process is logged as moved, not as ended, and ends only when it later exits.
+#[test]
+fn moving_a_session_is_logged_as_moved_not_ended() {
+    let mut daemon = Daemon::start("shared");
+    let mut log = Log::new(&mut daemon);
+    let (mut conn, id, _) = daemon.create(&[], json!({}), 90, 30);
+    conn.input("remember\r");
+    conn.output_until(b"echo:remember");
+    conn.input("move testing\r");
+    grant_of(&mut conn, &id);
+    conn.output_until(br#"argv=["#);
+    let text = log.wait_for("moved: light moved this session to its own process: testing");
+    assert!(text.contains(&id), "{text}");
+    assert!(!text.contains("ended:"), "{text}");
+    conn.input("exit 4\r");
+    let text = log.wait_for("ended: exited with status 4");
+    assert_eq!(text.matches("ended:").count(), 1, "{text}");
+}
+
+/// A shard crash is logged for each session it takes down; one that reopens says it restarted.
+#[test]
+fn a_shard_crash_is_logged_for_each_session() {
+    let mut daemon = Daemon::start("shared");
+    let mut log = Log::new(&mut daemon);
+    let (mut conn, id, shard) = daemon.create(&[], json!({}), 80, 24);
+    conn.input("remember\r");
+    conn.output_until(b"echo:remember");
+    unsafe { libc::kill(shard as libc::pid_t, libc::SIGKILL) };
+    grant_of(&mut conn, &id);
+    conn.output_until(b"ready ");
+    let text = log.wait_for("restarted: its host exited with status 137");
+    assert!(text.contains(&id), "{text}");
 }

@@ -8,6 +8,7 @@ import { shardCollector } from './idle-collect.mjs';
 import { relaunchArgs } from './relaunch.mjs';
 import { SessionClaims, installClaims } from './session-claim.mjs';
 import { disableSuspend } from './session-shims.mjs';
+import { installEndReason } from './end-reason.mjs';
 
 const dist = new URL('./', import.meta.resolve('@earendil-works/pi-coding-agent'));
 
@@ -22,6 +23,10 @@ export default async function setup(als) {
   const live = new Set();
 
   disableSuspend(InteractiveMode);
+  installEndReason(InteractiveMode, reason => {
+    const state = als.getStore();
+    if (state) state.endReason = reason;
+  });
   const checked = installClaims(pi, () => als.getStore()?.controller?.claims);
   const init = InteractiveMode.prototype.init;
   InteractiveMode.prototype.init = async function (...args) {
