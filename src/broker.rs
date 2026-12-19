@@ -1329,7 +1329,13 @@ impl Broker {
         shard: Option<ShardId>,
     ) -> io::Result<(Control, Term)> {
         let shard = match shard {
-            Some(shard) => shard,
+            Some(shard) => {
+                // A worker shard loads each session's code from disk as it spawns it; a shared one has it loaded.
+                if self.host.model == Model::Worker {
+                    self.host.present(&self.host.script)?;
+                }
+                shard
+            }
             None => {
                 let shard = self.next_id();
                 self.shards.insert(
@@ -1366,7 +1372,10 @@ impl Broker {
     fn start_spare(&mut self) -> io::Result<()> {
         let shard = self.next_id();
         let spare = Shard::start(&self.host, self.runtime.0.join(format!("w{shard:x}"))).inspect_err(|error| {
-            eprintln!("lightd: spare shard did not start: {error}");
+            // `Host::present` has logged why.
+            if !host::removed(error) {
+                eprintln!("lightd: spare shard did not start: {error}");
+            }
         })?;
         self.shards.insert(shard, spare);
         Ok(())
@@ -2303,9 +2312,16 @@ impl Broker {
                 continue;
             };
             let (id, launch) = (session.id.clone(), session.launch.clone());
-            let Ok((control, term)) = self.host_session(slot, &id, &launch, &args, target) else {
-                self.finish(slot, code);
-                continue;
+            let (control, term) = match self.host_session(slot, &id, &launch, &args, target) {
+                Ok(placed) => placed,
+                Err(error) => {
+                    if let Some(writer) = self.sessions[&slot].writer {
+                        let line = format!("light: could not restart this session: {error}\r\n");
+                        self.output(writer, line.as_bytes());
+                    }
+                    self.finish(slot, code);
+                    continue;
+                }
             };
             target = match term {
                 Term::Shard { shard, .. } | Term::Starting { shard, .. } => Some(shard),

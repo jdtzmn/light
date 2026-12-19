@@ -77,6 +77,26 @@ pub(super) struct Host {
     pub heap_mb: Option<u64>,
     /// This release's installed directory, held for as long as lightd runs (see `hold_release`).
     _release: Option<fs::File>,
+    /// lightd's log says once that the host files are gone (see `present`).
+    gone: AtomicBool,
+}
+
+/// The files a host starts from were removed under this lightd, as `brew upgrade` deletes the release a running
+/// lightd started from: a host started now would fail to load them.
+#[derive(Debug)]
+struct Removed(String);
+
+impl std::fmt::Display for Removed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Removed {}
+
+/// Whether `error` is `Host::present` finding the host files gone.
+pub(super) fn removed(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|inner| inner.is::<Removed>())
 }
 
 impl Host {
@@ -167,6 +187,7 @@ impl Host {
             per_shard,
             heap_mb,
             _release: None,
+            gone: AtomicBool::new(false),
         })
     }
 
@@ -200,8 +221,29 @@ impl Host {
         })
     }
 
+    /// Fails, before a host is started from `script`, when it or Node is gone, saying how to get past this lightd. A
+    /// host started from a removed file would only print Node's raw "Cannot find module" trace. Hosts already
+    /// running keep their loaded code, so their sessions run on.
+    pub fn present(&self, script: &Path) -> io::Result<()> {
+        let (missing, what) = if !self.node.exists() {
+            (self.node.as_path(), format!("Node at {}", self.node.display()))
+        } else if !script.exists() {
+            (script, format!("Light {}", crate::release()))
+        } else {
+            return Ok(());
+        };
+        if !self.gone.swap(true, Ordering::Relaxed) {
+            eprintln!(
+                "lightd: {} is gone; new hosts cannot start, so new sessions, moves and crash relaunches fail until this lightd exits",
+                missing.display()
+            );
+        }
+        Err(io::Error::new(io::ErrorKind::NotFound, Removed(gone_message(&what))))
+    }
+
     /// The dedicated host for one session, to run on its own PTY.
     pub fn command(&self, launch: &Prepared, argv: &[String], control: &Path) -> io::Result<Command> {
+        self.present(&self.dedicated)?;
         SocketAddr::from_pathname(control)?;
         let mut command = Command::new(&self.node);
         command
@@ -227,6 +269,14 @@ pub fn pi_command() -> io::Result<Command> {
         command.env_remove(key);
     }
     Ok(command)
+}
+
+/// Why no host can start once `what` (this release, or its Node) was removed under lightd, worded as `light` words a
+/// lightd from another release: the `light` installed now runs its own lightd.
+fn gone_message(what: &str) -> String {
+    format!(
+        "{what} was removed (upgraded?) while this lightd ran; `light -r` resumes sessions with the Light installed now, and `pkill -x lightd` stops this lightd (its sessions quit as with /quit)"
+    )
 }
 
 fn node() -> io::Result<PathBuf> {

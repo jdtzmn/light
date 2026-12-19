@@ -3170,6 +3170,144 @@ fn cli_client_follows_a_crash_relaunch() {
     assert_eq!(finish(client).status.code(), Some(6));
 }
 
+/// lightd running copies of the stub hosts in `<dir>/keg`, which the test removes as `brew upgrade` removes the keg of
+/// the release a running lightd started from (#144). The copies load host/ through a symlink, as a keg's would.
+fn keg_daemon(model: &str) -> (Daemon, PathBuf) {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dir = Daemon::dir(0o700);
+    let keg = dir.join("keg");
+    let fixtures = keg.join("tests/fixtures");
+    fs::create_dir_all(&fixtures).unwrap();
+    for name in [
+        "stub-host.mjs",
+        "stub-shard.mjs",
+        "stub-session.mjs",
+        "stub-shared.mjs",
+        "stub-shared-session.mjs",
+    ] {
+        fs::copy(source.join("tests/fixtures").join(name), fixtures.join(name)).unwrap();
+    }
+    std::os::unix::fs::symlink(source.join("host"), keg.join("host")).unwrap();
+    let mut command = Daemon::command(&dir, model);
+    command
+        .env("LIGHT_PI_HOST", fixtures.join("stub-host.mjs"))
+        .env("LIGHT_WORKER_HOST", fixtures.join("stub-shard.mjs"))
+        .env("LIGHT_SHARED_HOST", fixtures.join("stub-shared.mjs"));
+    (Daemon::launch(dir, model, command), keg)
+}
+
+/// What a session that cannot start, move or relaunch says once its release's files are gone.
+fn says_the_release_was_removed(output: &[u8], what: &str) {
+    let output = String::from_utf8_lossy(output);
+    let message = format!(
+        "light: could not {what}: Light {RELEASE} was removed (upgraded?) while this lightd ran; `light -r` resumes sessions with the Light installed now, and `pkill -x lightd` stops this lightd (its sessions quit as with /quit)\r\n"
+    );
+    assert!(output.contains(&message), "{output}");
+    assert!(
+        !output.contains("Cannot find module") && !output.contains("MODULE_NOT_FOUND"),
+        "{output}"
+    );
+}
+
+/// A session that ends on removed release files, waiting for its message and exit.
+fn ended_on_removed_release(conn: &mut Conn, what: &str) {
+    let output = conn.output_until(b"(its sessions quit as with /quit)\r\n");
+    says_the_release_was_removed(&output, what);
+    assert_eq!(conn.next_control()["op"], "exit");
+}
+
+/// Every way lightd starts a host fails with a message saying how to get past it, never Node's raw trace, once the
+/// release it started from is removed; running sessions run on, and those that end resume in the new release's lightd.
+fn removed_release(model: &str) {
+    let (mut daemon, keg) = keg_daemon(model);
+    let mut stderr = daemon.child.as_mut().unwrap().stderr.take().unwrap();
+    unsafe { libc::fcntl(stderr.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
+    let file = |name: &str| daemon.dir.join(name).to_str().unwrap().to_owned();
+    let (first, second) = (file("first.jsonl"), file("second.jsonl"));
+    let (mut running, _, host) = daemon.create(&["--session", &first], json!({}), 80, 24);
+    running.input("remember\r");
+    running.output_until(b"echo:remember");
+
+    fs::remove_dir_all(&keg).unwrap();
+    running.input("still\r");
+    running.output_until(b"echo:still");
+
+    // A new session: a running shared shard has Pi loaded and takes it; any other needs files that are gone.
+    let mut other = daemon.connect();
+    other.send(
+        json!({"op":"create", "cwd":daemon.dir.canonicalize().unwrap(), "env":{},
+        "argv":["--session", &second], "cols":80, "rows":24}),
+    );
+    let reply = other.next();
+    let mut resumed = vec![first.clone()];
+    if model != "shared" {
+        assert_eq!(reply["op"], "error", "{reply}");
+        let message = format!("light: {}\r\n", reply["message"].as_str().unwrap());
+        says_the_release_was_removed(message.as_bytes(), "launch Pi host");
+    }
+    match model {
+        // A dedicated host that dies ends its session; nothing relaunches it.
+        "dedicated" => resumed.clear(),
+        "worker" => {
+            // A crash relaunch needs a new shard.
+            unsafe { libc::kill(host as libc::pid_t, libc::SIGKILL) };
+            ended_on_removed_release(&mut running, "restart this session");
+        }
+        _ => {
+            assert_eq!(reply["op"], "grant", "{reply}");
+            other.epoch = reply["epoch"].as_u64().unwrap();
+            assert_eq!(reply["hostPid"].as_u64(), Some(host));
+            other.output_until(b"ready ");
+            other.input("kept\r");
+            other.output_until(b"echo:kept");
+            // A move needs the dedicated host's files.
+            running.input("move testing\r");
+            ended_on_removed_release(&mut running, "move this session to its own process");
+            // A crash relaunch needs a new shard.
+            unsafe { libc::kill(host as libc::pid_t, libc::SIGKILL) };
+            ended_on_removed_release(&mut other, "restart this session");
+            resumed.push(second.clone());
+        }
+    }
+
+    // lightd's log says why once, however many hosts did not start.
+    let mut log = Vec::new();
+    let _ = stderr.read_to_end(&mut log);
+    let log = String::from_utf8_lossy(&log);
+    assert_eq!(log.matches("is gone; new hosts cannot start").count(), 1, "{log}");
+    assert!(
+        !log.contains("Cannot find module") && !log.contains("spare shard did not start"),
+        "{log}"
+    );
+
+    // The new release's lightd resumes what ended (`light -r` picks the file; the stubs take it as --session).
+    let new = daemon.beside("9.9.9", model);
+    for (file, line) in resumed.iter().zip(["remember", "kept"]) {
+        let mut conn = new.connect();
+        conn.send(json!({"op":"create", "cwd":new.dir.canonicalize().unwrap(), "env":{},
+            "argv":["--session", file], "cols":80, "rows":24}));
+        let grant = conn.next();
+        assert_eq!(grant["op"], "grant", "{grant}");
+        conn.epoch = grant["epoch"].as_u64().unwrap();
+        conn.output_until(format!(r#"history ["{line}""#).as_bytes());
+    }
+}
+
+#[test]
+fn a_dedicated_lightd_whose_release_was_removed_says_so() {
+    removed_release("dedicated");
+}
+
+#[test]
+fn a_worker_lightd_whose_release_was_removed_says_so() {
+    removed_release("worker");
+}
+
+#[test]
+fn a_shared_lightd_whose_release_was_removed_says_so() {
+    removed_release("shared");
+}
+
 /// Makes `fd` the child's `target`. dup2 onto itself is a no-op that leaves FD_CLOEXEC set, so the
 /// child would lose the descriptor whenever the test's socket happens to already be `target`.
 fn inherit(fd: RawFd, target: RawFd) -> libc::c_int {

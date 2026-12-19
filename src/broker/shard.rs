@@ -63,6 +63,7 @@ pub(super) struct Shard {
 
 impl Shard {
     pub fn start(host: &Host, control: PathBuf) -> io::Result<Self> {
+        host.present(&host.script)?;
         SocketAddr::from_pathname(&control)?;
         let mut command = Command::new(&host.node);
         // The shared host's extension isolation (host/isolate/index.mjs) needs these Node flags.
