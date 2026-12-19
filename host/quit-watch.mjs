@@ -22,6 +22,11 @@ function eventOf(method, args) {
 // ExtensionRunner class Pi exports: in the shared host a session's write to Pi's prototypes lands in a layer of its own
 // (isolate/session-layers.mjs). Returns whether the class could be wrapped; the deadline does not depend on it, only
 // the extension names in its log line do.
+//
+// The wrapper must leave no frame of its own on the stack of the handlers Pi calls: a shared host's cut-off checks
+// every frame between Pi's loop and an extension (host/shared-host.mjs) and refuses to terminate under one it does not
+// know. So Pi's own async method runs as a microtask's callback, bound: a bound function adds no frame, and the
+// microtask shows only Pi's emit, not this module.
 export function trackExtensionEvents(ExtensionRunner) {
   const prototype = ExtensionRunner?.prototype;
   if (typeof prototype?.emit !== 'function') return false;
@@ -29,10 +34,9 @@ export function trackExtensionEvents(ExtensionRunner) {
   tracked.add(prototype);
   for (const method of Object.getOwnPropertyNames(prototype)) {
     const emit = prototype[method];
-    if (!method.startsWith('emit') || typeof emit !== 'function') continue;
+    // Async emits only: emitError and emitUIPromptEvent are synchronous calls and stay as they are.
+    if (!method.startsWith('emit') || emit?.constructor?.name !== 'AsyncFunction') continue;
     prototype[method] = function (...args) {
-      const result = emit.apply(this, args);
-      if (typeof result?.then !== 'function') return result;
       const counts = inFlight.get(this) ?? new Map();
       inFlight.set(this, counts);
       const type = eventOf(method, args);
@@ -42,6 +46,7 @@ export function trackExtensionEvents(ExtensionRunner) {
         if (left > 0) counts.set(type, left);
         else counts.delete(type);
       };
+      const result = Promise.resolve().then(emit.bind(this, ...args));
       result.then(settled, settled);
       return result;
     };

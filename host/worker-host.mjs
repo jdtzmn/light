@@ -102,6 +102,8 @@ function spawnSession({ session, args = [], cwd, env = process.env, columns = 80
   worker.on('error', error => output(state, `${error?.stack ?? error}\n`));
   worker.on('exit', code => {
     state.exitCode = code;
+    // A quit Light ended itself exits with a code of its own (controller.mjs endQuit()): see stop().
+    if (code) forcedEnds++;
     for (const resolve of state.replies.values())
       resolve({ ok: false, renderer: 'exited', activity: 'idle', reason: 'session exited' });
     state.client?.end();
@@ -213,9 +215,13 @@ const server = createServer(socket => {
 });
 server.listen(control);
 let stopping = false;
+// Quits Light ended itself (controller.mjs endQuit()), which Pi did not get to finish: their extensions' children, which
+// share the group, are ended with the group as a kill's are.
+let forcedEnds = 0;
 async function stop() {
   if (stopping) return;
   stopping = true;
+  const forced = forcedEnds;
   server.close();
   const exited = [...sessions.values()].map(state => new Promise(resolve => state.worker.once('exit', resolve)));
   for (const state of sessions.values()) void forward(state, 'quit');
@@ -229,8 +235,14 @@ async function stop() {
     }, SHUTDOWN_TIMEOUT),
   );
   await Promise.race([Promise.all(exited), deadline]);
+  // A session's own quit that Light ended counts as one that outlasted the deadline: its untracked children would
+  // otherwise outlive the host. Ending the group ends whatever worker is still in it too, so no worker is terminated
+  // under a quit that is just finishing (a terminate racing a worker's own exit can leave the exit unreported).
+  if (late || forcedEnds > forced) {
+    endGroup();
+    process.exit(0);
+  }
   await Promise.all([...sessions.values()].map(state => state.worker.terminate()));
-  if (late) endGroup();
   process.exit(0);
 }
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, stop);

@@ -196,11 +196,11 @@ export class HostController {
     clearTimeout(watch.timer);
     process.stdin.off('data', watch.interrupt);
     process.stdin.off('pause', watch.resume);
-    const line = `${why}: ${describeQuitHang(this.mode)}; ending it`;
-    this.log(line);
-    process.stderr.write(`light: ${line}\n`);
+    const reason = `${why}: ${describeQuitHang(this.mode)}`;
+    this.log(`${reason}; ending it`);
+    process.stderr.write(`light: ${reason}; ending it\n`);
     this.exitCode = code;
-    this.endReason = line;
+    this.endReason = reason;
     watch.release();
     setTimeout(() => watch.closed || process.exit(code), QUIT_TIMEOUT).unref?.();
   }

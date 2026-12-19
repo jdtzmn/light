@@ -94,6 +94,13 @@ async function answered(session, slot) {
   await slot.waitForProviderEvent(event => event.type === 'completed', 'completed', START);
 }
 
+// The hint reaches the client's terminal on its own connection, which can trail the exit report.
+const hinted = tty =>
+  eventually('Pi to print its resume hint', () => resumeHint(tty.screen()), {
+    ms: 10000,
+    diagnostic: () => JSON.stringify(tty.screen().rows),
+  });
+
 const quitTwice = async tty => {
   tty.write('\x03');
   await sleep(100);
@@ -120,7 +127,7 @@ for (const name of ['shared', 'worker', 'dedicated']) {
       `Pi's quit did not finish in 1s: the agent run never settled after its abort, waiting on agent_end in ${fixture('hang-agent-end')}; ending it`,
     );
     await eventually('the log line', async () => line.test(session.log()), { ms: 10000, diagnostic: session.log });
-    assert.ok(resumeHint(session.tty.screen()), 'Pi printed its resume hint');
+    await hinted(session.tty);
   });
 
   test(`quit-hang/${name}: ^C ends a quit stuck on session_shutdown, with the hint a clean quit prints`, {
@@ -162,14 +169,13 @@ for (const name of ['shared', 'worker', 'dedicated']) {
       `\\^C while Pi quit: session_shutdown never returned, waiting on session_shutdown in one of [^;]*${fixture('hang-shutdown')}; ending it`,
     );
     await eventually('the log line', async () => line.test(session.log()), { ms: 10000, diagnostic: session.log });
-    const forced = resumeHint(session.tty.screen());
-    assert.ok(forced, `resume hint missing: ${JSON.stringify(session.tty.screen().rows)}`);
+    const forced = await hinted(session.tty);
 
     // The same session again, without the extension that hangs: its clean quit prints the same hint.
     const again = await host.start('clean', slot);
     await again.tty.waitForScreen('ready', screen => has(screen, 'FIXTURE-READY'), START);
     again.tty.write('\x04');
     assert.equal(await again.exit(), 0);
-    assert.equal(forced, resumeHint(again.tty.screen()));
+    assert.equal(forced, await hinted(again.tty));
   });
 }
