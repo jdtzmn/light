@@ -84,6 +84,8 @@ struct Client {
     /// The terminal device the client relays, as it said in its create.
     tty: Option<PathBuf>,
     closing: bool,
+    /// Why the connection closed, for the ended-session line lightd writes.
+    close_reason: Option<&'static str>,
     /// When the client last drained queued output (or the queue last became non-empty).
     progress: Instant,
 }
@@ -101,6 +103,7 @@ impl Client {
             attachment: None,
             tty: None,
             closing: false,
+            close_reason: None,
             progress: Instant::now(),
         }
     }
@@ -108,10 +111,14 @@ impl Client {
     fn send(&mut self, value: Value, epoch: Option<u64>) -> bool {
         let Ok(wire) = wire::encode(&value) else {
             self.closing = true;
+            self.close_reason.get_or_insert("could not encode a frame");
             return false;
         };
         if self.closing || self.queued + wire.len() > OUTPUT_LIMIT {
-            self.closing = true;
+            if !self.closing {
+                self.closing = true;
+                self.close_reason.get_or_insert("client stopped reading output");
+            }
             return false;
         }
         if self.out.is_empty() {
@@ -425,6 +432,8 @@ struct Quit {
     /// When to ask for the next cut-off, none once one is made or cannot be; and until when to keep asking.
     cut_at: Option<Instant>,
     cut_until: Option<Instant>,
+    /// Whether a cut-off of the session's stall was asked for.
+    cut_off: bool,
 }
 
 /// Where a session's Pi runs: its own host process on a PTY, or a worker in a shard. A session waits
@@ -493,6 +502,8 @@ struct Session {
     moving: Option<Move>,
     /// Why it was moved, once it runs in its own process.
     moved: Option<String>,
+    /// Why lightd ended the session, as lightd.log says; unset when the host or Pi ended it.
+    cause: Option<String>,
 }
 
 impl Session {
@@ -567,7 +578,10 @@ impl Session {
     }
 
     /// Quit the session through Pi, as `/quit` does, unless it is already closing.
-    fn end(&mut self) {
+    /// Quit the session through Pi, as `/quit` does, unless it is already closing; `why` is what
+    /// lightd.log says ended it.
+    fn end(&mut self, why: &str) {
+        self.cause.get_or_insert_with(|| why.to_owned());
         self.quit.get_or_insert(Quit {
             client: None,
             deadline: Instant::now() + QUIT_TIMEOUT,
@@ -576,7 +590,45 @@ impl Session {
             cut: None,
             cut_at: None,
             cut_until: None,
+            cut_off: false,
         });
+    }
+
+    /// Notes why the session is ending, if lightd has no reason yet.
+    fn note_end(&mut self, why: impl Into<String>) {
+        self.cause.get_or_insert_with(|| why.into());
+    }
+
+    /// How lightd.log names the session: its number, Light ID, Pi session ID and directory.
+    fn label(&self) -> String {
+        let mut parts = vec![self.id.clone()];
+        if let Some(pi) = self.pi_session_id() {
+            parts.push(format!("pi {pi}"));
+        }
+        parts.push(self.launch.cwd.display().to_string());
+        format!("session {} ({})", self.number, parts.join(", "))
+    }
+
+    /// The reason the host gave for its exit, if it gave one.
+    fn host_reason(&mut self) -> Option<String> {
+        match &mut self.term {
+            Term::Pty { events, .. } => {
+                let mut last = None;
+                while let Ok(reason) = events.ends.try_recv() {
+                    last = Some(reason);
+                }
+                // The host wrote its reason just before exiting; wait briefly for the events thread to read it.
+                if last.is_none() {
+                    let _ = events.done.recv_timeout(std::time::Duration::from_millis(500));
+                    while let Ok(reason) = events.ends.try_recv() {
+                        last = Some(reason);
+                    }
+                }
+                last
+            }
+            Term::Shard { remote, .. } => remote.reason.take(),
+            Term::Starting { .. } => None,
+        }
     }
 
     fn pid(&self) -> u32 {
@@ -680,6 +732,9 @@ impl Drop for Broker {
     /// However lightd ends (an error or a panic, as well as a stop), hosts still running sessions end them
     /// through Pi before any is killed: Pi's `!` commands have process groups of their own.
     fn drop(&mut self) {
+        for session in self.sessions.values() {
+            eprintln!("lightd: {} ended: lightd exited", session.label());
+        }
         let busy: Vec<ShardId> = self
             .shards
             .keys()
@@ -809,7 +864,7 @@ impl Broker {
             if stops != 0 && !self.stopping {
                 self.stopping = true;
                 for session in self.sessions.values_mut() {
-                    session.end();
+                    session.end("lightd stopping");
                 }
             }
             reserve::fill();
@@ -1012,6 +1067,7 @@ impl Broker {
                     client.send(json!({"op":"error","message":"invalid light frame"}), None);
                     let _ = client.flush();
                     client.closing = true;
+                    client.close_reason = Some("client sent an invalid frame");
                     return;
                 }
             }
@@ -1029,9 +1085,10 @@ impl Broker {
             let client = self.clients.remove(&id).unwrap();
             // A session lives as long as its terminal: losing the client ends it.
             if let Some((slot, _)) = client.attachment {
+                let why = client.close_reason.unwrap_or("client disconnected");
                 self.release(slot);
                 if let Some(session) = self.sessions.get_mut(&slot) {
-                    session.end();
+                    session.end(why);
                 }
             }
         }
@@ -1169,6 +1226,7 @@ impl Broker {
                 auto_nap: AutoNap::new(self.nap, Instant::now()),
                 moving: None,
                 moved: None,
+                cause: None,
             },
         );
         let epoch = self.grant(client, slot);
@@ -1434,9 +1492,14 @@ impl Broker {
             }
         }
         for (slot, error) in failed {
+            let message = launch_error(&error);
             if let Some(writer) = self.sessions[&slot].writer {
-                self.output(writer, format!("light: {}\r\n", launch_error(&error)).as_bytes());
+                self.output(writer, format!("light: {}\r\n", message).as_bytes());
             }
+            self.sessions
+                .get_mut(&slot)
+                .unwrap()
+                .note_end(format!("could not start its host: {message}"));
             self.finish(slot, 1);
         }
     }
@@ -1526,7 +1589,7 @@ impl Broker {
             }
             let decoded = STANDARD.decode(data).map_err(|_| "invalid base64 input")?;
             if decoded.len() + session.input.len() > INPUT_LIMIT {
-                session.end();
+                session.end("input queue exceeded");
                 self.release(slot);
                 return Err("input queue exceeded; session ended".into());
             }
@@ -1576,24 +1639,19 @@ impl Broker {
         let slot = self.target(client, frame)?;
         let session = self.sessions.get_mut(&slot).unwrap();
         // A move under way becomes this kill: the session ends instead of reopening.
+        // A move under way becomes this kill: the session ends instead of reopening.
         if session.moving.take().is_some()
             && let Some(quit) = session.quit.as_mut()
         {
+            session.cause = Some("light kill".into());
             quit.client = Some(client);
             return Ok(());
         }
         if session.quit.is_some() {
             return Err("session is already closing".into());
         }
-        session.quit = Some(Quit {
-            client: Some(client),
-            deadline: Instant::now() + QUIT_TIMEOUT,
-            requested: false,
-            forced: false,
-            cut: None,
-            cut_at: None,
-            cut_until: None,
-        });
+        session.end("light kill");
+        session.quit.as_mut().unwrap().client = Some(client);
         Ok(())
     }
 
@@ -1725,15 +1783,16 @@ impl Broker {
                     shard.retire();
                 }
                 // Only an open session with a file to reopen from moves; a closing one ends anyway.
+                // Only an open session with a file to reopen from moves; a closing one ends anyway.
                 if session.quit.is_none() && remote.resumable().is_some() {
                     session.moving = Some(to);
-                    session.end();
+                    session.end("moved to its own process");
                 } else if session.quit.is_none() {
                     eprintln!(
                         "lightd: cannot reopen session {}: it has no session file; it ends",
                         session.number
                     );
-                    session.end();
+                    session.end("no session file to reopen from");
                 }
             }
             // No Pi yet to quit gracefully.
@@ -1748,6 +1807,7 @@ impl Broker {
                         // A shared shard reads no kill while a stall holds it: cut the stall off if it is this session's.
                         quit.cut_at = (!force).then(Instant::now);
                         quit.cut_until = quit.cut_at.map(|at| at + CUT_FOR);
+                        quit.cut_off = true;
                         session.force();
                     }
                 } else if !quit.requested && session.work.is_none() {
@@ -1786,7 +1846,8 @@ impl Broker {
                     }
                     continue;
                 }
-                Err(_) => {
+                Err(error) => {
+                    session.note_end(format!("lost track of its host: {error}"));
                     self.finish(slot, 1);
                     continue;
                 }
@@ -1826,6 +1887,7 @@ impl Broker {
             return;
         }
         quit.cut_at = None;
+        quit.cut_off = true;
         quit.cut = shard.cut(&session.id);
     }
 
@@ -1993,7 +2055,9 @@ impl Broker {
         let holder = owner.as_ref().and_then(|(_, id)| self.local(id));
         let orphan = holder.filter(|&holder| self.orphaned(holder));
         let session = self.sessions.get_mut(&slot).unwrap();
-        let (number, id) = owner.map_or((None, None), |(number, id)| (Some(number), Some(id)));
+        let (number, id) = owner
+            .as_ref()
+            .map_or((None, None), |(number, id)| (Some(*number), Some(id.clone())));
         session
             .control
             .notify(json!({"op":"claimed","serial":claim.serial,"owner":{"number":number,"id":id}}));
@@ -2006,6 +2070,12 @@ impl Broker {
         };
         let size = session.launch.size;
         self.release(slot);
+        if let Some((number, _)) = &owner {
+            self.sessions
+                .get_mut(&slot)
+                .unwrap()
+                .note_end(format!("its session file is open in session {number}"));
+        }
         if let Some(holder) = orphan {
             self.take(writer.client, holder, size);
             let session = &self.sessions[&holder];
@@ -2102,6 +2172,32 @@ impl Broker {
             return;
         }
         let mut session = self.sessions.remove(&slot).unwrap();
+        let host = session.host_reason();
+        let caused = session.cause.is_some();
+        let mut reason = match (session.cause.take(), host) {
+            (Some(cause), Some(host)) if cause != host => format!("{cause}; {host}"),
+            (Some(cause), _) => cause,
+            (None, Some(host)) => host,
+            (None, None) => match code {
+                0 => "Pi quit".to_owned(),
+                129 => "terminal lost".to_owned(),
+                code if code > 128 => format!("killed by signal {}", code - 128),
+                code => format!("exited with status {code}"),
+            },
+        };
+        if let Some(quit) = &session.quit {
+            if quit.forced && !reason.contains("forced") && !reason.contains("ended after") {
+                reason += &format!("; forced after {} s", QUIT_TIMEOUT.as_secs());
+            }
+            if quit.cut_off {
+                reason += "; cut off";
+            }
+        }
+        if caused && code != 0 && !reason.contains("status") && !reason.contains("signal") && !reason.contains("forced")
+        {
+            reason += &format!(" (status {code})");
+        }
+        eprintln!("lightd: {} ended: {reason}", session.label());
         if let Some(work) = session.work.take()
             && let Some(id) = work.client
         {
@@ -2184,8 +2280,13 @@ impl Broker {
         }
         match placed {
             Ok(((control, term), model)) => {
-                eprintln!("lightd: session {}: {message}", session.number);
+                eprintln!(
+                    "lightd: {} {}: {message}",
+                    session.label(),
+                    if restart { "restarted" } else { "moved" }
+                );
                 session.quit = None;
+                session.cause = None;
                 session.moved = (!restart).then_some(message);
                 self.rehost(slot, control, term, model);
                 self.vacate(shard);
@@ -2198,6 +2299,7 @@ impl Broker {
                     "move this session to its own process"
                 };
                 let line = format!("light: could not {what}: {error}\r\n");
+                session.note_end(format!("could not {what}: {error}"));
                 self.output(writer, line.as_bytes());
                 false
             }
@@ -2280,6 +2382,7 @@ impl Broker {
             let session = self.sessions.get_mut(&slot).unwrap();
             // One the host was moving to its own process goes there now.
             if matches!(session.term, Term::Shard { .. }) && session.moving.is_some() {
+                session.note_end(format!("its host exited with status {code}"));
                 if !self.relocate(slot) {
                     self.finish(slot, code);
                 }
@@ -2297,6 +2400,7 @@ impl Broker {
                 } else {
                     format!("light: could not launch Pi host: {model} host did not start; see lightd-{release}.log\r\n")
                 };
+                session.note_end(format!("its host exited with status {code}"));
                 if let Some(writer) = session.writer {
                     self.output(writer, message.as_bytes());
                 }
@@ -2308,6 +2412,10 @@ impl Broker {
                 .filter(|_| !self.stopping && session.quit.is_none())
                 .map(<[String]>::to_vec);
             let Some(args) = args else {
+                self.sessions
+                    .get_mut(&slot)
+                    .unwrap()
+                    .note_end(format!("its host exited with status {code}"));
                 self.finish(slot, code);
                 continue;
             };
@@ -2319,6 +2427,10 @@ impl Broker {
                         let line = format!("light: could not restart this session: {error}\r\n");
                         self.output(writer, line.as_bytes());
                     }
+                    self.sessions
+                        .get_mut(&slot)
+                        .unwrap()
+                        .note_end(format!("could not restart it: {error}"));
                     self.finish(slot, code);
                     continue;
                 }
@@ -2329,6 +2441,10 @@ impl Broker {
             };
             // Relaunched with the settings now in force, not those of the host that died.
             self.rehost(slot, control, term, self.host.model);
+            eprintln!(
+                "lightd: {} restarted: its host exited with status {code}",
+                self.sessions[&slot].label()
+            );
         }
     }
 }

@@ -194,7 +194,7 @@ const crashed = error => {
   if (!session?.listeners) return hostStderr().write(`shared-host: ${error?.stack ?? error}\n`);
   if (session.ended) return;
   session.stderr.write(`${error?.stack ?? error}\n`);
-  finish(session, 1);
+  finish(session, 1, `uncaught error: ${String(error?.stack ?? error).split('\n')[0]}`);
 };
 process.on('uncaughtException', crashed);
 process.on('unhandledRejection', crashed);
@@ -528,6 +528,7 @@ function cutOff(state, { extension, at }, queueRan, auto) {
     const message = hungLoading(extension);
     hostLog(`session ${state.id}: ${message}`);
     output(state, `\r\n${message}\r\n`);
+    state.endReason = message;
   } else if (auto) {
     move(state, stuck(extension));
     state.leaving = state.announced;
@@ -587,6 +588,7 @@ function spawnSession({ session: id, args = [], cwd, env = hostEnv, columns = 80
     relaunch: undefined,
     step: undefined,
     ended: false,
+    endReason: undefined,
     done: new Promise(resolve => {
       resolveDone = resolve;
     }),
@@ -631,7 +633,7 @@ function spawnSession({ session: id, args = [], cwd, env = hostEnv, columns = 80
     } catch (error) {
       if (error instanceof SessionExit) return;
       state.stderr.write(`${error?.stack ?? error}\n`);
-      finish(state, 1);
+      finish(state, 1, `uncaught error: ${String(error?.stack ?? error).split('\n')[0]}`);
     }
   });
   return { ok: true, session: id, pid: process.pid };
@@ -712,7 +714,7 @@ function close(state) {
 
 // The session's process.exit, or the host ending it. Its streams go quiet rather than ending, so late
 // writes from code still unwinding cannot raise stream errors.
-function finish(state, code) {
+function finish(state, code, reason = state.endReason) {
   if (state.ended) return;
   state.ended = true;
   guarded(() => {
@@ -747,21 +749,21 @@ function finish(state, code) {
     // Before the exit report, so lightd knows not to place the next session here by the time it hears of this one.
     retireIfDue();
     state.client?.end();
-    const report = { ok: true, exitCode: code, ...(state.leaving && { moved: true }) };
+    const report = { ok: true, exitCode: code, ...(reason && { reason }), ...(state.leaving && { moved: true }) };
     for (const socket of state.waiters) socket.end(`${JSON.stringify(report)}\n`);
     state.resolveDone(code);
   });
 }
 
 // Without Pi's shutdown: stop its terminal and agent, then drop it.
-function kill(state) {
+function kill(state, reason) {
   if (state.ended) return;
   guarded(() => {
     try {
       als.run(state, () => state.handle?.kill?.());
     } catch {}
   });
-  finish(state, 1);
+  finish(state, 1, reason);
 }
 
 async function handle(request, socket) {
