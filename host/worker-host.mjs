@@ -35,6 +35,9 @@ const resourceLimits = { maxOldGenerationSizeMb: Number(process.env.LIGHT_WORKER
 // On SIGTERM or SIGHUP each session gets Pi's own quit (session_shutdown runs) before this deadline.
 const SHUTDOWN_TIMEOUT = 5000;
 const sessions = new Map();
+// The host's stderr is lightd's. Once lightd is gone its reader is too, and a write that fails with EPIPE must not
+// crash the host mid-shutdown, before it has ended its sessions and their process group (shared-host.mjs does this too).
+process.stderr.on('error', () => {});
 
 // A session's report for lightd.log (stderr is lightd's), once per distinct text however many sessions say it.
 const logged = new Set();
