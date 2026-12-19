@@ -91,6 +91,17 @@ export class HostController {
         return result;
       };
     }
+    // A footer status set while napped does not wake: an extension may re-set its status every second, and each wake
+    // rebuilds the transcript to show what the pane already shows. The status is in the footer when the pane next wakes.
+    const status = mode.setExtensionStatus.bind(mode);
+    mode.setExtensionStatus = (key, text) => {
+      this.statusOnly = this.renderer === 'napped';
+      try {
+        return status(key, text);
+      } finally {
+        this.statusOnly = false;
+      }
+    };
     const set = mode.setExtensionWidget.bind(mode);
     const clear = mode.clearExtensionWidgets.bind(mode);
     this.showWidgets = () => {
@@ -98,8 +109,10 @@ export class HostController {
     };
     this.hideWidgets = clear;
     mode.setExtensionWidget = (key, content, options) => {
-      if (content === undefined) this.widgets.delete(key);
-      else this.widgets.set(key, [content, options]);
+      if (content === undefined) {
+        // Clearing a widget that is not there changes nothing, however often an extension does it.
+        if (!this.widgets.delete(key) && this.renderer === 'napped') return;
+      } else this.widgets.set(key, [content, options]);
       if (this.renderer !== 'napped') set(key, content, options);
       else this.wakeFor('widget');
     };
@@ -136,7 +149,7 @@ export class HostController {
     for (const method of ['requestViewRender', 'requestImmediateRender']) {
       const request = ui[method].bind(ui);
       ui[method] = (...args) => {
-        this.wakeFor('render');
+        if (!this.statusOnly) this.wakeFor('render');
         return request(...args);
       };
     }
