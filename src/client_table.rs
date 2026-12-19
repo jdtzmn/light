@@ -43,11 +43,23 @@ pub(super) fn lines(sessions: &[Value], home: Option<&str>, release: &str) -> Ve
     for (row, session) in cells.iter().zip(sessions) {
         lines.push(format(row));
         // Why it is where it is: the error Pi reported, or the dialog it waits on.
-        if let Some(reason) = session["reason"].as_str().filter(|reason| !reason.is_empty()) {
-            lines.push(format!("  {}: {reason}", session["activity"].as_str().unwrap_or("")));
+        if let Some(reason) = session["reason"].as_str() {
+            let prefix = format!("  {}: ", session["activity"].as_str().unwrap_or(""));
+            let reason = first_line(reason);
+            if !reason.is_empty() {
+                let room = WIDTH.saturating_sub(prefix.chars().count()).max(1);
+                lines.push(format!("{prefix}{}", head(&reason, room)));
+            }
         }
     }
     lines
+}
+
+/// A reason's first non-blank line with control characters (escape sequences, tabs) made spaces. It is Pi's error
+/// text, which can be an API's response body or an extension's message, and is printed to the user's terminal.
+fn first_line(text: &str) -> String {
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("");
+    line.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
 }
 
 fn row(session: &Value, home: Option<&str>) -> [String; 6] {
@@ -140,6 +152,27 @@ mod tests {
         assert_eq!(lines[2], "  error: API Error: Connection refused (ECONNREFUSED)");
         assert!(lines[3].starts_with("2 ") && lines[3].contains("idle "), "{lines:?}");
         assert!(lines.iter().all(|line| line.chars().count() <= WIDTH));
+    }
+
+    #[test]
+    fn a_long_reason_is_one_line_of_printable_text() {
+        let reason = format!(
+            "\n  429 {{\"error\": \"\x1b[31mrate limited\x1b[0m {}\"}}\nat stack (x.js:1)",
+            "x".repeat(200)
+        );
+        let sessions = [
+            json!({"number":1, "name":null, "cwd":"/a", "model":"shared", "renderer":"napped",
+            "activity":"error", "reason":reason, "age":1, "release":"1.0"}),
+        ];
+        let lines = lines(&sessions, None, "1.0");
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert!(
+            lines[2].starts_with("  error: 429 {\"error\": \" [31mrate limited [0m xxx"),
+            "{lines:?}"
+        );
+        assert!(lines[2].ends_with('…'), "{lines:?}");
+        assert_eq!(lines[2].chars().count(), WIDTH);
+        assert!(!lines[2].chars().any(char::is_control), "{lines:?}");
     }
 
     #[test]
