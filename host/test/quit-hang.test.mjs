@@ -36,14 +36,18 @@ async function model(name, t) {
       async start(_id, slot) {
         const live = launch(slot);
         t.after(() => live.tty.dispose());
-        const stream = await eventually('control socket', async () => {
-          try {
-            await live.request('status');
-            return events(live.socket);
-          } catch {
-            return undefined;
-          }
-        }, START);
+        const stream = await eventually(
+          'control socket',
+          async () => {
+            try {
+              await live.request('status');
+              return events(live.socket);
+            } catch {
+              return undefined;
+            }
+          },
+          START,
+        );
         t.after(() => stream.close());
         return {
           tty: live.tty,
@@ -97,7 +101,9 @@ const quitTwice = async tty => {
 };
 
 for (const name of ['shared', 'worker', 'dedicated']) {
-  test(`quit-hang/${name}: a quit stuck on agent_end is ended past its deadline, naming the phase`, { timeout: 180000 }, async t => {
+  test(`quit-hang/${name}: a quit stuck on agent_end is ended past its deadline, naming the phase`, {
+    timeout: 180000,
+  }, async t => {
     const sandbox = createSandbox();
     t.after(() => sandbox.dispose());
     const host = await model(name, t);
@@ -117,7 +123,9 @@ for (const name of ['shared', 'worker', 'dedicated']) {
     assert.ok(resumeHint(session.tty.screen()), 'Pi printed its resume hint');
   });
 
-  test(`quit-hang/${name}: ^C ends a quit stuck on session_shutdown, with the hint a clean quit prints`, { timeout: 180000 }, async t => {
+  test(`quit-hang/${name}: ^C ends a quit stuck on session_shutdown, with the hint a clean quit prints`, {
+    timeout: 180000,
+  }, async t => {
     const sandbox = createSandbox();
     t.after(() => sandbox.dispose());
     const host = await model(name, t);

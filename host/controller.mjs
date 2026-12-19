@@ -2,6 +2,7 @@ import { createServer } from 'node:net';
 import { rmSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
 import { Collector } from './idle-collect.mjs';
+import { QUIT_TIMEOUT, describeQuitHang, trackingEvents } from './quit-watch.mjs';
 
 // What Pi's stop() writes to give the terminal back that nap holds back, so the last frame stays: it leaves the
 // alternate screen and shows the cursor. Only these exact sequences, only while nap() stops the renderer.
@@ -10,6 +11,11 @@ export const SHOW_CURSOR = '\x1b[?25h';
 // Why a napped host woke itself, in the order that wins when several are true: what lightd logs, and whether it counts
 // as the pane having something to draw (a render or widget request with nothing behind it does not).
 const WAKE_RANK = { render: 0, widget: 1, notice: 2, agent: 3, dialog: 4 };
+// Load-time checks of what bounding a quit relies on in Pi: a Pi upgrade that moves it says so rather than hanging again.
+const QUIT_UNBOUNDED =
+  "Light can't bound Pi's quit in this Pi version (InteractiveMode#shutdown or runtimeHost.dispose is missing): a quit that hangs on an extension leaves its pane frozen";
+const QUIT_UNNAMED =
+  "Light can't track extension events in this Pi version (ExtensionRunner#emit is missing): a quit that hangs is still ended, but its log line can't name the extension";
 
 // Owns one InteractiveMode's renderer lifecycle. Napping stops only the view: the mode stays
 // subscribed to the session, so the agent loop, extensions and dialogs keep their normal paths.
@@ -45,6 +51,16 @@ export class HostController {
   };
   // Whether a nap left the alternate screen on, which only the host can leave (see quit()).
   holdingScreen = false;
+  // A line for lightd's log, each time: the shard hosts write it to their stderr, which is lightd's.
+  log = text => this.emit({ log: `host ${process.pid}: ${text}` });
+  // Whether the process is this session's alone (the dedicated host), so its signals are the session's.
+  ownsSignals = false;
+  // Set once Pi's own quit has begun (see watchQuit()); its status is then `stopped`/`quitting`.
+  quitWatch = undefined;
+  // The code the session exits with when Light ended a quit that hung; the hosts' exit paths read it.
+  exitCode = undefined;
+  // Why, in that case: the phase it hung in and the extensions that may hold it, for a log line on the session's end.
+  endReason = undefined;
 
   // Agent events and extension loads seen, so a host can tell a session that is moving from one that is stuck; and
   // the tool calls running and model requests in flight (a turn's until its reply ends, or a compaction's), which may
@@ -127,6 +143,73 @@ export class HostController {
         this.compacting = event.type === 'compaction_start';
       return handleEvent(event);
     };
+    // Every quit goes through shutdown(): Ctrl+C twice, Ctrl+D, /quit, an extension's, a signal's and quit()'s.
+    if (typeof mode.shutdown !== 'function') return this.warn(QUIT_UNBOUNDED);
+    const shutdown = mode.shutdown.bind(mode);
+    mode.shutdown = (...args) => {
+      this.watchQuit();
+      return shutdown(...args);
+    };
+  }
+
+  // Bounds Pi's quit, which can wait forever on an extension (quit-watch.mjs): past QUIT_TIMEOUT, or on ^C once Pi has
+  // given the terminal back as plain Pi would take it, Light stops waiting. Pi's own quit then finishes as usual, so
+  // it prints its resume hint and exits; if even that does not happen, the session ends without it.
+  watchQuit() {
+    if (this.quitWatch) return;
+    const mode = this.mode;
+    const stdin = process.stdin;
+    const watch = { ended: false };
+    this.quitWatch = watch;
+    const released = new Promise(resolve => (watch.release = resolve));
+    const host = mode.runtimeHost;
+    if (typeof host?.dispose === 'function') {
+      const dispose = host.dispose;
+      host.dispose = function (...args) {
+        return Promise.race([dispose.apply(this, args), released]);
+      };
+    } else this.warn(QUIT_UNBOUNDED);
+    const timeout = Number(process.env.LIGHT_QUIT_TIMEOUT) || QUIT_TIMEOUT;
+    watch.timer = setTimeout(
+      () => this.endQuit(1, `Pi's quit did not finish in ${Math.round(timeout / 100) / 10}s`),
+      timeout,
+    );
+    watch.timer.unref?.();
+    // A cooked terminal makes ^C SIGINT, which ends plain Pi however its quit is going. A dedicated host's PTY does
+    // that already; the shard hosts' terminals are streams, so see the ^C once Pi has turned raw mode off.
+    watch.interrupt = data => {
+      if (!stdin.isRaw && String(data).includes('\x03')) this.endQuit(130, '^C while Pi quit');
+    };
+    stdin.on('data', watch.interrupt);
+    // pi-tui pauses stdin as it stops; keep reading, as the terminal does for the SIGINT that ends plain Pi.
+    watch.resume = () => setImmediate(() => watch.ended || stdin.isRaw || stdin.resume());
+    stdin.on('pause', watch.resume);
+    // A dedicated host's ^C is a real SIGINT once Pi has given the PTY back; end through Pi's quit, as for the others,
+    // and keep the handler so that more ^C cannot kill the host before Pi prints its resume hint.
+    if (this.ownsSignals) process.on('SIGINT', () => this.endQuit(130, '^C while Pi quit'));
+  }
+
+  endQuit(code, why) {
+    const watch = this.quitWatch;
+    if (!watch || watch.ended) return;
+    watch.ended = true;
+    clearTimeout(watch.timer);
+    process.stdin.off('data', watch.interrupt);
+    process.stdin.off('pause', watch.resume);
+    const line = `${why}: ${describeQuitHang(this.mode)}; ending it`;
+    this.log(line);
+    process.stderr.write(`light: ${line}\n`);
+    this.exitCode = code;
+    this.endReason = line;
+    watch.release();
+    setTimeout(() => watch.closed || process.exit(code), QUIT_TIMEOUT).unref?.();
+  }
+
+  // The session is gone: nothing of its quit is left to bound.
+  closeQuit() {
+    if (!this.quitWatch) return;
+    Object.assign(this.quitWatch, { ended: true, closed: true });
+    clearTimeout(this.quitWatch.timer);
   }
 
   watchRenderer() {
@@ -186,6 +269,7 @@ export class HostController {
 
   ready(mode) {
     if (mode === this.mode && this.renderer === 'starting') this.renderer = 'awake';
+    if (mode === this.mode && !trackingEvents(mode.session?.extensionRunner)) this.warn(QUIT_UNNAMED);
     this.showNotices();
   }
 
@@ -203,11 +287,13 @@ export class HostController {
 
   status(reason) {
     const status = this.mode?.programStatus.currentStatus();
-    const activity = !status ? 'idle' : status.state === 'done' ? 'idle' : status.state;
+    // Pi stops drawing and following the agent as its quit begins, so its own status says what it was doing then.
+    const quitting = Boolean(this.quitWatch);
+    const activity = quitting ? 'quitting' : !status ? 'idle' : status.state === 'done' ? 'idle' : status.state;
     reason ??= activity === 'blocked' || activity === 'error' ? status.message : undefined;
     return {
       ok: true,
-      renderer: this.renderer,
+      renderer: quitting ? 'stopped' : this.renderer,
       activity,
       ...(reason ? { reason } : {}),
       ...(this.woke ? { woke: this.woke } : {}),
@@ -220,9 +306,9 @@ export class HostController {
 
   async nap() {
     const mode = this.mode;
+    if (this.quitWatch || mode.isShuttingDown) return this.refuse('shutting down');
     if (this.renderer === 'napped') return this.status();
     if (this.renderer !== 'awake') return this.refuse('renderer is starting');
-    if (mode.isShuttingDown) return this.refuse('shutting down');
     this.renderer = 'napped';
     this.woke = undefined;
     this.settling = true;
@@ -302,6 +388,7 @@ export class HostController {
   }
 
   wake(woke) {
+    if (this.quitWatch) return this.refuse('shutting down');
     if (this.renderer === 'awake') return this.status();
     if (this.renderer !== 'napped') return this.refuse('renderer is starting');
     this.settling = true;

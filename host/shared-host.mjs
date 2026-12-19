@@ -590,10 +590,12 @@ function spawnSession({ session: id, args = [], cwd, env = hostEnv, columns = 80
     done: new Promise(resolve => {
       resolveDone = resolve;
     }),
+    // A quit Light ended (controller.mjs endQuit()) exits with its own code, not the 0 Pi's quit ends with.
     exit: code => {
-      finish(state, Number(code ?? 0) || 0);
+      finish(state, state.controller?.exitCode ?? (Number(code ?? 0) || 0));
       throw new SessionExit();
     },
+    log: message => hostLog(`session ${state.id}: ${message}`),
     report: (session, relaunchArgs) => {
       state.relaunch = { session, args: relaunchArgs };
       for (const socket of state.waiters) socket.write(`${JSON.stringify({ relaunch: state.relaunch })}\n`);

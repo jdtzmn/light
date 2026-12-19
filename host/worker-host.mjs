@@ -88,6 +88,7 @@ function spawnSession({ session, args = [], cwd, env = process.env, columns = 80
       return;
     }
     if (message.type === 'log') return logOnce(message.message);
+    if (message.type === 'note') return process.stderr.write(`worker-host: session ${session}: ${message.message}\n`);
     if (message.type === 'progress') {
       state.progress = { index: message.index, name: message.name };
       for (const socket of state.waiters) socket.write(`${JSON.stringify({ progress: state.progress })}\n`);
