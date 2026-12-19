@@ -59,7 +59,7 @@ controller = new HostController();
 controller.progress = step => parentPort.postMessage({ type: 'progress', ...step });
 controller.warn = message => parentPort.postMessage({ type: 'log', message });
 controller.log = message => parentPort.postMessage({ type: 'note', message });
-controller.ended = reason => parentPort.postMessage({ type: 'end', reason });
+controller.ended = reason => parentPort.postMessage({ type: 'end', reason, forced: true });
 // Before Pi loads anything: what Node loads for extensions from here on, to say after a /reload what changed.
 watchNativeLoads([fileURLToPath(new URL('./', import.meta.url)), fileURLToPath(new URL('../../', bundle))]);
 const patched = installBundleImporter(file => controller.loading(file));

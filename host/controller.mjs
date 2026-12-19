@@ -148,7 +148,8 @@ export class HostController {
     if (typeof mode.shutdown !== 'function') return this.warn(QUIT_UNBOUNDED);
     const shutdown = mode.shutdown.bind(mode);
     mode.shutdown = (...args) => {
-      this.watchQuit();
+      // A quit already under way returns at once, such as Pi's own on a lost terminal, which has a deadline of its own.
+      if (!mode.isShuttingDown) this.watchQuit();
       return shutdown(...args);
     };
   }
@@ -160,7 +161,7 @@ export class HostController {
     if (this.quitWatch) return;
     const mode = this.mode;
     const stdin = process.stdin;
-    const watch = { ended: false };
+    const watch = { ended: false, stdin };
     this.quitWatch = watch;
     const released = new Promise(resolve => (watch.release = resolve));
     const host = mode.runtimeHost;
@@ -170,7 +171,8 @@ export class HostController {
         return Promise.race([dispose.apply(this, args), released]);
       };
     } else this.warn(QUIT_UNBOUNDED);
-    const timeout = Number(process.env.LIGHT_QUIT_TIMEOUT) || QUIT_TIMEOUT;
+    const timeout = Number(process.env.LIGHT_QUIT_TIMEOUT) > 0 ? Number(process.env.LIGHT_QUIT_TIMEOUT) : QUIT_TIMEOUT;
+    watch.timeout = timeout;
     watch.timer = setTimeout(
       () => this.endQuit(1, `Pi's quit did not finish in ${Math.round(timeout / 100) / 10}s`),
       timeout,
@@ -190,13 +192,13 @@ export class HostController {
     if (this.ownsSignals) process.on('SIGINT', () => this.endQuit(130, '^C while Pi quit'));
   }
 
-  endQuit(code, why) {
+  async endQuit(code, why) {
     const watch = this.quitWatch;
     if (!watch || watch.ended) return;
     watch.ended = true;
     clearTimeout(watch.timer);
-    process.stdin.off('data', watch.interrupt);
-    process.stdin.off('pause', watch.resume);
+    watch.stdin.off('data', watch.interrupt);
+    watch.stdin.off('pause', watch.resume);
     const reason = `${why}: ${describeQuitHang(this.mode)}`;
     this.log(`${reason}; ending it`);
     // CR LF: the terminal is the raw session stream here (as the hosts' own messages are), where a lone LF keeps the column,
@@ -204,15 +206,42 @@ export class HostController {
     process.stderr.write(`\r\nlight: ${reason}; ending it\r\n`);
     this.exitCode = code;
     this.ended(reason);
+    setTimeout(() => watch.closed || process.exit(code), 2 * watch.timeout).unref?.();
+    await this.finishDispose(watch.timeout);
     watch.release();
-    setTimeout(() => watch.closed || process.exit(code), QUIT_TIMEOUT).unref?.();
+  }
+
+  // What Pi's dispose does after session_shutdown, which a released quit would skip: drop the session, so its cache
+  // warmer and extension contexts stop with it (in a shared host they would outlive it), and let a refreshed login
+  // finish saving, which Pi waits for so as not to lose a single-use OAuth token. Each is safe to repeat.
+  async finishDispose(timeout) {
+    const host = this.mode?.runtimeHost;
+    try {
+      (host?.session ?? this.mode?.session)?.dispose?.();
+    } catch {}
+    try {
+      const settling = host?.services?.modelRuntime?.settleCredentialWrites?.();
+      if (!settling?.then) return;
+      let timer;
+      await Promise.race([
+        settling.catch(() => {}),
+        new Promise(resolve => {
+          timer = setTimeout(resolve, timeout);
+          timer.unref?.();
+        }),
+      ]);
+      clearTimeout(timer);
+    } catch {}
   }
 
   // The session is gone: nothing of its quit is left to bound.
   closeQuit() {
     if (!this.quitWatch) return;
-    Object.assign(this.quitWatch, { ended: true, closed: true });
-    clearTimeout(this.quitWatch.timer);
+    const watch = this.quitWatch;
+    Object.assign(watch, { ended: true, closed: true });
+    clearTimeout(watch.timer);
+    watch.stdin.off('data', watch.interrupt);
+    watch.stdin.off('pause', watch.resume);
   }
 
   watchRenderer() {

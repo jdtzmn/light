@@ -852,13 +852,12 @@ const server = createServer(socket => {
 server.listen(control);
 started();
 let stopping = false;
-// Quits Light ended itself (controller.mjs endQuit()), which Pi did not get to finish: their extensions' children, which
-// share the group, are ended with the group as a kill's are.
+// Quits Light ended itself (controller.mjs endQuit()), however long before the host stops, which Pi did not get to
+// finish: their extensions' children, which share the group, are ended with the group as a kill's are.
 let forcedEnds = 0;
 async function stop(signal) {
   if (stopping) return;
   stopping = true;
-  const forced = forcedEnds;
   // Pi's own SIGTERM/SIGHUP handler kills its commands before shutting down (it has none for SIGINT), so a
   // session that outlasts the deadline below and is dropped without Pi's shutdown has none left running.
   if (signal !== 'SIGINT') killTrackedDetachedChildren();
@@ -878,7 +877,7 @@ async function stop(signal) {
   for (const state of sessions.values()) kill(state);
   // A session's own quit that Light ended counts as one that outlasted the deadline: its untracked children would
   // otherwise outlive the host.
-  if (late || forcedEnds > forced) endGroup();
+  if (late || forcedEnds > 0) endGroup();
   process.exit(0);
 }
 // Signal callbacks run in whichever store first set up the signal's handle; the quit flow is the host's.

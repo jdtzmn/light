@@ -31,7 +31,7 @@ export function trackExtensionEvents(ExtensionRunner) {
   const prototype = ExtensionRunner?.prototype;
   if (typeof prototype?.emit !== 'function') return false;
   if (tracked.has(prototype)) return true;
-  tracked.add(prototype);
+  let wrapped = 0;
   for (const method of Object.getOwnPropertyNames(prototype)) {
     const emit = prototype[method];
     // Async emits only: emitError and emitUIPromptEvent are synchronous calls and stay as they are.
@@ -46,11 +46,26 @@ export function trackExtensionEvents(ExtensionRunner) {
         if (left > 0) counts.set(type, left);
         else counts.delete(type);
       };
-      const result = Promise.resolve().then(emit.bind(this, ...args));
-      result.then(settled, settled);
-      return result;
+      // Settling runs after Pi's emit has, so it is on no handler's stack either. A rejection still reaches the caller,
+      // or Node's unhandled-rejection path when Pi does not await the emit, as it would without the wrapper.
+      return Promise.resolve()
+        .then(emit.bind(this, ...args))
+        .then(
+          value => {
+            settled();
+            return value;
+          },
+          error => {
+            settled();
+            throw error;
+          },
+        );
     };
+    wrapped++;
   }
+  // A Pi whose emits are not native async functions is not tracked, so the hosts warn that names are missing.
+  if (!wrapped) return false;
+  tracked.add(prototype);
   return true;
 }
 
