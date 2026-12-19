@@ -601,6 +601,10 @@ pub(super) fn events(path: PathBuf) -> io::Result<Events> {
                 let _ = steps.send(step);
             }
             warn(&line);
+            // Something about this session alone, such as a quit Light had to end (host/controller.mjs).
+            if let Some(log) = line["log"].as_str() {
+                eprintln!("lightd: {log}");
+            }
         }
     })?;
     Ok(Events {
