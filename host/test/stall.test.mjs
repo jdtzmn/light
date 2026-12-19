@@ -31,6 +31,8 @@ test('stall-watch: a busy loop is measured and sampled inside its own async cont
     const stall = await eventually('stall reported', () => stalls.find(blamed));
     assert.ok(stall.ms >= 300, `stall of ${stall.ms} ms`);
     assert.equal(stall.frozenMs, 0, 'a busy loop was counted as frozen');
+    await settle(300);
+    assert.equal(stalls.filter(blamed).length, 1, 'a stall was reported more than once');
     const found = verdict(stall.samples, s => s.store);
     assert.ok(found.confirmed, JSON.stringify(stall.samples));
     assert.equal(found.file, fileURLToPath(import.meta.url));
@@ -62,9 +64,9 @@ test('stall-watch: a blocking native call answers one sample, however long it bl
   }
 });
 
-test('stall-watch: a frozen process (SIGSTOP) is reported as frozen time, with nothing sampled after it', {
-  timeout: 30000,
-}, async t => {
+// A process watching its own stalls, which the test can freeze (SIGSTOP) and tell to block (a line on stdin: busy
+// that many ms). Its stalls arrive as {ms, cpuMs, samples (how many), frozenMs}.
+async function watchedChild(t) {
   const script = `
     import { watchStalls } from ${JSON.stringify(new URL('../stall-watch.mjs', import.meta.url).href)};
     const watch = watchStalls({
@@ -72,14 +74,15 @@ test('stall-watch: a frozen process (SIGSTOP) is reported as frozen time, with n
       onStall: stall => console.log(JSON.stringify({ ...stall, samples: stall.samples.length })),
       onError: error => console.error(error),
     });
-    const open = setInterval(() => {}, 1000);
+    setInterval(() => {}, 1000);
     await watch.ready;
     // A UI ticker that is running when the process resumes: the first code a sample would land in.
     setInterval(() => { const end = Date.now() + 15; while (Date.now() < end); }, 20);
+    process.stdin.setEncoding('utf8').on('data', line => { const end = Date.now() + Number(line); while (Date.now() < end); });
     console.log('ready');
   `;
   const child = spawn(process.execPath, ['--no-warnings', '--input-type=module', '-e', script], {
-    stdio: ['ignore', 'pipe', 'inherit'],
+    stdio: ['pipe', 'pipe', 'inherit'],
   });
   t.after(() => child.kill('SIGKILL'));
   const stalls = [];
@@ -100,12 +103,48 @@ test('stall-watch: a frozen process (SIGSTOP) is reported as frozen time, with n
   });
   await started;
   await settle(300);
-  child.kill('SIGSTOP');
-  await settle(700);
-  child.kill('SIGCONT');
+  const freeze = async ms => {
+    child.kill('SIGSTOP');
+    await settle(ms);
+    child.kill('SIGCONT');
+  };
+  return { stalls, freeze, block: ms => child.stdin.write(`${ms}\n`) };
+}
+
+test('stall-watch: a frozen process (SIGSTOP) is reported as frozen time, with nothing sampled after it', {
+  timeout: 30000,
+}, async t => {
+  const { stalls, freeze } = await watchedChild(t);
+  await freeze(700);
   const stall = await eventually('freeze reported', () => stalls.find(stall => stall.ms >= 500), { ms: 10000 });
   assert.ok(stall.frozenMs >= 400, JSON.stringify(stall));
   assert.equal(stall.samples, 0, 'a sample was taken after the freeze');
+});
+
+test('stall-watch: freezes too short to stall are not taken off a later real stall', { timeout: 30000 }, async t => {
+  const { stalls, freeze, block } = await watchedChild(t);
+  for (let i = 0; i < 8; i++) {
+    await freeze(80);
+    await settle(200);
+  }
+  block(400);
+  const stall = await eventually('block reported', () => stalls.find(stall => stall.ms >= 300 && stall.samples), {
+    ms: 10000,
+  });
+  assert.ok(stall.frozenMs < 100, JSON.stringify(stall));
+});
+
+test('stall-watch: a stall the process was frozen in part of is split into frozen and blocked time', {
+  timeout: 30000,
+}, async t => {
+  const { stalls, freeze, block } = await watchedChild(t);
+  // Busy for 2 s of wall-clock time, 0.8 s of it stopped.
+  block(2000);
+  await settle(300);
+  await freeze(800);
+  const stall = await eventually('stall reported', () => stalls.find(stall => stall.ms >= 1800), { ms: 10000 });
+  assert.ok(stall.frozenMs >= 600 && stall.ms - stall.frozenMs >= 900, JSON.stringify(stall));
+  assert.ok(stall.samples >= 2, JSON.stringify(stall));
 });
 
 test('stall-watch: a stall is blamed only on what two or more of its samples agree on', () => {
@@ -239,7 +278,7 @@ test('shared: a process frozen by the system (SIGSTOP) is logged as frozen and b
 }, async t => {
   const sandbox = createSandbox();
   t.after(() => sandbox.dispose());
-  const host = await startSharedHost({ env: { LIGHT_TEST_HARM_LIMIT: '1' } });
+  const host = await startSharedHost({ env: { LIGHT_TEST_HARM_LIMIT: '0.5' } });
   t.after(() => host.dispose());
   const tickerFixture = fileURLToPath(new URL('./fixtures/ticker.mjs', import.meta.url));
   const start = async label => {
