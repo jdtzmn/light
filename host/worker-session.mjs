@@ -11,6 +11,7 @@ import { installBundleImporter } from './isolate/extension-importer.mjs';
 import { PATCHES } from './pi-patches.mjs';
 import { relaunchArgs } from './relaunch.mjs';
 import { disableSuspend, installSessionShims } from './session-shims.mjs';
+import { warnOnReload, watchNativeLoads } from './native-watch.mjs';
 
 const bundle = `${new URL('./', import.meta.resolve('@earendil-works/pi-coding-agent')).href}bundle/`;
 const { cwd, columns, rows, claims } = workerData;
@@ -54,11 +55,14 @@ const { HostController } = await import('./controller.mjs');
 const controller = new HostController();
 controller.progress = step => parentPort.postMessage({ type: 'progress', ...step });
 controller.warn = message => parentPort.postMessage({ type: 'log', message });
+// Before Pi loads anything: what Node loads for extensions from here on, to say after a /reload what changed.
+watchNativeLoads([fileURLToPath(new URL('./', import.meta.url)), fileURLToPath(new URL('../../', bundle))]);
 const patched = installBundleImporter(file => controller.loading(file));
 const pi = await import(`${bundle}index.js`);
 const { InteractiveMode, SessionManager, parseArgs } = pi;
 if (!patched()) parentPort.postMessage({ type: 'warning', message: PATCHES.bundleLoadExtensionModule.warning });
 disableSuspend(InteractiveMode);
+warnOnReload(InteractiveMode);
 if (claims) {
   const { SessionClaims, installClaims } = await import('./session-claim.mjs');
   if (installClaims(pi, () => controller.claims))

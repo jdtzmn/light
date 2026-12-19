@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Per-session entry the broker runs on a PTY: stock Pi plus a control socket on LIGHT_HOST_CONTROL.
+import { fileURLToPath } from 'node:url';
 const bundle = `${new URL('./', import.meta.resolve('@earendil-works/pi-coding-agent')).href}bundle/`;
 const control = process.env.LIGHT_HOST_CONTROL;
 // How long Pi's start waits for lightd to read what the host reports.
@@ -13,11 +14,15 @@ if (control) {
   // Set by lightd for a session it moved out of a shared host, shown once Pi draws; Pi's children do not inherit it.
   if (process.env.LIGHT_HOST_NOTICE) controller.notices.push(process.env.LIGHT_HOST_NOTICE);
   delete process.env.LIGHT_HOST_NOTICE;
+  // Before Pi loads anything: what Node loads for extensions from here on, to say after a /reload what changed.
+  const { watchNativeLoads, warnOnReload } = await import('./native-watch.mjs');
+  watchNativeLoads([fileURLToPath(new URL('./', import.meta.url)), fileURLToPath(new URL('../../', bundle))]);
   const patched = installBundleImporter(file => controller.loading(file));
   // Same chunk as the CLI's main, so wrapping its prototype sees the instance main() creates.
   const pi = await import(`${bundle}index.js`);
   const { InteractiveMode } = pi;
   if (!patched()) controller.warning = PATCHES.bundleLoadExtensionModule.warning;
+  warnOnReload(InteractiveMode);
   // Set by lightd, which reads the claims on the events stream; Pi's own children do not inherit it.
   if (process.env.LIGHT_HOST_CLAIMS === '1') {
     const { SessionClaims, installClaims } = await import('./session-claim.mjs');
