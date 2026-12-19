@@ -198,7 +198,9 @@ export class HostController {
     process.stdin.off('pause', watch.resume);
     const reason = `${why}: ${describeQuitHang(this.mode)}`;
     this.log(`${reason}; ending it`);
-    process.stderr.write(`light: ${reason}; ending it\n`);
+    // CR LF: the terminal is the raw session stream here (as the hosts' own messages are), where a lone LF keeps the column,
+    // and Pi's resume hint, written next on the same line, would wrap.
+    process.stderr.write(`\r\nlight: ${reason}; ending it\r\n`);
     this.exitCode = code;
     this.endReason = reason;
     watch.release();
