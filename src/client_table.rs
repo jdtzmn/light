@@ -7,8 +7,9 @@ pub(super) const WIDTH: usize = 80;
 const SESSION_WIDTH: usize = 16;
 const HEADER: [&str; 6] = ["SESSION", "FOLDER", "MODEL", "STATE", "ACTIVITY", "AGE"];
 
-/// The header and one line per session, each at most `WIDTH` characters. When any session runs on a lightd of
-/// another release than `release`, a last column names each session's.
+/// The header and one line per session, each at most `WIDTH` characters, with a session's reason under its row
+/// when it has one (an error, or a dialog it waits on). When any session runs on a lightd of another release than
+/// `release`, a last column names each session's.
 pub(super) fn lines(sessions: &[Value], home: Option<&str>, release: &str) -> Vec<String> {
     let mixed = sessions.iter().any(|session| session["release"] != release);
     let mut header: Vec<String> = HEADER.map(String::from).into();
@@ -30,17 +31,23 @@ pub(super) fn lines(sessions: &[Value], home: Option<&str>, release: &str) -> Ve
     widths[1] = WIDTH
         .saturating_sub(others + 2 * (header.len() - 1))
         .max(HEADER[1].len());
-    std::iter::once(&header)
-        .chain(&cells)
-        .map(|row| {
-            let mut line = String::new();
-            for (i, (cell, &width)) in row.iter().zip(&widths).enumerate() {
-                let cell = if i == 1 { tail(cell, width) } else { cell.clone() };
-                line += &format!("{cell:width$}  ");
-            }
-            line.trim_end().to_owned()
-        })
-        .collect()
+    let format = |row: &[String]| {
+        let mut line = String::new();
+        for (i, (cell, &width)) in row.iter().zip(&widths).enumerate() {
+            let cell = if i == 1 { tail(cell, width) } else { cell.clone() };
+            line += &format!("{cell:width$}  ");
+        }
+        line.trim_end().to_owned()
+    };
+    let mut lines = vec![format(&header)];
+    for (row, session) in cells.iter().zip(sessions) {
+        lines.push(format(row));
+        // Why it is where it is: the error Pi reported, or the dialog it waits on.
+        if let Some(reason) = session["reason"].as_str().filter(|reason| !reason.is_empty()) {
+            lines.push(format!("  {}: {reason}", session["activity"].as_str().unwrap_or("")));
+        }
+    }
+    lines
 }
 
 fn row(session: &Value, home: Option<&str>) -> [String; 6] {
@@ -116,6 +123,22 @@ mod tests {
                 "3 x               ~                           worker     starting  unknown   2d",
             ]
         );
+        assert!(lines.iter().all(|line| line.chars().count() <= WIDTH));
+    }
+
+    #[test]
+    fn a_session_with_a_reason_shows_it_under_its_row() {
+        let sessions = [
+            json!({"number":1, "name":null, "cwd":"/home/me/a", "model":"shared", "renderer":"napped",
+                "activity":"error", "reason":"API Error: Connection refused (ECONNREFUSED)", "age":90, "release":"1.0"}),
+            json!({"number":2, "name":null, "cwd":"/home/me/b", "model":"shared", "renderer":"awake",
+                "activity":"idle", "age":90, "release":"1.0"}),
+        ];
+        let lines = lines(&sessions, Some("/home/me"), "1.0");
+        assert_eq!(lines.len(), 4, "{lines:?}");
+        assert!(lines[1].starts_with("1 ") && lines[1].contains("error "), "{lines:?}");
+        assert_eq!(lines[2], "  error: API Error: Connection refused (ECONNREFUSED)");
+        assert!(lines[3].starts_with("2 ") && lines[3].contains("idle "), "{lines:?}");
         assert!(lines.iter().all(|line| line.chars().count() <= WIDTH));
     }
 

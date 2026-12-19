@@ -22,7 +22,7 @@ runs without a terminal and stock `pi` can still open the file.
 | Command | Does |
 |---|---|
 | `light [pi args]` | Start a Pi session in the current directory, in this terminal |
-| `light ls [--json]` | List sessions as a table, or as JSON |
+| `light ls [--json]` | List sessions as a table, or as JSON; a session in `error`, or waiting on a dialog, shows its reason under its row |
 | `light status SESSION` | Print one session's status as JSON |
 | `light kill SESSION` | Quit a session (forced after 5 s) |
 | `light reload` | Apply changed `host.*` and `nap.*` settings to the running `lightd` ([Reloading](configuration.md#reloading)) |
