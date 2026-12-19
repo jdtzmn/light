@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { createSandbox, eventually } from '../../tests/harness/sandbox.mjs';
@@ -30,6 +30,7 @@ test('stall-watch: a busy loop is measured and sampled inside its own async cont
     const blamed = stall => verdict(stall.samples, s => s.store).store === 'blocker';
     const stall = await eventually('stall reported', () => stalls.find(blamed));
     assert.ok(stall.ms >= 300, `stall of ${stall.ms} ms`);
+    assert.equal(stall.frozenMs, 0, 'a busy loop was counted as frozen');
     const found = verdict(stall.samples, s => s.store);
     assert.ok(found.confirmed, JSON.stringify(stall.samples));
     assert.equal(found.file, fileURLToPath(import.meta.url));
@@ -52,12 +53,59 @@ test('stall-watch: a blocking native call answers one sample, however long it bl
     await watch.ready;
     als.run('sleeper', () => spawnSync('sleep', ['0.6']));
     const stall = await eventually('stall reported', () => stalls.find(stall => stall.ms >= 400));
+    assert.equal(stall.frozenMs, 0);
     assert.deepEqual(stall.samples, [{ store: 'sleeper' }]);
     assert.equal(verdict(stall.samples, s => s.store).confirmed, false);
     assert.deepEqual(errors, []);
   } finally {
     await watch.stop();
   }
+});
+
+test('stall-watch: a frozen process (SIGSTOP) is reported as frozen time, with nothing sampled after it', {
+  timeout: 30000,
+}, async t => {
+  const script = `
+    import { watchStalls } from ${JSON.stringify(new URL('../stall-watch.mjs', import.meta.url).href)};
+    const watch = watchStalls({
+      sample: () => ({ sampled: true }),
+      onStall: stall => console.log(JSON.stringify({ ...stall, samples: stall.samples.length })),
+      onError: error => console.error(error),
+    });
+    const open = setInterval(() => {}, 1000);
+    await watch.ready;
+    // A UI ticker that is running when the process resumes: the first code a sample would land in.
+    setInterval(() => { const end = Date.now() + 15; while (Date.now() < end); }, 20);
+    console.log('ready');
+  `;
+  const child = spawn(process.execPath, ['--no-warnings', '--input-type=module', '-e', script], {
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  t.after(() => child.kill('SIGKILL'));
+  const stalls = [];
+  let buffer = '';
+  let ready;
+  const started = new Promise(resolve => {
+    ready = resolve;
+  });
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', chunk => {
+    buffer += chunk;
+    const lines = buffer.split('\n');
+    buffer = lines.pop();
+    for (const line of lines) {
+      if (line === 'ready') ready();
+      else stalls.push(JSON.parse(line));
+    }
+  });
+  await started;
+  await settle(300);
+  child.kill('SIGSTOP');
+  await settle(700);
+  child.kill('SIGCONT');
+  const stall = await eventually('freeze reported', () => stalls.find(stall => stall.ms >= 500), { ms: 10000 });
+  assert.ok(stall.frozenMs >= 400, JSON.stringify(stall));
+  assert.equal(stall.samples, 0, 'a sample was taken after the freeze');
 });
 
 test('stall-watch: a stall is blamed only on what two or more of its samples agree on', () => {
@@ -184,4 +232,50 @@ test('shared: with no other session live, a blocking extension is still logged, 
   await typeAndSubmit(a, '/block 600');
   const line = await eventually('stall logged', () => logged('a'), { ms: 20000 });
   assert.match(line, /by extension \S*\/block\.mjs in session a at \S*\/busy\.cjs:\d+; 0 other session\(s\) waited$/);
+});
+
+test('shared: a process frozen by the system (SIGSTOP) is logged as frozen and blames no session, even past the harm limit', {
+  timeout: 90000,
+}, async t => {
+  const sandbox = createSandbox();
+  t.after(() => sandbox.dispose());
+  const host = await startSharedHost({ env: { LIGHT_TEST_HARM_LIMIT: '1' } });
+  t.after(() => host.dispose());
+  const tickerFixture = fileURLToPath(new URL('./fixtures/ticker.mjs', import.meta.url));
+  const start = async label => {
+    const slot = sandbox.session(label);
+    const args = [...slot.args, '--extension', tickerFixture];
+    const tty = await host.spawn(label, { ...slot, args });
+    t.after(() => tty.dispose());
+    await tty.waitForScreen(`${label} ready`, screen => has(screen, 'FIXTURE-READY'), { ms: 20000 });
+    await eventually(`${label} awake`, async () => (await tty.request('status')).renderer === 'awake' || undefined, {
+      ms: 10000,
+    });
+    return tty;
+  };
+  const b = await start('b');
+  const a = await start('a');
+  await settle(1000);
+  host.signal('SIGSTOP');
+  await settle(800);
+  host.signal('SIGCONT');
+  const line = await eventually(
+    'freeze logged',
+    () =>
+      host
+        .stderr()
+        .split('\n')
+        .find(line => line.includes('host process frozen')),
+    { ms: 15000 },
+  );
+  assert.match(
+    line,
+    /^shared-host: host process frozen \d+ ms \(system sleep, SIGSTOP or App Nap\); no session blamed$/,
+  );
+  await settle(1500);
+  const status = await a.request('status');
+  assert.equal(status.blocked, undefined, JSON.stringify(status.blocked));
+  assert.ok(!host.stderr().includes('moved this session'), host.stderr());
+  assert.equal((await b.request('status')).ok, true);
+  assert.ok(host.alive());
 });

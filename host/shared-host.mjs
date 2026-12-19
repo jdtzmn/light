@@ -23,7 +23,7 @@ import { installExtensionIsolation } from './isolate/index.mjs';
 import { endGroup, onLightdGone } from './lifeline.mjs';
 import { installSessionChdir, installSessionShims } from './session-shims.mjs';
 import { installTerminalState } from './terminal-state.mjs';
-import { verdict, watchStalls } from './stall-watch.mjs';
+import { STALL_MS, verdict, watchStalls } from './stall-watch.mjs';
 import { watchClosed } from './close-sentinel.mjs';
 import { LOAD_STUCK_MS, STUCK_MS, harm, hungLoading, stuck } from './harm.mjs';
 import { trackAsyncHooks } from './tracked-hooks.mjs';
@@ -235,7 +235,18 @@ const frozen = state =>
   !state.ended && (state.controller?.renderer === 'awake' || Boolean(state.handle?.turn?.().working));
 watchStalls({
   sample: frames => ({ session: current()?.id, ...isolation.blame(frames) }),
-  onStall: ({ ms, cpuMs, samples }) => {
+  onStall: ({ ms: wallMs, cpuMs, samples, frozenMs = 0 }) => {
+    // Time the whole process was stopped (system sleep, SIGSTOP, App Nap) froze every session alike and is nobody's
+    // stall: the watchdog counted it from its own poll gap. Only the rest was the main thread blocked.
+    const ms = wallMs - frozenMs;
+    if (frozenMs && ms < STALL_MS) {
+      logEvery(
+        'host process frozen',
+        `host process frozen ${frozenMs} ms (system sleep, SIGSTOP or App Nap); no session blamed`,
+        frozenMs,
+      );
+      return;
+    }
     const { session, extension, at, mixed } = verdict(samples, s => `${s.session}\0${s.extension}`);
     const state = session && sessions.get(session);
     const others = [...sessions.values()].filter(other => other !== state && frozen(other)).length;
@@ -250,7 +261,7 @@ watchStalls({
             : 'unknown code';
     logEvery(
       `event loop blocked by ${who}`,
-      `event loop blocked ${ms} ms (${cpuMs} ms cpu) by ${who}${mixed ? ` (${samples.length} samples)` : ''}${at ? ` at ${at}` : ''}; ${others} other session(s) waited`,
+      `event loop blocked ${ms} ms${frozenMs ? ` (+${frozenMs} ms frozen)` : ''} (${cpuMs} ms cpu) by ${who}${mixed ? ` (${samples.length} samples)` : ''}${at ? ` at ${at}` : ''}; ${others} other session(s) waited`,
       ms,
     );
     if (!state) return;
