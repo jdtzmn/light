@@ -83,7 +83,11 @@ for (const [command, expected] of [
     const { host, start } = await setup(t);
     const [victim, neighbour] = [await start('victim'), await start('neighbour')];
     await typeAndSubmit(victim, command);
-    assert.equal((await victim.waitForExit({ ms: 15000 })).exitCode, expected);
+    const exit = await victim.waitForExit({ ms: 15000 });
+    assert.equal(exit.exitCode, expected);
+    // A throw reaches Pi's crash handler, which says why the session ended.
+    if (command === '/crash throw') assert.match(exit.reason, /^uncaught error: .*fixture crash/);
+    else assert.equal(exit.reason, undefined);
     assert.ok(host.alive(), 'host died');
     assert.equal((await neighbour.request('status')).renderer, 'awake');
     await typeAndSubmit(neighbour, 'fixture fast N1');
