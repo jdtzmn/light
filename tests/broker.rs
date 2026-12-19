@@ -677,6 +677,25 @@ fn a_nap_the_host_defers_is_retried(model: &str) {
     until("the third attempt to nap", || renderer(&daemon, &id) == "napped");
 }
 
+/// `light ls` shows a session's activity without anyone asking its status: lightd asks the host itself, so a new
+/// session's first state and every change after it reach the list.
+fn list_shows_a_sessions_activity_as_it_changes(model: &str) {
+    let daemon = Daemon::start(model);
+    let (mut conn, id, _) = daemon.create(&[], json!({}), 80, 24);
+    let activity = || {
+        find(&daemon.list(), &id)
+            .and_then(|entry| entry["activity"].as_str())
+            .map(str::to_owned)
+    };
+    until("the session's first activity in list", || {
+        activity().as_deref() == Some("idle")
+    });
+    conn.input("activity working\r");
+    until("the new activity in list", || activity().as_deref() == Some("working"));
+    conn.input("activity error\r");
+    until("the error in list", || activity().as_deref() == Some("error"));
+}
+
 /// `nap.enabled: false` (LIGHT_NAP_ENABLED) keeps a session awake however long it stays quiet.
 fn a_session_never_naps_with_napping_disabled(model: &str) {
     let env = [("LIGHT_NAP_ENABLED", "false"), ("LIGHT_NAP_IDLE_MS", "200")];
@@ -1414,6 +1433,7 @@ all_hosts!(
     terminal_focus_neither_naps_nor_wakes,
     a_nap_the_host_defers_is_retried,
     a_session_never_naps_with_napping_disabled,
+    list_shows_a_sessions_activity_as_it_changes,
     a_session_naps_after_the_configured_quiet_period,
     reload_changes_napping_for_a_running_session,
     streaming_output_keeps_a_session_awake_until_it_goes_quiet,

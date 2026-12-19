@@ -43,6 +43,10 @@ const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a session gets to quit gracefully before lightd kills it.
 pub const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
 /// How often a forced quit asks a shared shard to cut its session off, and for how long (Broker::cut_again).
+/// How often an awake session's state is asked of its host, so `light ls` does not show an activity that changed
+/// since the last reply (a turn that started or ended, an error). A session with no state yet is asked sooner.
+const REPORT_POLL: Duration = Duration::from_secs(2);
+const REPORT_FIRST: Duration = Duration::from_millis(250);
 const CUT_RETRY: Duration = Duration::from_secs(1);
 const CUT_FOR: Duration = Duration::from_secs(60);
 /// Why lightd reopened a session in another host, for that host to show it (host/light-host.mjs, host/shared-host.mjs).
@@ -484,6 +488,8 @@ struct Session {
     writer: Option<Writer>,
     input: VecDeque<u8>,
     report: Report,
+    /// When `report` was last filled in from the host (or the session placed), for REPORT_POLL.
+    reported: Instant,
     work: Option<Work>,
     quit: Option<Quit>,
     pty_closed: bool,
@@ -531,6 +537,27 @@ impl Session {
             let _ = self.start(None, Action::Nap, "nap");
         }
     }
+    /// Asks the host for the session's state when its last report is old enough. A napped or exited session is left
+    /// alone: a wake, nap or status reply refreshes the report, and a napped Pi is quiet. Only one request is in
+    /// flight at a time (start refuses while work is pending).
+    fn poll_report(&mut self) {
+        if self.work.is_some() || self.starting() || self.quit.is_some() {
+            return;
+        }
+        if matches!(self.report.renderer.as_str(), "napped" | "exited") {
+            return;
+        }
+        let every = if self.report.activity == "unknown" {
+            REPORT_FIRST
+        } else {
+            REPORT_POLL
+        };
+        if self.reported.elapsed() < every {
+            return;
+        }
+        let _ = self.start(None, Action::Control, "status");
+    }
+
     fn info(&self, op: &str) -> Value {
         let mut value = json!({"op":op,"id":self.id,"number":self.number,"name":self.name,
             "cwd":self.launch.cwd,"model":self.host_model.name(),"age":self.started.elapsed().as_secs(),
@@ -1216,6 +1243,7 @@ impl Broker {
                     blocked: None,
                     woke: None,
                 },
+                reported: Instant::now(),
                 work: None,
                 quit: None,
                 pty_closed: false,
@@ -1828,6 +1856,7 @@ impl Broker {
                 let _ = session.start(None, Action::Control, "status");
             } else {
                 session.update_auto_nap();
+                session.poll_report();
             }
             if let Some(reply) = session
                 .quit
@@ -2111,6 +2140,7 @@ impl Broker {
     fn complete(&mut self, slot: SessionId, result: io::Result<Report>) {
         let session = self.sessions.get_mut(&slot).unwrap();
         let work = session.work.take().unwrap();
+        session.reported = Instant::now();
         let was_napped = session.report.renderer == "napped";
         let report = match result {
             Ok(report) => {
@@ -2324,6 +2354,7 @@ impl Broker {
             blocked: None,
             woke: None,
         };
+        session.reported = Instant::now();
         if let Some(work) = session.work.take()
             && let Some(id) = work.client
         {
