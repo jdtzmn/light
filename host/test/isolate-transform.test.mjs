@@ -89,9 +89,11 @@ test('a cold transform leaves the host as small as a warm load, and the transfor
 for (const imports of [false, true])
   test(`a transform process killed by a signal fails that load only, and the next miss gets a fresh one (${imports ? 'import' : 'require'})`, async () => {
     const cacheDir = cache('killed');
-    // One transform process, so the one to kill is the one that holds the big module.
+    // One transform process, so the one to kill is the one that holds the big module. It stops itself once it has
+    // the request: a kill before then (between the relay's fork and its send) is a failure to start, which the host
+    // rightly transforms in its own thread.
     const child = spawn(process.execPath, ['--expose-gc', probe, big, ...small], {
-      env: { ...env(cacheDir, imports), LIGHT_TRANSFORM_WORKERS: '1' },
+      env: { ...env(cacheDir, imports), LIGHT_TRANSFORM_WORKERS: '1', LIGHT_TEST_TRANSFORM_STOP: big },
     });
     let stdout = '';
     let stderr = '';
@@ -102,12 +104,16 @@ for (const imports of [false, true])
     let transformer;
     while (!transformer) {
       await new Promise(resolve => setTimeout(resolve, 50));
-      assert.equal(child.exitCode, null, `the probe exited before its transform process started: ${stderr}`);
-      try {
-        transformer = Number(execFileSync('pgrep', ['-P', String(child.pid)], { encoding: 'utf8' }).trim());
-      } catch (error) {
-        if (error.status !== 1) throw error; // 1: none yet; anything else, such as no pgrep, is a broken run
-      }
+      assert.equal(
+        child.exitCode,
+        null,
+        `the probe exited before its transform process took the big module: ${stderr}`,
+      );
+      transformer = execFileSync('ps', ['-A', '-o', 'pid=,ppid=,stat='], { encoding: 'utf8' })
+        .split('\n')
+        .map(line => line.trim().split(/\s+/))
+        .find(([, ppid, stat]) => ppid === String(child.pid) && stat?.startsWith('T'))
+        ?.map(Number)[0];
     }
     process.kill(transformer, 'SIGKILL');
     assert.equal(await exited, 0, stderr);
