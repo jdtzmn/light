@@ -234,6 +234,22 @@ struct AutoNap {
     /// typing since: each one doubles the quiet period, so an extension that redraws on a timer settles to
     /// a nap every few minutes at most, not one a minute.
     strays: u32,
+    /// Where the last chunk of output left off in an escape sequence, so a sequence split across reads still hides.
+    parse: Escape,
+}
+
+/// Where the scan for visible output stands: Pi's redraws arrive as escape sequences that may span reads.
+#[derive(Clone, Copy, PartialEq)]
+enum Escape {
+    Text,
+    /// After ESC.
+    Esc,
+    /// Inside CSI (`ESC [`), until its final byte.
+    Csi,
+    /// Inside a string (OSC, DCS, ...), until BEL or ST.
+    Str,
+    /// After ESC inside a string: `\` ends it.
+    StrEsc,
 }
 
 impl AutoNap {
@@ -242,6 +258,7 @@ impl AutoNap {
             policy,
             due: None,
             strays: 0,
+            parse: Escape::Text,
         };
         auto.activity(now);
         auto
@@ -266,11 +283,44 @@ impl AutoNap {
         self.activity(now);
     }
 
-    /// Anything Pi writes to the terminal means the pane is not quiet. Pi redraws its working spinner every 80 ms
+    /// Whether `bytes` put anything on screen: text, not just escape sequences and control characters. Pi redraws
+    /// the status line and widgets without changing a cell (synchronized-output begin and end, a cursor move, hide
+    /// cursor), and an extension that sets its status on a timer makes that redraw every second; that is not activity.
+    fn visible(&mut self, bytes: &[u8]) -> bool {
+        let mut visible = false;
+        for &byte in bytes {
+            self.parse = match (self.parse, byte) {
+                (Escape::Text, 0x1b) => Escape::Esc,
+                (Escape::Text, 0x00..=0x1f | 0x7f) => Escape::Text,
+                (Escape::Text, _) => {
+                    visible = true;
+                    Escape::Text
+                }
+                (Escape::Esc, b'[') => Escape::Csi,
+                (Escape::Esc, b']' | b'P' | b'X' | b'^' | b'_') => Escape::Str,
+                (Escape::Esc, 0x1b) => Escape::Esc,
+                // Two-byte sequences (ESC 7, ESC M, ...) and intermediates are not text either.
+                (Escape::Esc, _) => Escape::Text,
+                (Escape::Csi, 0x40..=0x7e) => Escape::Text,
+                (Escape::Csi, 0x1b) => Escape::Esc,
+                (Escape::Csi, _) => Escape::Csi,
+                (Escape::Str, 0x07) => Escape::Text,
+                (Escape::Str, 0x1b) => Escape::StrEsc,
+                (Escape::Str, _) => Escape::Str,
+                (Escape::StrEsc, b'\\') => Escape::Text,
+                (Escape::StrEsc, _) => Escape::Str,
+            };
+        }
+        visible
+    }
+
+    /// Pi wrote `bytes` to the terminal. Text means the pane is not quiet. Pi redraws its working spinner every 80 ms
     /// for the whole turn, so a silent tool call still counts; the host refuses a nap while the agent is busy besides
-    /// (an extension's static working indicator stops that redraw).
-    fn output(&mut self, now: Instant) {
-        self.activity(now);
+    /// (an extension's static working indicator stops that redraw). A redraw that shows nothing new does not count.
+    fn output(&mut self, now: Instant, bytes: &[u8]) {
+        if self.visible(bytes) {
+            self.activity(now);
+        }
     }
 
     /// A napped host woke itself because Pi asked to draw; `stray` when nothing but a bare render request was behind it.
@@ -305,7 +355,7 @@ mod auto_nap_tests {
         // A turn that streams for ten minutes: output every second, never quiet for a minute.
         for second in 1..=600 {
             let now = start + Duration::from_secs(second);
-            auto.output(now);
+            auto.output(now, b"text");
             assert_eq!(auto.due, Some(now + POLICY.quiet));
             assert!(auto.due.is_some_and(|due| now < due), "due after {second} s of output");
         }
@@ -329,7 +379,7 @@ mod auto_nap_tests {
         };
         let mut auto = AutoNap::new(off, start);
         assert_eq!(auto.due, None);
-        auto.output(start);
+        auto.output(start, b"text");
         auto.typed(start);
         auto.woke(true, start);
         assert_eq!(auto.due, None);
@@ -377,10 +427,39 @@ mod auto_nap_tests {
         }
         assert_eq!(expected, POLICY.quiet * 16, "the backoff stops doubling");
         // The wake's own redraw reaches the pane as output, which is not typing.
-        auto.output(now);
+        auto.output(now, b"text");
         assert_eq!(auto.due, Some(now + expected));
         auto.typed(now);
         assert_eq!(auto.due, Some(now + POLICY.quiet), "typing ends the backoff");
+    }
+
+    #[test]
+    fn a_redraw_that_shows_nothing_does_not_keep_a_session_awake() {
+        let start = Instant::now();
+        let mut auto = AutoNap::new(POLICY, start);
+        // What Pi writes each time an extension sets its status to the same text.
+        for second in 1..=600 {
+            auto.output(start + Duration::from_secs(second), b"\x1b[?2026h\x1b[26;1H\x1b[?25l\x1b[?2026l");
+        }
+        assert_eq!(auto.due, Some(start + POLICY.quiet), "a redraw with no text is not activity");
+        // Sequences with a payload and no text are not either.
+        auto.output(start + Duration::from_secs(5), b"\x1b]0;title\x07\x1b]8;;http://x\x1b\\\r\n\x1b7\x1b8");
+        assert_eq!(auto.due, Some(start + POLICY.quiet));
+    }
+
+    #[test]
+    fn text_is_activity_even_when_an_escape_sequence_is_split_across_reads() {
+        let start = Instant::now();
+        let mut auto = AutoNap::new(POLICY, start);
+        let later = start + Duration::from_secs(30);
+        auto.output(later, b"\x1b[3");
+        auto.output(later, b"8;5;1m");
+        assert_eq!(auto.due, Some(start + POLICY.quiet), "the rest of a split sequence is not text");
+        auto.output(later, b"\x1b[?2026h\x1b[1mhello");
+        assert_eq!(auto.due, Some(later + POLICY.quiet), "text after a sequence counts");
+        let now = later + Duration::from_secs(1);
+        auto.output(now, "\u{2713}".as_bytes());
+        assert_eq!(auto.due, Some(now + POLICY.quiet), "multibyte text counts");
     }
 
     #[test]
@@ -1708,7 +1787,7 @@ impl Broker {
             };
             // Pi has drawn: whatever was starting is done.
             session.progress = None;
-            session.auto_nap.output(Instant::now());
+            session.auto_nap.output(Instant::now(), &buffer[..read]);
             session.woke_check |= session.napping();
             if let Some(writer) = session.writer {
                 self.output(writer, &buffer[..read]);
@@ -2118,7 +2197,7 @@ impl Broker {
                     session.report = report.clone();
                     if was_napped && report.renderer != "napped" {
                         // A wake can outlast the quiet period; what was typed behind it must not meet a nap.
-                        session.auto_nap.output(Instant::now());
+                        session.auto_nap.activity(Instant::now());
                     }
                 }
                 if was_napped
