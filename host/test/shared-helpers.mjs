@@ -66,7 +66,7 @@ export async function startSharedHost({ env = {}, nodeArgs = [], path = sharedHo
     call: request => call(socket, request),
     // lightd's request to cut off a stuck session (host/stall-watch.mjs).
     cut: session => call(`${socket}.cut`, { op: 'cut', session }),
-    async spawn(id, slot, { columns = 100, rows = 28 } = {}) {
+    async spawn(id, slot, { columns = 100, rows = 28, answer } = {}) {
       const reply = await call(socket, {
         op: 'spawn',
         session: id,
@@ -77,7 +77,7 @@ export async function startSharedHost({ env = {}, nodeArgs = [], path = sharedHo
         rows,
       });
       if (!reply.ok) throw new Error(reply.reason);
-      return session(socket, id, { columns, rows });
+      return session(socket, id, { columns, rows, answer });
     },
     async dispose() {
       if (child.exitCode === null && child.signalCode === null) {

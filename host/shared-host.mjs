@@ -22,6 +22,7 @@ import { PATCHES, patchFileUrl } from './pi-patches.mjs';
 import { installExtensionIsolation } from './isolate/index.mjs';
 import { endGroup, onLightdGone } from './lifeline.mjs';
 import { installSessionChdir, installSessionShims } from './session-shims.mjs';
+import { installTerminalState } from './terminal-state.mjs';
 import { verdict, watchStalls } from './stall-watch.mjs';
 import { watchClosed } from './close-sentinel.mjs';
 import { LOAD_STUCK_MS, STUCK_MS, harm, hungLoading, stuck } from './harm.mjs';
@@ -35,6 +36,9 @@ const current = () => als.getStore();
 const detachedChildren = installDetachedChildren(current);
 // Each session keeps the API providers its extensions register, through another's /reload.
 const apiProviders = installApiProviders(() => (current()?.id === undefined ? undefined : current()));
+// Each session keeps what its own terminal negotiated (kitty keyboard, image protocol, cell size) and its color
+// level, hooked before Pi loads.
+const terminalState = installTerminalState(() => (current()?.id === undefined ? undefined : current()));
 // Extension isolation hooks Pi's unbundled extension loader, so it must be installed before anything imports Pi.
 const isolation = await installExtensionIsolation({
   sessionOf: () => current()?.id,
@@ -134,6 +138,8 @@ installSessionChdir(current);
 // own directory here; keep the per-session one in place.
 const sessionCwd = process.cwd;
 Object.defineProperty(process, 'cwd', { configurable: true, get: () => sessionCwd, set() {} });
+// After the env and isatty shims: chalk's color level is found per session from them (host/terminal-state.mjs).
+await terminalState.load();
 
 // Process listeners. Only the host is ever signalled, and it quits sessions through Pi the way
 // worker-host does, so a session's signal listeners are kept but never attached: Pi's SIGTERM handler
@@ -193,13 +199,7 @@ const crashed = error => {
 process.on('uncaughtException', crashed);
 process.on('unhandledRejection', crashed);
 
-// chalk settles its color level once, when it loads, from tty.isatty(1) and the environment. Load the
-// session program as if on a truecolor xterm, which is what Light clients are.
-// shortcut: one color level for every session; upgrade to per-attachment capabilities (M20) if clients differ.
-const loading = { env: { ...hostEnv, TERM: 'xterm-256color', COLORTERM: 'truecolor' } };
-const start = await als.run(loading, async () => (await import(entry)).default(als));
-// The rest of this module would carry on inside the loading store (the await resumes in it); the host is no session.
-als.enterWith(undefined);
+const start = await (await import(entry)).default(als);
 
 // One session's synchronous work freezes them all: log every stall with the session and extension behind it,
 // and keep a per-session tally for status replies. Nothing is written into the session: an extension that stalls
