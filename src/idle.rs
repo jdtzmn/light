@@ -54,6 +54,7 @@
 //! [`Idle::due`] passes. An event stamped at exactly the instant the threshold is reached wins: the session is not
 //! idle at `due` if activity happens at `due`, because the event is applied before the question is asked.
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 /// What happened to a session. Hosts report the turn and tool events; lightd observes input and output itself.
@@ -67,14 +68,17 @@ pub enum Event {
     ToolStarted,
     /// A tool ended. An end with no start open is ignored.
     ToolEnded,
-    /// How many background tasks the session is waiting on now. A level, not a change: `Background(0)` clears it.
-    Background(u32),
+    /// How many background tasks `source` has the session waiting on now. A level, not a change:
+    /// `Background(source, 0)` clears it. Sources are kept apart, so two extensions' counts do not overwrite each other.
+    Background(u32, u32),
     /// The user typed, resized or came back to the pane: whatever the host draws next is wanted.
     Input,
+    /// The quiet period starts over for a reason that is not the user: a policy reload, or a host that woke itself.
+    Reset,
     /// Pi wrote to the terminal.
     Output(Output),
-    /// The session errored. Its turn and tools are over and it waits for the user, so it is not busy; the error
-    /// is activity, so the quiet period starts at it.
+    /// The session errored. The error is activity, so the quiet period starts at it. It does not end a turn or its
+    /// tools: Pi may retry, and the host says when the turn ends.
     Errored,
     /// The host behind the session was restarted or replaced: nothing it was doing survives, and the new host is
     /// fresh, so the quiet period starts over. It may be a host that sends no updates, so the session is unfed
@@ -96,10 +100,17 @@ pub struct State {
     pub tools: u32,
     /// Background tasks the session waits on now.
     pub background: u32,
-    /// A dialog or overlay waits for the user. Not busy to the user, who is wanted, but not a moment to nap or move.
-    pub prompt: bool,
+    /// A dialog or overlay waits for the user: not a moment to nap or move the session.
+    pub blocked: bool,
     /// How many errors the session has had; a rise is an error, which is activity.
     pub errors: u32,
+}
+
+impl State {
+    /// Whether the host says something is running or waits for the user.
+    pub fn busy(&self) -> bool {
+        self.turn || self.tools > 0 || self.background > 0 || self.blocked
+    }
 }
 
 /// A host's numbered snapshot of a session's [`State`]. `epoch` names the host process (a new one starts its
@@ -129,70 +140,97 @@ pub enum Transition {
     Busy,
 }
 
-/// The idle state of one session.
+/// How long a host's word that a session is busy holds without being said again. A host repeats its state about
+/// every 15 s while it is busy, so a lost "it ended" cannot keep a session from idling for more than this.
+pub const LEASE: Duration = Duration::from_secs(60);
+
+/// What one session is doing and when it last did anything. One per session, fed once, so every consumer (nap,
+/// relocation, draining, hibernation) reads the same facts and the same output classifier. It holds no threshold:
+/// ask [`Activity::is_idle_for`] with the consumer's own, or follow one with an [`Edge`].
 #[derive(Clone, Debug)]
-pub struct Idle {
-    threshold: Duration,
+pub struct Activity {
     last_activity: Instant,
+    last_input: Option<Instant>,
+    /// The latest time any call carried, so a caller that passes an earlier one does not step the session back.
+    latest: Instant,
     turn: bool,
     tools: u32,
-    background: u32,
-    /// What the last call reported, so each call returns only an edge.
-    idle: bool,
+    background: BTreeMap<u32, u32>,
     screen: Screen,
-    /// A host feeds this session (see [`Update`]): output is not read, and the facts above are the host's.
+    /// A host feeds this session (see [`Update`]): output is not read, and `hosted` is the host's word.
     fed: bool,
-    /// The last update taken: the host, its number and what it said about dialogs and errors.
+    hosted: State,
+    /// When the host last said anything: its busy states hold for [`LEASE`] from then.
+    leased_at: Instant,
+    /// The last update taken: the host and its number.
     epoch: u64,
     seq: u64,
-    prompt: bool,
     errors: u32,
     /// An update was missed or arrived late since the host last said everything.
     resync: bool,
 }
 
-impl Idle {
-    /// A session that starts now: not idle until `threshold` passes with nothing happening.
-    pub fn new(now: Instant, threshold: Duration) -> Self {
+/// What a session is doing at some instant, as far as time alone decides it.
+struct View {
+    busy: bool,
+    last: Instant,
+    /// When the host's word that it is busy runs out, if that is all that keeps the session busy.
+    lease_end: Option<Instant>,
+}
+
+impl Activity {
+    /// A session that starts now.
+    pub fn new(now: Instant) -> Self {
         Self {
-            threshold,
             last_activity: now,
+            last_input: None,
+            latest: now,
             turn: false,
             tools: 0,
-            background: 0,
-            idle: false,
+            background: BTreeMap::new(),
             screen: Screen::default(),
             fed: false,
+            hosted: State::default(),
+            leased_at: now,
             epoch: 0,
             seq: 0,
-            prompt: false,
             errors: 0,
             resync: false,
         }
     }
 
-    /// Applies an event that happened at `now`; returns the edge it caused, if any.
-    pub fn apply(&mut self, now: Instant, event: Event) -> Option<Transition> {
-        let was_busy = self.busy();
+    /// Applies an event that happened at `now`.
+    pub fn apply(&mut self, now: Instant, event: Event) {
+        self.expire(now);
+        self.latest = self.latest.max(now);
+        let now = self.latest;
+        let was_busy = self.busy_at(now);
         match event {
             Event::TurnStarted => self.turn = true,
             Event::TurnEnded => self.turn = false,
             Event::ToolStarted => self.tools = self.tools.saturating_add(1),
             Event::ToolEnded => self.tools = self.tools.saturating_sub(1),
-            Event::Background(count) => self.background = count,
-            Event::Input => self.stamp(now),
+            Event::Background(source, level) => {
+                if level == 0 {
+                    self.background.remove(&source);
+                } else {
+                    self.background.insert(source, level);
+                }
+            }
+            Event::Input => {
+                self.last_input = Some(now);
+                self.stamp(now);
+            }
+            Event::Reset => self.stamp(now),
             // A fed session's host says what it is doing; what it draws is no news.
             Event::Output(Output::Visible) if !self.fed => self.stamp(now),
             Event::Output(_) => {}
-            Event::Errored => {
-                self.turn = false;
-                self.tools = 0;
-                self.stamp(now);
-            }
+            // Pi may retry after an error, so the turn goes on until the host says it ended.
+            Event::Errored => self.stamp(now),
             Event::Restarted => {
                 self.turn = false;
                 self.tools = 0;
-                self.background = 0;
+                self.background.clear();
                 self.screen = Screen::default();
                 self.unfeed();
                 self.stamp(now);
@@ -207,15 +245,22 @@ impl Idle {
                 self.resync = false;
             }
         }
-        if was_busy && !self.busy() {
+        if was_busy && !self.busy_at(now) {
             self.stamp(now);
         }
-        self.settle(now)
     }
 
-    /// The user typed.
-    pub fn input(&mut self, now: Instant) -> Option<Transition> {
-        self.apply(now, Event::Input)
+    /// Pi wrote `bytes` to the terminal: classifies them (a sequence split across calls is followed) and applies
+    /// the result.
+    pub fn output(&mut self, now: Instant, bytes: &[u8]) {
+        let output = self.screen.classify(bytes);
+        self.apply(now, Event::Output(output));
+    }
+
+    /// Time has passed: a host's word that has run out ends, and the quiet period starts then.
+    pub fn tick(&mut self, now: Instant) {
+        self.expire(now);
+        self.latest = self.latest.max(now);
     }
 
     /// Whether a host feeds this session, so that output is ignored.
@@ -228,50 +273,77 @@ impl Idle {
         self.resync
     }
 
-    /// Pi wrote `bytes` to the terminal: classifies them (a sequence split across calls is followed) and applies
-    /// the result.
-    pub fn output(&mut self, now: Instant, bytes: &[u8]) -> Option<Transition> {
-        let output = self.screen.classify(bytes);
-        self.apply(now, Event::Output(output))
+    /// When the user last typed or came back, if they have.
+    pub fn last_input(&self) -> Option<Instant> {
+        self.last_input
     }
 
-    /// Time has passed: reports the edge to idle if the threshold has been reached since the last call.
-    pub fn poll(&mut self, now: Instant) -> Option<Transition> {
-        self.settle(now)
+    /// Whether something is running at `now`: a turn, a tool, background work or a dialog, however long ago anything
+    /// was drawn. A host's word that it is busy lapses [`LEASE`] after it last spoke.
+    pub fn busy_at(&self, now: Instant) -> bool {
+        self.view(now).busy
     }
 
-    /// Changes how long a quiet session takes to become idle. Timed from its last activity, so it can make an
-    /// idle session busy again (a longer threshold) or idle (a shorter one): call [`Idle::poll`] afterwards.
-    pub fn set_threshold(&mut self, threshold: Duration) {
-        self.threshold = threshold;
-    }
-
-    /// The threshold now in force.
-    pub fn threshold(&self) -> Duration {
-        self.threshold
-    }
-
-    /// Whether something is running: a turn, a tool or background work, however long ago anything was drawn.
-    pub fn busy(&self) -> bool {
-        self.turn || self.tools > 0 || self.background > 0 || self.prompt
-    }
-
-    /// Whether the session is idle at `now`: nothing is running and `threshold` has passed since its last
-    /// activity. Exactly `threshold` after counts.
-    pub fn is_idle(&self, now: Instant) -> bool {
-        !self.busy() && now >= self.last_activity + self.threshold
+    /// How long the session has been quiet at `now`; `None` while something is running.
+    pub fn quiet_for(&self, now: Instant) -> Option<Duration> {
+        let now = now.max(self.latest);
+        let view = self.view(now);
+        (!view.busy).then(|| now.saturating_duration_since(view.last))
     }
 
     /// When the session last did anything; `None` while something is running, since it is doing something now.
-    /// An idle session has been idle since `quiet_since() + threshold`.
     pub fn quiet_since(&self) -> Option<Instant> {
-        (!self.busy()).then_some(self.last_activity)
+        let view = self.view(self.latest);
+        (!view.busy).then_some(view.last)
     }
 
-    /// When the session becomes idle if nothing else happens; `None` while something is running, for then
-    /// time alone will not do it.
-    pub fn due(&self) -> Option<Instant> {
-        (!self.busy()).then(|| self.last_activity + self.threshold)
+    /// Whether the session is idle at `now` for a consumer that wants `threshold` of quiet: nothing is running and
+    /// the threshold has passed since the last activity. Exactly `threshold` after counts, but never at the
+    /// instant of the activity itself, so a threshold of zero means "strictly after". A threshold too large to
+    /// add is never reached.
+    pub fn is_idle_for(&self, now: Instant, threshold: Duration) -> bool {
+        let now = now.max(self.latest);
+        let view = self.view(now);
+        !view.busy && view.last.checked_add(threshold).is_some_and(|due| now >= due && now > view.last)
+    }
+
+    /// When the session becomes idle for `threshold` if nothing happens; `None` while something that time alone
+    /// does not end is running, and for a threshold too large to add ("never").
+    pub fn due_for(&self, threshold: Duration) -> Option<Instant> {
+        let view = self.view(self.latest);
+        let from = if view.busy { view.lease_end? } else { view.last };
+        let due = from.checked_add(threshold)?;
+        // A zero threshold is met one instant after the activity.
+        Some(if threshold.is_zero() {
+            due.checked_add(Duration::from_nanos(1))?
+        } else {
+            due
+        })
+    }
+
+    fn other_busy(&self) -> bool {
+        self.turn || self.tools > 0 || self.background.values().any(|level| *level > 0)
+    }
+
+    fn lease_end(&self) -> Option<Instant> {
+        self.leased_at.checked_add(LEASE)
+    }
+
+    fn view(&self, now: Instant) -> View {
+        let now = now.max(self.latest);
+        let hosted = self.fed && self.hosted.busy();
+        let end = self.lease_end();
+        // With no end to the lease, the host's word holds for ever.
+        let lapsed = hosted && end.is_some_and(|end| now >= end);
+        let held = hosted && !lapsed;
+        View {
+            busy: self.other_busy() || held,
+            last: match end {
+                Some(end) if lapsed => self.last_activity.max(end),
+                _ => self.last_activity,
+            },
+            lease_end: if !self.other_busy() && held { end } else { None },
+        }
     }
 
     /// Takes a host's snapshot as the session's state. A new `epoch` is a new host, with nothing missed; the same
@@ -288,42 +360,164 @@ impl Idle {
             self.errors = 0;
             self.resync = false;
         }
-        let State {
-            turn,
-            tools,
-            background,
-            prompt,
-            errors,
-        } = update.state;
-        if errors > self.errors || (prompt && !self.prompt) {
+        let state = update.state;
+        if state.errors > self.errors || (state.blocked && !self.hosted.blocked) {
             self.stamp(now);
         }
         self.fed = true;
         (self.epoch, self.seq) = (update.epoch, update.seq);
-        (self.turn, self.tools, self.background) = (turn, tools, background);
-        (self.prompt, self.errors) = (prompt, errors);
+        self.errors = state.errors;
+        self.hosted = state;
+        self.leased_at = now;
+    }
+
+    /// A host's word that has run out ends: the quiet period starts then, and the word is dropped.
+    fn expire(&mut self, now: Instant) {
+        let now = now.max(self.latest);
+        if let Some(end) = self.lease_end()
+            && self.fed
+            && self.hosted.busy()
+            && now >= end
+        {
+            self.last_activity = self.last_activity.max(end);
+            self.hosted = State::default();
+        }
     }
 
     /// Back to reading output: no host is known to say what the session does.
     fn unfeed(&mut self) {
         self.fed = false;
+        self.hosted = State::default();
         (self.epoch, self.seq, self.errors) = (0, 0, 0);
-        self.prompt = false;
         self.resync = false;
     }
 
     fn stamp(&mut self, now: Instant) {
         // A clock that steps back must not push the quiet period into the past.
+        self.latest = self.latest.max(now);
         self.last_activity = self.last_activity.max(now);
     }
+}
 
-    fn settle(&mut self, now: Instant) -> Option<Transition> {
-        let idle = self.is_idle(now);
+/// Follows whether a session is idle for one consumer's threshold, reporting each edge once.
+#[derive(Clone, Copy, Debug)]
+pub struct Edge {
+    threshold: Duration,
+    idle: bool,
+}
+
+impl Edge {
+    /// An edge tracker for a session that is not idle yet.
+    pub fn new(threshold: Duration) -> Self {
+        Self { threshold, idle: false }
+    }
+
+    /// The threshold now in force.
+    pub fn threshold(&self) -> Duration {
+        self.threshold
+    }
+
+    /// Reports the edge, if the session has become idle or busy since the last call.
+    pub fn poll(&mut self, activity: &Activity, now: Instant) -> Option<Transition> {
+        let idle = activity.is_idle_for(now, self.threshold);
         if idle == self.idle {
             return None;
         }
         self.idle = idle;
         Some(if idle { Transition::Idle } else { Transition::Busy })
+    }
+
+    /// Changes the threshold, timed from the last activity: a longer one can make an idle session busy and a shorter
+    /// one idle, and the edge that causes is returned.
+    pub fn set_threshold(&mut self, activity: &Activity, now: Instant, threshold: Duration) -> Option<Transition> {
+        self.threshold = threshold;
+        self.poll(activity, now)
+    }
+}
+
+/// The idle state of one session for one consumer: an [`Activity`] and an [`Edge`] on it. Consumers that share a
+/// session's activity keep one [`Activity`] and an [`Edge`] each instead.
+#[derive(Clone, Debug)]
+pub struct Idle {
+    activity: Activity,
+    edge: Edge,
+}
+
+impl Idle {
+    /// A session that starts now: not idle until `threshold` passes with nothing happening.
+    pub fn new(now: Instant, threshold: Duration) -> Self {
+        Self {
+            activity: Activity::new(now),
+            edge: Edge::new(threshold),
+        }
+    }
+
+    /// The facts about the session, for queries with another threshold.
+    pub fn activity(&self) -> &Activity {
+        &self.activity
+    }
+
+    /// Applies an event that happened at `now`; returns the edge it caused, if any.
+    pub fn apply(&mut self, now: Instant, event: Event) -> Option<Transition> {
+        self.activity.apply(now, event);
+        self.edge.poll(&self.activity, now)
+    }
+
+    /// The user typed.
+    pub fn input(&mut self, now: Instant) -> Option<Transition> {
+        self.apply(now, Event::Input)
+    }
+
+    /// Pi wrote `bytes` to the terminal; see [`Activity::output`].
+    pub fn output(&mut self, now: Instant, bytes: &[u8]) -> Option<Transition> {
+        self.activity.output(now, bytes);
+        self.edge.poll(&self.activity, now)
+    }
+
+    /// Time has passed: reports the edge to idle if the threshold has been reached since the last call.
+    pub fn poll(&mut self, now: Instant) -> Option<Transition> {
+        self.activity.tick(now);
+        self.edge.poll(&self.activity, now)
+    }
+
+    /// Changes how long a quiet session takes to become idle; see [`Edge::set_threshold`].
+    pub fn set_threshold(&mut self, now: Instant, threshold: Duration) -> Option<Transition> {
+        self.edge.set_threshold(&self.activity, now, threshold)
+    }
+
+    /// The threshold now in force.
+    pub fn threshold(&self) -> Duration {
+        self.edge.threshold()
+    }
+
+    /// Whether a host feeds this session, so that output is ignored.
+    pub fn fed(&self) -> bool {
+        self.activity.fed()
+    }
+
+    /// Whether the host should be asked for its state.
+    pub fn needs_resync(&self) -> bool {
+        self.activity.needs_resync()
+    }
+
+    /// Whether something is running as of the latest call.
+    pub fn busy(&self) -> bool {
+        self.activity.busy_at(self.activity.latest)
+    }
+
+    /// Whether the session is idle at `now`.
+    pub fn is_idle(&self, now: Instant) -> bool {
+        self.activity.is_idle_for(now, self.edge.threshold())
+    }
+
+    /// When the session last did anything; `None` while something is running.
+    pub fn quiet_since(&self) -> Option<Instant> {
+        self.activity.quiet_since()
+    }
+
+    /// When the session becomes idle if nothing happens; `None` while something is running or never.
+    pub fn due(&self) -> Option<Instant> {
+        self.activity.due_for(self.edge.threshold())
     }
 }
 
@@ -340,11 +534,13 @@ enum Scan {
     Text,
     /// After ESC.
     Esc,
+    /// After ESC and intermediate bytes (`ESC ( B`, `ESC # 8`): the next byte ends the sequence.
+    EscIntermediate,
     /// Inside CSI (`ESC [`), until its final byte.
     Csi,
     /// Inside a string (OSC, DCS, ...), until BEL or ST.
     Str,
-    /// After ESC inside a string: `\` ends it.
+    /// After ESC inside a string: `\` ends it, anything else aborts it and begins a new sequence.
     StrEsc,
 }
 
@@ -352,7 +548,12 @@ impl Screen {
     fn classify(&mut self, bytes: &[u8]) -> Output {
         let mut visible = false;
         for &byte in bytes {
-            self.state = match (self.state, byte) {
+            let mut state = self.state;
+            // An ESC in a string that is not ST aborts the string; the byte then starts the new sequence.
+            if state == Scan::StrEsc && byte != b'\\' {
+                state = Scan::Esc;
+            }
+            self.state = match (state, byte) {
                 (Scan::Text, 0x1b) => Scan::Esc,
                 (Scan::Text, 0x00..=0x1f | 0x7f) => Scan::Text,
                 (Scan::Text, _) => {
@@ -362,16 +563,16 @@ impl Screen {
                 (Scan::Esc, b'[') => Scan::Csi,
                 (Scan::Esc, b']' | b'P' | b'X' | b'^' | b'_') => Scan::Str,
                 (Scan::Esc, 0x1b) => Scan::Esc,
+                (Scan::Esc | Scan::EscIntermediate, 0x20..=0x2f) => Scan::EscIntermediate,
                 // Two-byte sequences (ESC 7, ESC M, ...) are not text either.
-                (Scan::Esc, _) => Scan::Text,
+                (Scan::Esc | Scan::EscIntermediate, _) => Scan::Text,
                 (Scan::Csi, 0x40..=0x7e) => Scan::Text,
                 (Scan::Csi, 0x1b) => Scan::Esc,
                 (Scan::Csi, _) => Scan::Csi,
                 (Scan::Str, 0x07) => Scan::Text,
                 (Scan::Str, 0x1b) => Scan::StrEsc,
                 (Scan::Str, _) => Scan::Str,
-                (Scan::StrEsc, b'\\') => Scan::Text,
-                (Scan::StrEsc, _) => Scan::Str,
+                (Scan::StrEsc, _) => Scan::Text,
             };
         }
         if visible { Output::Visible } else { Output::Cosmetic }
@@ -380,7 +581,7 @@ impl Screen {
 
 #[cfg(test)]
 mod tests {
-    use super::{Event, Idle, Output, State, Transition, Update};
+    use super::{Activity, Event, Idle, LEASE, Output, State, Transition, Update};
     use std::time::{Duration, Instant};
 
     const THRESHOLD: Duration = Duration::from_secs(60);
@@ -541,22 +742,25 @@ mod tests {
             (
                 "background work keeps it busy until cleared",
                 &[
-                    Ev(1, Background(2), None),
+                    Ev(1, Background(0, 2), None),
                     IsIdle(1000, false),
-                    Ev(1000, Background(1), None),
+                    Ev(1000, Background(0, 1), None),
                     Due(None),
-                    Ev(2000, Background(0), None),
+                    Ev(2000, Background(0, 0), None),
                     Due(Some(2060)),
                 ],
             ),
             (
-                "an error mid-turn ends the turn and the tools, and starts the quiet period",
+                "an error mid-turn is activity but does not end the turn: Pi may retry",
                 &[
                     Ev(5, TurnStarted, None),
                     Ev(6, ToolStarted, None),
                     Ev(100, Errored, None),
-                    Due(Some(160)),
-                    Poll(160, Some(Idles)),
+                    Due(None),
+                    Ev(110, ToolEnded, None),
+                    Ev(120, TurnEnded, None),
+                    Due(Some(180)),
+                    Poll(180, Some(Idles)),
                 ],
             ),
             (
@@ -568,7 +772,7 @@ mod tests {
                 &[
                     Ev(5, TurnStarted, None),
                     Ev(6, ToolStarted, None),
-                    Ev(7, Background(3), None),
+                    Ev(7, Background(0, 3), None),
                     Ev(500, Restarted, None),
                     Due(Some(560)),
                     Poll(560, Some(Idles)),
@@ -668,14 +872,13 @@ mod tests {
         let clock = Clock::new();
         let mut idle = Idle::new(clock.at(0), THRESHOLD);
         assert_eq!(idle.poll(clock.at(60)), Some(Transition::Idle));
-        idle.set_threshold(THRESHOLD * 2);
         assert_eq!(
-            idle.poll(clock.at(61)),
+            idle.set_threshold(clock.at(60), THRESHOLD * 2),
             Some(Transition::Busy),
-            "a longer threshold is not met yet"
+            "a longer threshold is not met yet, and the change says so"
         );
         assert_eq!(idle.poll(clock.at(120)), Some(Transition::Idle));
-        idle.set_threshold(Duration::from_secs(10));
+        assert_eq!(idle.set_threshold(clock.at(120), Duration::from_secs(10)), None);
         assert_eq!(idle.threshold(), Duration::from_secs(10));
         assert_eq!(
             idle.poll(clock.at(121)),
@@ -723,7 +926,7 @@ mod tests {
                     1 => (Some(Event::TurnEnded), None),
                     2 => (Some(Event::ToolStarted), None),
                     3 => (Some(Event::ToolEnded), None),
-                    4 => (Some(Event::Background(random.next(3) as u32)), None),
+                    4 => (Some(Event::Background(0, random.next(3) as u32)), None),
                     5 => (Some(Event::Input), None),
                     6 => (Some(Event::Errored), None),
                     7 if random.next(10) == 0 => (Some(Event::Restarted), None),
@@ -742,11 +945,9 @@ mod tests {
                     Some(Event::TurnEnded) => turn = false,
                     Some(Event::ToolStarted) => tools += 1,
                     Some(Event::ToolEnded) => tools = tools.saturating_sub(1),
-                    Some(Event::Background(count)) => background = count,
+                    Some(Event::Background(_, count)) => background = count,
                     Some(Event::Input) => last_visible = second,
                     Some(Event::Errored) => {
-                        turn = false;
-                        tools = 0;
                         last_visible = second;
                     }
                     Some(Event::Restarted) => {
@@ -866,24 +1067,101 @@ mod tests {
                 ..State::default()
             },
             State {
-                prompt: true,
+                blocked: true,
                 ..State::default()
             },
         ];
         for state in busy {
             let mut idle = Idle::new(clock.at(0), THRESHOLD);
             idle.apply(clock.at(1), update(1, state));
-            for second in [10, 100, 100_000] {
+            for second in [10, 30, 59] {
                 idle.output(clock.at(second), REDRAW);
                 assert_eq!(idle.poll(clock.at(second)), None, "{state:?}");
                 assert!(!idle.is_idle(clock.at(second)), "{state:?} at {second}");
             }
-            assert_eq!(idle.due(), None);
+            // Only the host's word runs out, at the lease, and then the quiet period counts from there.
+            assert_eq!(idle.due(), Some(clock.at(1) + LEASE + THRESHOLD), "{state:?}");
             // The end of it starts the quiet period.
-            assert_eq!(idle.apply(clock.at(200_000), update(2, State::default())), None);
-            assert_eq!(idle.due(), Some(clock.at(200_060)), "{state:?}");
-            assert_eq!(idle.poll(clock.at(200_060)), Some(Transition::Idle));
+            assert_eq!(idle.apply(clock.at(59), update(2, State::default())), None);
+            assert_eq!(idle.due(), Some(clock.at(119)), "{state:?}");
+            assert_eq!(idle.poll(clock.at(119)), Some(Transition::Idle));
         }
+    }
+
+    #[test]
+    fn a_hosts_busy_word_lapses_unless_it_is_repeated() {
+        let clock = Clock::new();
+        let mut idle = Idle::new(clock.at(0), THRESHOLD);
+        let working = State {
+            turn: true,
+            ..State::default()
+        };
+        idle.apply(clock.at(1), update(1, working));
+        assert!(idle.busy());
+        // A heartbeat with the same state and a new number keeps it busy.
+        idle.apply(clock.at(50), update(2, working));
+        assert_eq!(idle.poll(clock.at(109)), None);
+        assert!(idle.busy());
+        // Silence ends it at the lease, and the quiet period starts there.
+        assert_eq!(idle.due(), Some(clock.at(50) + LEASE + THRESHOLD));
+        assert_eq!(idle.poll(clock.at(110)), None);
+        assert!(!idle.busy());
+        assert_eq!(idle.quiet_since(), Some(clock.at(110)));
+        assert_eq!(idle.poll(clock.at(170)), Some(Transition::Idle));
+    }
+
+    #[test]
+    fn stale_times_and_thresholds_that_overflow_are_safe() {
+        let clock = Clock::new();
+        let mut activity = Activity::new(clock.at(10));
+        activity.apply(clock.at(100), Event::Input);
+        // An earlier time does not step the session back.
+        activity.apply(clock.at(20), Event::Reset);
+        assert_eq!(activity.quiet_for(clock.at(50)), Some(Duration::ZERO));
+        assert!(activity.is_idle_for(clock.at(160), THRESHOLD));
+        // Zero means strictly after the last activity.
+        assert!(!activity.is_idle_for(clock.at(100), Duration::ZERO));
+        assert!(activity.is_idle_for(clock.at(101), Duration::ZERO));
+        // A threshold too large to add is never reached.
+        assert!(!activity.is_idle_for(clock.at(1_000_000), Duration::MAX));
+        assert_eq!(activity.due_for(Duration::MAX), None);
+    }
+
+    #[test]
+    fn a_reset_is_not_typing() {
+        let clock = Clock::new();
+        let mut activity = Activity::new(clock.at(0));
+        activity.apply(clock.at(5), Event::Reset);
+        assert_eq!(activity.last_input(), None);
+        activity.apply(clock.at(6), Event::Input);
+        assert_eq!(activity.last_input(), Some(clock.at(6)));
+    }
+
+    #[test]
+    fn background_work_is_counted_per_source() {
+        let clock = Clock::new();
+        let mut activity = Activity::new(clock.at(0));
+        activity.apply(clock.at(1), Event::Background(1, 2));
+        activity.apply(clock.at(2), Event::Background(2, 1));
+        activity.apply(clock.at(3), Event::Background(1, 0));
+        assert!(activity.busy_at(clock.at(4)), "the other source still has work");
+        activity.apply(clock.at(5), Event::Background(2, 0));
+        assert!(!activity.busy_at(clock.at(6)));
+    }
+
+    #[test]
+    fn an_escape_inside_a_string_aborts_it_and_intermediates_are_not_text() {
+        let clock = Clock::new();
+        let mut activity = Activity::new(clock.at(0));
+        // An OSC cut short by ESC [ ...: the CSI is a sequence, not text.
+        activity.output(clock.at(1), b"\x1b]0;title\x1b[2K");
+        assert_eq!(activity.quiet_for(clock.at(2)), Some(Duration::from_secs(2)));
+        // ESC ( B selects a charset: no text.
+        activity.output(clock.at(3), b"\x1b(B");
+        assert_eq!(activity.quiet_for(clock.at(4)), Some(Duration::from_secs(4)));
+        // But the text after it is text.
+        activity.output(clock.at(5), b"hi");
+        assert_eq!(activity.quiet_for(clock.at(6)), Some(Duration::from_secs(1)));
     }
 
     #[test]
@@ -902,9 +1180,9 @@ mod tests {
         idle.apply(clock.at(80), update(3, error));
         assert_eq!(idle.due(), Some(clock.at(130)));
         // A dialog opens and is answered: busy while it is open, a fresh quiet period after.
-        let prompt = State { prompt: true, ..error };
+        let prompt = State { blocked: true, ..error };
         idle.apply(clock.at(90), update(4, prompt));
-        assert_eq!(idle.due(), None);
+        assert!(idle.busy());
         idle.apply(clock.at(95), update(5, error));
         assert_eq!(idle.due(), Some(clock.at(155)));
     }
@@ -1006,10 +1284,22 @@ mod tests {
             let (mut second, mut seq, mut state) = (0u64, 0u64, State::default());
             let mut fed = false;
             let mut last = 0u64;
+            let mut leased = 0u64;
             for step in 0..400 {
                 second += random.next(40);
                 let at = clock.at(second);
-                let busy_before = state.turn || state.tools > 0 || state.background > 0 || state.prompt;
+                // The host's word that it is busy lapses when it stops repeating it.
+                if fed
+                    && (state.turn || state.tools > 0 || state.background > 0 || state.blocked)
+                    && second >= leased + LEASE.as_secs()
+                {
+                    last = last.max(leased + LEASE.as_secs());
+                    state = State {
+                        errors: state.errors,
+                        ..State::default()
+                    };
+                }
+                let busy_before = state.turn || state.tools > 0 || state.background > 0 || state.blocked;
                 let mut note = String::new();
                 match random.next(8) {
                     0 | 1 => {
@@ -1017,7 +1307,7 @@ mod tests {
                             turn: random.next(2) == 0,
                             tools: random.next(3) as u32,
                             background: random.next(2) as u32,
-                            prompt: random.next(6) == 0,
+                            blocked: random.next(6) == 0,
                             errors: state.errors + u32::from(random.next(12) == 0),
                         };
                         seq += 1;
@@ -1026,13 +1316,14 @@ mod tests {
                             seq += 1;
                         }
                         idle.apply(at, update(seq, next));
-                        if next.errors > state.errors || next.prompt && !state.prompt {
+                        if next.errors > state.errors || next.blocked && !state.blocked {
                             last = second;
                         }
                         state = next;
                         fed = true;
+                        leased = second;
                         note = format!("update {seq}");
-                        let busy = state.turn || state.tools > 0 || state.background > 0 || state.prompt;
+                        let busy = state.turn || state.tools > 0 || state.background > 0 || state.blocked;
                         if busy_before && !busy {
                             last = second;
                         }
@@ -1054,7 +1345,7 @@ mod tests {
                         idle.poll(at);
                     }
                 }
-                let busy = fed && (state.turn || state.tools > 0 || state.background > 0 || state.prompt);
+                let busy = fed && (state.turn || state.tools > 0 || state.background > 0 || state.blocked);
                 let at_step = format!("seed {seed}, step {step}, second {second}, {note}");
                 assert_eq!(idle.fed(), fed, "{at_step}");
                 assert_eq!(idle.busy(), busy, "{at_step}");

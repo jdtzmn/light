@@ -6,7 +6,7 @@ mod shard;
 
 use crate::config::{self, NapSettings};
 use crate::daemons;
-use crate::idle::{Event, Idle, Update};
+use crate::idle::{Activity, Event, Update};
 use crate::wire::{self, Decoder};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use host::{Claim, Control, Host, Launch, Model, Prepared, Report};
@@ -227,12 +227,13 @@ impl NapPolicy {
 /// How many times a session's quiet period may double after it woke with nothing to show for it.
 const MAX_STRAY_DOUBLINGS: u32 = 4;
 
-/// The nap decision for one session: [`Idle`] says when it has been quiet long enough, this adds the policy, the
-/// wake backoff and the retry delay after a refusal. The quiet period counts what [`Idle`] counts as activity, so a
-/// status line redrawn on a timer does not hold a nap off.
+/// The nap decision for one session: [`Activity`] says what the session has been doing, this adds the policy, the
+/// wake backoff and the retry delay after a refusal. The quiet period counts what [`Activity`] counts, so a status
+/// line redrawn on a timer does not hold a nap off. The backoff lives here, not in the activity, which other
+/// consumers (relocation) read as it is.
 struct AutoNap {
     policy: NapPolicy,
-    idle: Idle,
+    activity: Activity,
     /// Wakes in a row that the host reported as a render request with no agent work or dialog behind it, and no
     /// typing since: each one doubles the quiet period, so an extension that redraws on a timer settles to
     /// a nap every few minutes at most, not one a minute.
@@ -243,27 +244,31 @@ struct AutoNap {
 
 impl AutoNap {
     fn new(policy: NapPolicy, now: Instant) -> Self {
-        let mut auto = Self {
+        let auto = Self {
             policy,
-            idle: Idle::new(now, policy.quiet),
+            activity: Activity::new(now),
             strays: 0,
             retry_at: None,
         };
-        auto.activity(now);
         auto
+    }
+
+    /// How long the session must be quiet: the policy's period, doubled by each stray wake. Never overflows.
+    fn quiet(&self) -> Duration {
+        self.policy
+            .quiet
+            .saturating_mul(1 << self.strays.min(MAX_STRAY_DOUBLINGS))
     }
 
     /// When the renderer should nap, if it is to: never while napping is off or something is running.
     fn due(&self) -> Option<Instant> {
-        let due = self.policy.enabled.then(|| self.idle.due()).flatten()?;
+        let due = self.policy.enabled.then(|| self.activity.due_for(self.quiet())).flatten()?;
         Some(self.retry_at.map_or(due, |retry| due.max(retry)))
     }
 
     /// Something that counts as activity happened, and the quiet period starts over, backed off by the strays.
-    fn activity(&mut self, now: Instant) {
-        self.idle
-            .set_threshold(self.policy.quiet * (1 << self.strays.min(MAX_STRAY_DOUBLINGS)));
-        self.idle.input(now);
+    fn reset(&mut self, now: Instant) {
+        self.activity.apply(now, Event::Reset);
         self.retry_at = None;
     }
 
@@ -275,51 +280,52 @@ impl AutoNap {
     /// Takes a reloaded policy for a session that is already running, timing from now.
     fn set_policy(&mut self, policy: NapPolicy, now: Instant) {
         self.policy = policy;
-        self.activity(now);
+        self.reset(now);
     }
 
     /// The user typed, or came back to the pane: whatever the host was drawing, it is wanted.
     fn typed(&mut self, now: Instant) {
         self.strays = 0;
-        self.activity(now);
+        self.activity.apply(now, Event::Input);
+        self.reset(now);
     }
 
     /// Pi wrote `bytes` to the terminal. Text means the pane is not quiet. Pi redraws its working spinner every 80 ms
     /// for the whole turn, so a silent tool call still counts; the host refuses a nap while the agent is busy besides
     /// (an extension's static working indicator stops that redraw). A redraw that shows nothing new does not count.
     fn output(&mut self, now: Instant, bytes: &[u8]) {
-        self.idle.output(now, bytes);
+        self.activity.output(now, bytes);
     }
 
     /// The host says what the session is doing: from now on its output is not read, and a turn, a tool or a dialog
     /// keeps it from napping however quiet the terminal.
     fn hosted(&mut self, now: Instant, update: Update) {
-        self.idle.apply(now, Event::Host(update));
+        self.activity.apply(now, Event::Host(update));
     }
 
     /// A report from the host. One with its state is taken as the latest news; one without, when it was asked for
     /// after a gap, means the host says nothing of the sort, and the session's output is read again.
     fn reported(&mut self, now: Instant, update: Option<Update>) {
-        if update.is_some() || self.idle.needs_resync() {
-            self.idle.apply(now, Event::Synced(update));
+        if update.is_some() || self.activity.needs_resync() {
+            self.activity.apply(now, Event::Synced(update));
         }
     }
 
     /// Whether to ask the host for its state: an update was missed or came late.
     fn needs_resync(&self) -> bool {
-        self.idle.needs_resync()
+        self.activity.needs_resync()
     }
 
     /// The host was replaced; the new one may not say what the session does.
     fn restarted(&mut self, now: Instant) {
-        self.idle.apply(now, Event::Restarted);
+        self.activity.apply(now, Event::Restarted);
         self.retry_at = None;
     }
 
     /// A napped host woke itself because Pi asked to draw; `stray` when nothing but a bare render request was behind it.
     fn woke(&mut self, stray: bool, now: Instant) {
         self.strays = if stray { self.strays + 1 } else { 0 };
-        self.activity(now);
+        self.reset(now);
     }
 }
 
@@ -2205,7 +2211,7 @@ impl Broker {
                     session.report = report.clone();
                     if was_napped && report.renderer != "napped" {
                         // A wake can outlast the quiet period; what was typed behind it must not meet a nap.
-                        session.auto_nap.activity(Instant::now());
+                        session.auto_nap.reset(Instant::now());
                     }
                 }
                 if was_napped
