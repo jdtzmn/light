@@ -8,6 +8,15 @@
 // no interrupt check left. When the loop comes back, the main thread measures the stall and reports it with the
 // samples taken during it. Nothing runs per callback: the inspector is touched only while the loop is stalled.
 //
+// A stall can also be time the whole process was stopped, not blocked: system sleep, SIGSTOP, App Nap or a
+// throttled background process. macOS clocks keep counting through sleep (libuv's hrtime is mach_continuous_time),
+// so the heartbeat gap is as long as the sleep. The watchdog's own poll stops with the process, so a gap in it
+// that the process used next to no CPU over is that time: it is recorded as a freeze (when it began and ended),
+// the stall window restarts, and no sample is taken after it. A sample taken on resume would see whatever ran next
+// (a session's 1 s timer, say), not the code that stalled. onStall reports how much of the stall overlapped a
+// freeze, so the host can leave it out of blame. A poll that is merely late (a loaded machine runs the watchdog
+// late while the main thread works) used CPU, so it is not a freeze, and a real block keeps its samples.
+//
 // The watchdog also cuts a stall off when lightd asks, on its own socket since the main thread cannot answer: it
 // evaluates the cut hook inside the blocking code, and if the hook agrees, the hook itself sends
 // Runtime.terminateExecution as its last act, so the termination lands inside the stuck code and not in whatever
@@ -34,19 +43,30 @@ const CUT_LAND_MS = 500;
 // How long another session's stall is waited out before the answer is that it is busy.
 const CUT_BUSY_MS = 1000;
 const STUCK_CPU = 2;
+// How many of the latest freezes the watchdog keeps for the main thread to measure a stall against.
+const FREEZES = 32;
 const HOOK = Symbol.for('light.stall-sample');
 const CUT = Symbol.for('light.stall-cut');
 
 const watchdog = `
 // getBuiltinModule, not require: the worker inherits the process's flags, which may make eval code ESM.
-const { parentPort, workerData: { beat, stallMs, pollMs, cutSocket, deadlineMs, landMs, busyMs, stuckMs } } =
+const { parentPort, workerData: { beat, freezes, stallMs, pollMs, cutSocket, deadlineMs, landMs, busyMs, stuckMs } } =
   process.getBuiltinModule('node:worker_threads');
 const inspector = process.getBuiltinModule('node:inspector');
 const fs = process.getBuiltinModule('node:fs');
 const net = process.getBuiltinModule('node:net');
 const report = (kind, error) => parentPort.postMessage({ kind, message: String(error?.message ?? error) });
 let seen = Atomics.load(beat, 0), since = performance.now(), taken = 0, session, cutting = false, tickets = 0, stuck;
-let stuckAgain = 0;
+let stuckAgain = 0, polled = performance.now(), polledCpu = cpuTime();
+// The clock freezes are recorded in, which the main thread reads too: hrtime is one clock across threads, where
+// each thread's performance.now() counts from its own start.
+function clock() {
+  return Number(process.hrtime.bigint() / 1000n) / 1000;
+}
+function cpuTime() {
+  const { user, system } = process.cpuUsage();
+  return (user + system) / 1000;
+}
 // One inspector session per stall, disconnected once its replies are in: one still connected when the process
 // exits makes Node wait for it.
 function close() {
@@ -69,6 +89,23 @@ function post(method, params, callback) {
   });
 }
 setInterval(() => {
+  const now = performance.now();
+  const gap = now - polled - pollMs;
+  const used = cpuTime();
+  const cpuMs = used - polledCpu;
+  [polled, polledCpu] = [now, used];
+  // The process itself was stopped: record when, and start the stall over, so nothing sampled after the resume is
+  // blamed for it. A stopped process uses no CPU in the gap, only in the poll before it (a thread's worth); a main
+  // thread working through the gap while the watchdog ran late used it all.
+  if (gap >= stallMs / 2 && cpuMs < pollMs + gap / 2) {
+    const end = clock(), at = (Atomics.load(beat, 2) % (freezes.length / 2)) * 2;
+    [freezes[at], freezes[at + 1]] = [end - gap, end];
+    Atomics.add(beat, 2, 1);
+    since = now;
+    taken = 0;
+    stuckAgain = 0;
+    close();
+  }
   const tick = Atomics.load(beat, 0);
   if (tick !== seen) {
     seen = tick;
@@ -205,6 +242,11 @@ if (cutSocket) {
 }
 `;
 
+// The clock freezes are recorded in (see the watchdog's).
+function clock() {
+  return Number(process.hrtime.bigint() / 1000n) / 1000;
+}
+
 // Stack frames as [{file, line, fn, async}], innermost first, whatever Error.prepareStackTrace the process has
 // installed; with internal, Node's own frames too (file 'node:…'), and the whole stack.
 function callsites({ internal = false } = {}) {
@@ -249,17 +291,20 @@ export function verdict(samples, key) {
   return top.length >= 2 && top.length > (next?.length ?? 0) ? { ...top[0], confirmed: true } : { mixed: true };
 }
 
-// sample(frames) runs inside the blocking code and describes it; onStall({ms, cpuMs, samples}) runs after the stall
-// (cpuMs is the main thread's CPU time over it); onError({kind, message}) when sampling fails: 'connect' (no
-// inspector) or 'hook' (sample() threw). Stalls are measured either way. `ready` resolves once the watchdog runs;
+// sample(frames) runs inside the blocking code and describes it; onStall({ms, cpuMs, samples, frozenMs}) runs after
+// the stall (cpuMs is the main thread's CPU time over it; frozenMs is how much of ms the whole process was stopped
+// for, which the watchdog counted from its own poll gap); onError({kind, message}) when sampling fails: 'connect'
+// (no inspector) or 'hook' (sample() threw). Stalls are measured either way. `ready` resolves once the watchdog runs;
 // the watchdog and heartbeat are unref'd, so something else must keep the loop alive meanwhile.
 // With cutSocket, the watchdog takes cut requests there; cut({target, frames, samples}) then runs inside the
 // blocking code, with the whole stack (Node's frames included), this stall's samples and one taken now, and returns
 // {cut: true} to have it terminated, {busy: <session>} for another session's stall, or {refuse: reason}. Given
 // stuckMs, a stall that lasts that long is cut without a request, with target null.
 export function watchStalls({ sample, onStall, onError, cutSocket, cut, stuckMs }) {
-  // [0] the heartbeat; [1] the cut hook evaluation the watchdog is waiting on, if any.
-  const beat = new Int32Array(new SharedArrayBuffer(8));
+  // [0] the heartbeat; [1] the cut hook evaluation the watchdog is waiting on, if any; [2] how many freezes the
+  // watchdog has recorded, each as [began, ended] in clock() ms in freezes, the latest FREEZES of them.
+  const beat = new Int32Array(new SharedArrayBuffer(12));
+  const freezes = new Float64Array(new SharedArrayBuffer(FREEZES * 2 * 8));
   let samples = [];
   // The tasks the samples were taken in (origin()).
   let tasks = new Set();
@@ -301,18 +346,38 @@ export function watchStalls({ sample, onStall, onError, cutSocket, cut, stuckMs 
     return user + system;
   };
   let last = performance.now();
+  let lastClock = clock();
   let cpu = cpuTime();
+  // How much of [from, to] the recorded freezes cover. Each stall is measured against the freezes inside it alone, so
+  // one too short to stall the heartbeat is not taken off a later stall.
+  const frozenIn = (from, to) => {
+    const count = Atomics.load(beat, 2);
+    let ms = 0;
+    for (let i = Math.max(0, count - FREEZES); i < count; i++) {
+      const at = (i % FREEZES) * 2;
+      ms += Math.max(0, Math.min(to, freezes[at + 1]) - Math.max(from, freezes[at]));
+    }
+    return ms;
+  };
+  // A stall is reported one tick after it is measured, once the watchdog has run again and recorded any freeze that
+  // ended with it (the main thread can resume first).
+  let pending;
+  const report = ({ from, to, ...stall }) =>
+    onStall({ ...stall, frozenMs: Math.min(stall.ms, Math.round(frozenIn(from, to))) });
   const timer = setInterval(() => {
     Atomics.add(beat, 0, 1);
     const now = performance.now();
+    const nowClock = clock();
     const ms = Math.round(now - last - TICK_MS);
     const used = cpuTime();
     const cpuMs = Math.round((used - cpu) / 1000);
-    [last, cpu] = [now, used];
+    const from = lastClock;
+    [last, lastClock, cpu] = [now, nowClock, used];
     const taken = samples;
     samples = [];
     tasks = new Set();
-    if (ms >= STALL_MS) onStall({ ms, cpuMs, samples: taken });
+    if (pending) report(pending);
+    pending = ms >= STALL_MS ? { ms, cpuMs, samples: taken, from, to: nowClock } : undefined;
   }, TICK_MS);
   timer.unref();
   let worker;
@@ -322,6 +387,7 @@ export function watchStalls({ sample, onStall, onError, cutSocket, cut, stuckMs 
       eval: true,
       workerData: {
         beat,
+        freezes,
         stallMs: STALL_MS,
         pollMs: POLL_MS,
         cutSocket,
@@ -346,6 +412,8 @@ export function watchStalls({ sample, onStall, onError, cutSocket, cut, stuckMs 
     ready,
     stop() {
       clearInterval(timer);
+      if (pending) report(pending);
+      pending = undefined;
       delete globalThis[HOOK];
       delete globalThis[CUT];
       return worker?.terminate();
