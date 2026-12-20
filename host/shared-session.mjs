@@ -84,6 +84,7 @@ export default async function setup(als) {
     state.controller.collector = shardCollector;
     if (state.claim && checked) state.controller.claims = new SessionClaims(state.claim, state.controller);
     state.controller.progress = state.progress;
+    state.controller.activity = state.activity;
     state.controller.warn = state.warn;
     if (state.notice) state.controller.notices.push(state.notice);
     live.add(state);

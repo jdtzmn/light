@@ -6,7 +6,7 @@ mod shard;
 
 use crate::config::{self, NapSettings};
 use crate::daemons;
-use crate::idle::Idle;
+use crate::idle::{Event, Idle, Update};
 use crate::wire::{self, Decoder};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use host::{Claim, Control, Host, Launch, Model, Prepared, Report};
@@ -289,6 +289,31 @@ impl AutoNap {
     /// (an extension's static working indicator stops that redraw). A redraw that shows nothing new does not count.
     fn output(&mut self, now: Instant, bytes: &[u8]) {
         self.idle.output(now, bytes);
+    }
+
+    /// The host says what the session is doing: from now on its output is not read, and a turn, a tool or a dialog
+    /// keeps it from napping however quiet the terminal.
+    fn hosted(&mut self, now: Instant, update: Update) {
+        self.idle.apply(now, Event::Host(update));
+    }
+
+    /// A report from the host. One with its state is taken as the latest news; one without, when it was asked for
+    /// after a gap, means the host says nothing of the sort, and the session's output is read again.
+    fn reported(&mut self, now: Instant, update: Option<Update>) {
+        if update.is_some() || self.idle.needs_resync() {
+            self.idle.apply(now, Event::Synced(update));
+        }
+    }
+
+    /// Whether to ask the host for its state: an update was missed or came late.
+    fn needs_resync(&self) -> bool {
+        self.idle.needs_resync()
+    }
+
+    /// The host was replaced; the new one may not say what the session does.
+    fn restarted(&mut self, now: Instant) {
+        self.idle.apply(now, Event::Restarted);
+        self.retry_at = None;
     }
 
     /// A napped host woke itself because Pi asked to draw; `stray` when nothing but a bare render request was behind it.
@@ -735,6 +760,15 @@ impl Session {
         match &mut self.term {
             Term::Pty { events, .. } => events.claims.try_iter().collect(),
             Term::Shard { remote, .. } => remote.claims(),
+            Term::Starting { .. } => Vec::new(),
+        }
+    }
+
+    /// What the host has said the session is doing since last asked.
+    fn activity(&mut self) -> Vec<Update> {
+        match &mut self.term {
+            Term::Pty { events, .. } => events.activity.try_iter().collect(),
+            Term::Shard { remote, .. } => remote.activity(),
             Term::Starting { .. } => Vec::new(),
         }
     }
@@ -1260,6 +1294,7 @@ impl Broker {
                     reason: None,
                     blocked: None,
                     woke: None,
+                    feed: None,
                 },
                 work: None,
                 quit: None,
@@ -1813,6 +1848,9 @@ impl Broker {
                 self.claim(slot, claim, true, None);
             }
             let session = self.sessions.get_mut(&slot).unwrap();
+            for update in session.activity() {
+                session.auto_nap.hosted(Instant::now(), update);
+            }
             // A dedicated host whose terminal closed writes no more (a shard session's may yet be relaunched).
             if session.pty_closed && matches!(session.term, Term::Pty { .. }) {
                 session.files.clear();
@@ -1868,6 +1906,9 @@ impl Broker {
                     "redraw"
                 };
                 let _ = session.start(None, Action::Control, op);
+            } else if session.auto_nap.needs_resync() && session.work.is_none() && !session.starting() {
+                // An update from the host was missed or late: its answer says where the session is.
+                let _ = session.start(None, Action::Control, "status");
             } else if session.woke_check && session.work.is_none() && !session.starting() {
                 session.woke_check = false;
                 let _ = session.start(None, Action::Control, "status");
@@ -2160,6 +2201,7 @@ impl Broker {
         let report = match result {
             Ok(report) => {
                 if report.ok {
+                    session.auto_nap.reported(Instant::now(), report.feed.as_ref().and_then(host::feed));
                     session.report = report.clone();
                     if was_napped && report.renderer != "napped" {
                         // A wake can outlast the quiet period; what was typed behind it must not meet a nap.
@@ -2368,7 +2410,10 @@ impl Broker {
             reason: None,
             blocked: None,
             woke: None,
+            feed: None,
         };
+        // The new host may be one that does not say what the session does.
+        session.auto_nap.restarted(Instant::now());
         if let Some(work) = session.work.take()
             && let Some(id) = work.client
         {

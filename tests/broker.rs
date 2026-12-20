@@ -3992,32 +3992,100 @@ fn a_shard_crash_is_logged_for_each_session() {
     assert!(text.contains(&id), "{text}");
 }
 
-/// An extension that sets its status every second makes Pi redraw without changing what is on screen; that is no
-/// reason to stay awake. The session naps once it is quiet, and the nap holds while the extension keeps ticking.
-fn real_pi_with_a_status_ticker_naps(model: &str, variable: &str, script: &str) {
+/// An extension that sets its status every second makes Pi redraw. `ticker` is what it sets (see the fixture) and
+/// `tui` Pi's renderer, inline (`regular`) or `fullscreen`, which write different bytes. Text that is the same each
+/// tick leaves a napped pane asleep; text that changes wakes it each time, so it must only nap once it has been quiet.
+fn real_pi_with_a_status_ticker_naps(model: &str, variable: &str, script: &str, ticker: &str, tui: &str) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let host = root.join(script);
-    let env = [(variable, host.to_str().unwrap()), ("LIGHT_NAP_IDLE_MS", "4000")];
+    let env = [
+        (variable, host.to_str().unwrap()),
+        ("LIGHT_NAP_IDLE_MS", "4000"),
+        ("LIGHT_TICKER", ticker),
+    ];
     let daemon = Daemon::start_with(model, &env);
-    let ticker = root.join("tests/fixtures/status-ticker-extension.mjs");
-    let (_dir, _conn, id, _) = real_pi_with(&daemon, &["--extension", ticker.to_str().unwrap()]);
+    let fixture = root.join("tests/fixtures/status-ticker-extension.mjs");
+    let (_dir, _conn, id, _) = real_pi_with(
+        &daemon,
+        &["--extension", fixture.to_str().unwrap(), "--tui-mode", tui],
+    );
     until("the nap despite the status ticks", || {
         renderer(&daemon, &id) == "napped"
     });
-    std::thread::sleep(Duration::from_secs(3));
-    assert_eq!(
-        renderer(&daemon, &id),
-        "napped",
-        "ticks that show nothing do not wake it"
-    );
+    if ticker == "constant" {
+        std::thread::sleep(Duration::from_secs(3));
+        assert_eq!(renderer(&daemon, &id), "napped", "ticks that show nothing do not wake it");
+    }
+}
+
+/// A real turn that streams output, then quiet, then a status ticking: the session naps once the quiet period passes.
+fn real_pi_naps_after_a_turn_with_a_status_ticker(model: &str, variable: &str, script: &str) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let host = root.join(script);
+    let env = [
+        (variable, host.to_str().unwrap()),
+        ("LIGHT_NAP_IDLE_MS", "4000"),
+        ("LIGHT_TICKER", "changing"),
+    ];
+    let daemon = Daemon::start_with(model, &env);
+    let fixture = root.join("tests/fixtures/status-ticker-extension.mjs");
+    let (dir, mut conn, id, _) = real_pi_with(&daemon, &["--extension", fixture.to_str().unwrap()]);
+    conn.input("fixture fast N1");
+    std::thread::sleep(Duration::from_millis(100));
+    conn.input("\r");
+    let events = dir.join("control/events.jsonl");
+    until("fixture reply", || {
+        fs::read_to_string(&events).is_ok_and(|text| text.contains(r#""completed","marker":"N1""#))
+    });
+    until("the nap after the turn", || renderer(&daemon, &id) == "napped");
 }
 
 #[test]
-fn real_worker_host_naps_while_an_extension_sets_its_status_every_second() {
-    real_pi_with_a_status_ticker_naps("worker", "LIGHT_WORKER_HOST", "host/worker-host.mjs");
+fn real_worker_host_naps_with_a_constant_status_ticker_in_regular_mode() {
+    real_pi_with_a_status_ticker_naps("worker", "LIGHT_WORKER_HOST", "host/worker-host.mjs", "constant", "regular");
 }
 
 #[test]
-fn real_shared_host_naps_while_an_extension_sets_its_status_every_second() {
-    real_pi_with_a_status_ticker_naps("shared", "LIGHT_SHARED_HOST", "host/shared-host.mjs");
+fn real_worker_host_naps_with_a_constant_status_ticker_in_fullscreen_mode() {
+    real_pi_with_a_status_ticker_naps("worker", "LIGHT_WORKER_HOST", "host/worker-host.mjs", "constant", "fullscreen");
+}
+
+#[test]
+fn real_worker_host_naps_with_a_changing_status_ticker_in_regular_mode() {
+    real_pi_with_a_status_ticker_naps("worker", "LIGHT_WORKER_HOST", "host/worker-host.mjs", "changing", "regular");
+}
+
+#[test]
+fn real_worker_host_naps_with_a_changing_status_ticker_in_fullscreen_mode() {
+    real_pi_with_a_status_ticker_naps("worker", "LIGHT_WORKER_HOST", "host/worker-host.mjs", "changing", "fullscreen");
+}
+
+#[test]
+fn real_worker_host_naps_after_a_turn_with_a_status_ticker() {
+    real_pi_naps_after_a_turn_with_a_status_ticker("worker", "LIGHT_WORKER_HOST", "host/worker-host.mjs");
+}
+
+#[test]
+fn real_shared_host_naps_with_a_constant_status_ticker_in_regular_mode() {
+    real_pi_with_a_status_ticker_naps("shared", "LIGHT_SHARED_HOST", "host/shared-host.mjs", "constant", "regular");
+}
+
+#[test]
+fn real_shared_host_naps_with_a_constant_status_ticker_in_fullscreen_mode() {
+    real_pi_with_a_status_ticker_naps("shared", "LIGHT_SHARED_HOST", "host/shared-host.mjs", "constant", "fullscreen");
+}
+
+#[test]
+fn real_shared_host_naps_with_a_changing_status_ticker_in_regular_mode() {
+    real_pi_with_a_status_ticker_naps("shared", "LIGHT_SHARED_HOST", "host/shared-host.mjs", "changing", "regular");
+}
+
+#[test]
+fn real_shared_host_naps_with_a_changing_status_ticker_in_fullscreen_mode() {
+    real_pi_with_a_status_ticker_naps("shared", "LIGHT_SHARED_HOST", "host/shared-host.mjs", "changing", "fullscreen");
+}
+
+#[test]
+fn real_shared_host_naps_after_a_turn_with_a_status_ticker() {
+    real_pi_naps_after_a_turn_with_a_status_ticker("shared", "LIGHT_SHARED_HOST", "host/shared-host.mjs");
 }

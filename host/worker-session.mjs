@@ -54,6 +54,7 @@ process.argv[1] = fileURLToPath(`${bundle}cli.js`);
 const { HostController } = await import('./controller.mjs');
 const controller = new HostController();
 controller.progress = step => parentPort.postMessage({ type: 'progress', ...step });
+controller.activity = activity => parentPort.postMessage({ type: 'activity', activity });
 controller.warn = message => parentPort.postMessage({ type: 'log', message });
 // Before Pi loads anything: what Node loads for extensions from here on, to say after a /reload what changed.
 watchNativeLoads([fileURLToPath(new URL('./', import.meta.url)), fileURLToPath(new URL('../../', bundle))]);

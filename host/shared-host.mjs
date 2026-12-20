@@ -614,6 +614,11 @@ function spawnSession({ session: id, args = [], cwd, env = hostEnv, columns = 80
       state.step = step;
       for (const socket of state.waiters) socket.write(`${JSON.stringify({ progress: step })}\n`);
     },
+    // What the session is doing, for lightd's idle detection (host/activity-feed.mjs); the latest is kept for a late wait.
+    activity: snapshot => {
+      state.latest = snapshot;
+      for (const socket of state.waiters) socket.write(`${JSON.stringify({ activity: snapshot })}\n`);
+    },
     // A problem with Pi's terminal handling that lightd.log should show, once per cause.
     warn: message => logEvery(message, `session ${state.id}: ${message}`),
     // Asks to move to its own process, as harm does; for session programs with their own reasons (the broker tests').
@@ -798,6 +803,7 @@ async function handle(request, socket) {
       if (state.relaunch) socket.write(`${JSON.stringify({ relaunch: state.relaunch })}\n`);
       socket.write(state.unsent.splice(0).join(''));
       if (state.step) socket.write(`${JSON.stringify({ progress: state.step })}\n`);
+      if (state.latest) socket.write(`${JSON.stringify({ activity: state.latest })}\n`);
       state.waiters.add(socket);
       socket.on('close', () => state.waiters.delete(socket));
       return undefined;

@@ -1,4 +1,5 @@
 use super::{private, pty::Size};
+use crate::idle::{State, Update};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -418,6 +419,9 @@ pub(super) struct Report {
     pub woke: Option<String>,
     /// A shared host's's tally of the event-loop stalls this session caused (host/shared-host.mjs).
     pub blocked: Option<Value>,
+    /// What the host says the session is doing, its latest [`Update`] (see [`feed`]); absent from a host that
+    /// sends none.
+    pub feed: Option<Value>,
 }
 
 type Request = (Value, Option<SyncSender<io::Result<Report>>>);
@@ -535,6 +539,30 @@ pub(super) fn step(line: &Value) -> Option<Step> {
     Some((progress["index"].as_u64()?, name))
 }
 
+/// A host's account of what its session is doing, `{"activity":{v, epoch, seq, turn, tools, background, prompt,
+/// errors}}`, pushed as it changes and answered in a `status` report's `feed`. Only version 1 is understood: a
+/// host that sends another is read as one that sends none, and its session's output is classified instead.
+pub(super) fn feed(value: &Value) -> Option<Update> {
+    let count = |key: &str| u32::try_from(value[key].as_u64()?).ok();
+    (value["v"] == 1).then_some(())?;
+    Some(Update {
+        epoch: value["epoch"].as_u64()?,
+        seq: value["seq"].as_u64()?,
+        state: State {
+            turn: value["turn"].as_bool()?,
+            tools: count("tools")?,
+            background: count("background")?,
+            prompt: value["prompt"].as_bool()?,
+            errors: count("errors")?,
+        },
+    })
+}
+
+/// The update in a host's pushed line, if it is one.
+pub(super) fn activity(line: &Value) -> Option<Update> {
+    feed(&line["activity"])
+}
+
 /// Logs a host's `{"warning"}` line, once per lightd: every host would say the same.
 pub(super) fn warn(line: &Value) -> bool {
     static WARNED: AtomicBool = AtomicBool::new(false);
@@ -552,6 +580,8 @@ pub(super) fn warn(line: &Value) -> bool {
 pub(super) struct Events {
     pub steps: Receiver<Step>,
     pub claims: Receiver<Claim>,
+    /// What the host says the session is doing (see [`activity`]).
+    pub activity: Receiver<Update>,
     /// Reasons the host gave for its exit (`{"end": reason}`), before it exits.
     pub ends: Receiver<String>,
     /// Disconnected once the events thread has read everything the host wrote before it exited.
@@ -563,6 +593,7 @@ pub(super) fn events(path: PathBuf) -> io::Result<Events> {
     // A host loads Pi before it listens; one that takes longer than this never reports.
     const START_TIMEOUT: Duration = Duration::from_secs(60);
     let (sender, claims) = mpsc::channel();
+    let (updates, fed) = mpsc::channel();
     let (steps, progress) = mpsc::channel();
     let (ends, end_reasons) = mpsc::channel();
     let (done, events_done) = mpsc::channel::<()>();
@@ -604,6 +635,9 @@ pub(super) fn events(path: PathBuf) -> io::Result<Events> {
             {
                 break;
             }
+            if let Some(update) = activity(&line) {
+                let _ = updates.send(update);
+            }
             if let Some(step) = step(&line) {
                 // Only a client watching the start wants these.
                 let _ = steps.send(step);
@@ -617,6 +651,7 @@ pub(super) fn events(path: PathBuf) -> io::Result<Events> {
     Ok(Events {
         steps: progress,
         claims,
+        activity: fed,
         ends: end_reasons,
         done: events_done,
         _session: session,

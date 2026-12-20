@@ -1,6 +1,7 @@
 import { createServer } from 'node:net';
 import { rmSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
+import { ActivityFeed } from './activity-feed.mjs';
 import { Collector } from './idle-collect.mjs';
 
 // What Pi's stop() writes to give the terminal back that nap holds back, so the last frame stays: it leaves the
@@ -13,6 +14,12 @@ const WAKE_RANK = { render: 0, widget: 1, notice: 2, agent: 3, dialog: 4 };
 
 // Owns one InteractiveMode's renderer lifecycle. Napping stops only the view: the mode stays
 // subscribed to the session, so the agent loop, extensions and dialogs keep their normal paths.
+// Whether two widget settings ([content, options]) show the same: text lines only; anything else counts as different.
+function sameWidget(a, b) {
+  if (!a || !Array.isArray(a[0]) || !Array.isArray(b[0])) return false;
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
 export class HostController {
   renderer = 'starting';
   serial = Promise.resolve();
@@ -30,6 +37,11 @@ export class HostController {
   step = undefined;
   // Where a step goes: the dedicated host's `events` stream; the shard hosts pass it to their `wait`.
   progress = step => this.emit({ progress: step });
+
+  // What the session is doing, told to lightd as it changes (host/activity-feed.mjs); the shard hosts pass `activity`
+  // on to their `wait`.
+  feed = new ActivityFeed(this);
+  activity = snapshot => this.emit({ activity: snapshot });
 
   // Collects the old view's memory after a nap; the shared host swaps in one that waits for the shard to be idle.
   collector = new Collector();
@@ -62,6 +74,7 @@ export class HostController {
   settling = false;
   missed = [];
   watched = new WeakSet();
+  statuses = new Map();
 
   attach(mode) {
     if (this.mode) return;
@@ -91,11 +104,19 @@ export class HostController {
         return result;
       };
     }
-    // A footer status set while napped does not wake: an extension may re-set its status every second, and each wake
-    // rebuilds the transcript to show what the pane already shows. The status is in the footer when the pane next wakes.
+    const showError = mode.showError.bind(mode);
+    mode.showError = (...args) => {
+      this.feed.error();
+      return showError(...args);
+    };
+    // A status set to the text it already has changes nothing, so it does not wake a napped pane: an extension may
+    // re-set its status every second. Text that differs does wake, so the pane never shows a stale status.
     const status = mode.setExtensionStatus.bind(mode);
     mode.setExtensionStatus = (key, text) => {
-      this.statusOnly = this.renderer === 'napped';
+      const same = this.statuses.get(key) === text;
+      if (text === undefined) this.statuses.delete(key);
+      else this.statuses.set(key, text);
+      this.statusOnly = same && this.renderer === 'napped';
       try {
         return status(key, text);
       } finally {
@@ -109,10 +130,13 @@ export class HostController {
     };
     this.hideWidgets = clear;
     mode.setExtensionWidget = (key, content, options) => {
-      if (content === undefined) {
-        // Clearing a widget that is not there changes nothing, however often an extension does it.
-        if (!this.widgets.delete(key) && this.renderer === 'napped') return;
-      } else this.widgets.set(key, [content, options]);
+      // Setting what a widget already shows, or clearing one that is not there, changes nothing, however often an
+      // extension does it. (A widget given as a function cannot be compared, so it counts as changed.)
+      const same =
+        content === undefined ? !this.widgets.has(key) : sameWidget(this.widgets.get(key), [content, options]);
+      if (content === undefined) this.widgets.delete(key);
+      else this.widgets.set(key, [content, options]);
+      if (same && this.renderer === 'napped') return;
       if (this.renderer !== 'napped') set(key, content, options);
       else this.wakeFor('widget');
     };
@@ -138,7 +162,9 @@ export class HostController {
         this.awaitingModel = false;
       if (event.type === 'compaction_start' || event.type === 'compaction_end')
         this.compacting = event.type === 'compaction_start';
-      return handleEvent(event);
+      const result = handleEvent(event);
+      this.feed.sync();
+      return result;
     };
   }
 
@@ -150,6 +176,8 @@ export class HostController {
       const request = ui[method].bind(ui);
       ui[method] = (...args) => {
         if (!this.statusOnly) this.wakeFor('render');
+        // A dialog opening or closing asks to draw.
+        this.feed.sync();
         return request(...args);
       };
     }
@@ -214,9 +242,14 @@ export class HostController {
     for (const text of this.notices.splice(0)) this.mode.showWarning(text);
   }
 
-  status(reason) {
+  // What Pi's program status says the session is doing: idle, working, blocked or error.
+  programActivity() {
     const status = this.mode?.programStatus.currentStatus();
-    const activity = !status ? 'idle' : status.state === 'done' ? 'idle' : status.state;
+    return { status, activity: !status ? 'idle' : status.state === 'done' ? 'idle' : status.state };
+  }
+
+  status(reason) {
+    const { status, activity } = this.programActivity();
     reason ??= activity === 'blocked' || activity === 'error' ? status.message : undefined;
     return {
       ok: true,
@@ -224,6 +257,7 @@ export class HostController {
       activity,
       ...(reason ? { reason } : {}),
       ...(this.woke ? { woke: this.woke } : {}),
+      feed: this.feed.current(),
     };
   }
 
@@ -535,6 +569,7 @@ export class HostController {
     socket.on('error', () => {});
     if (this.warning) socket.write(`${JSON.stringify({ warning: this.warning })}\n`);
     if (this.step && this.renderer === 'starting') socket.write(`${JSON.stringify({ progress: this.step })}\n`);
+    socket.write(`${JSON.stringify({ activity: this.feed.current() })}\n`);
   }
 
   // Resolves once an events stream is open, or after ms without one.

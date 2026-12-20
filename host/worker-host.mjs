@@ -67,6 +67,7 @@ function spawnSession({ session, args = [], cwd, env = process.env, columns = 80
     exitCode: undefined,
     relaunch: undefined,
     progress: undefined,
+    activity: undefined,
     warning: undefined,
     waiters: new Set(),
     claims: [],
@@ -90,6 +91,11 @@ function spawnSession({ session, args = [], cwd, env = process.env, columns = 80
       // lightd logs it once, however many sessions and shards say it.
       state.warning = message.message;
       for (const socket of state.waiters) socket.write(`${JSON.stringify({ warning: state.warning })}\n`);
+      return;
+    }
+    if (message.type === 'activity') {
+      state.activity = message.activity;
+      for (const socket of state.waiters) socket.write(`${JSON.stringify({ activity: state.activity })}\n`);
       return;
     }
     if (message.type === 'log') return logOnce(message.message);
@@ -180,6 +186,7 @@ async function handle(request, socket) {
       socket.write(state.claims.splice(0).join(''));
       if (state.warning) socket.write(`${JSON.stringify({ warning: state.warning })}\n`);
       if (state.progress) socket.write(`${JSON.stringify({ progress: state.progress })}\n`);
+      if (state.activity) socket.write(`${JSON.stringify({ activity: state.activity })}\n`);
       state.waiters.add(socket);
       socket.on('close', () => state.waiters.delete(socket));
       return undefined;
