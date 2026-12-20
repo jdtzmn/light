@@ -59,7 +59,34 @@ pub(super) fn lines(sessions: &[Value], home: Option<&str>, release: &str) -> Ve
 /// text, which can be an API's response body or an extension's message, and is printed to the user's terminal.
 fn first_line(text: &str) -> String {
     let line = text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("");
-    line.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\x1b' {
+            out.push(if c.is_control() { ' ' } else { c });
+            continue;
+        }
+        // Drop a terminal escape whole, as a terminal would act on it: CSI (`ESC [` … final byte), OSC (`ESC ]` …
+        // BEL or `ESC \`), or ESC and the one character after it.
+        match chars.next() {
+            Some('[') => {
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
+                }
+            }
+            Some(']') => {
+                while let Some(c) = chars.next() {
+                    if c == '\x07' || (c == '\x1b' && chars.next_if_eq(&'\\').is_some()) {
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 fn row(session: &Value, home: Option<&str>) -> [String; 6] {
@@ -157,7 +184,7 @@ mod tests {
     #[test]
     fn a_long_reason_is_one_line_of_printable_text() {
         let reason = format!(
-            "\n  429 {{\"error\": \"\x1b[31mrate limited\x1b[0m {}\"}}\nat stack (x.js:1)",
+            "\n  429 {{\"error\": \"\x1b[1;31mrate limited\x1b[0m \x1b]8;;https://x\x07link\x1b]8;;\x1b\\ {}\"}}\nat stack (x.js:1)",
             "x".repeat(200)
         );
         let sessions = [
@@ -167,7 +194,7 @@ mod tests {
         let lines = lines(&sessions, None, "1.0");
         assert_eq!(lines.len(), 3, "{lines:?}");
         assert!(
-            lines[2].starts_with("  error: 429 {\"error\": \" [31mrate limited [0m xxx"),
+            lines[2].starts_with("  error: 429 {\"error\": \"rate limited link xxx"),
             "{lines:?}"
         );
         assert!(lines[2].ends_with('…'), "{lines:?}");
