@@ -16,6 +16,7 @@ import { Readable, Writable } from 'node:stream';
 import tty from 'node:tty';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { installApiProviders } from './api-providers.mjs';
+import { watchDefunctChildren } from './defunct-children.mjs';
 import { installDetachedChildren } from './detached-children.mjs';
 import { shardCollector } from './idle-collect.mjs';
 import { PATCHES, patchFileUrl } from './pi-patches.mjs';
@@ -301,6 +302,10 @@ const RETIRE_RETAINED = Number(process.env.LIGHT_RETIRE_RETAINED) || 4;
 const RETIRE_CLOSES = Number(process.env.LIGHT_RETIRE_CLOSES) || 80;
 delete process.env.LIGHT_RETIRE_RETAINED;
 delete process.env.LIGHT_RETIRE_CLOSES;
+// How often a host with sessions checks for defunct children (#38). LIGHT_TEST_DEFUNCT_POLL_MS is for tests; lightd
+// does not pass it.
+const DEFUNCT_POLL_MS = Number(process.env.LIGHT_TEST_DEFUNCT_POLL_MS) || 60000;
+delete process.env.LIGHT_TEST_DEFUNCT_POLL_MS;
 let closes = 0;
 let retiring = false;
 const sentinel = watchClosed({
@@ -326,6 +331,13 @@ function retire(why) {
     writeSync(1, 'retire\n');
   } catch {} // stdout closed: no lightd to tell
 }
+// A child an extension's native addon or an ended worker left behind stays defunct for this host's life: Node reaps
+// only the children it spawned itself on macOS (#38). A host that sees one retires, so lightd starts fresh hosts and
+// this one exits, reaping them, once its sessions end.
+const defunct = watchDefunctChildren(
+  count => retire(`${count} ${count === 1 ? 'child process was' : 'child processes were'} left unreaped`),
+  { intervalMs: DEFUNCT_POLL_MS },
+);
 
 // A session moves once its turn is over, so nothing it was doing is lost: lightd quits it here and reopens it
 // from its session file in a dedicated host (src/broker.rs, relocate). Until then the boundary is checked this often;
@@ -636,6 +648,7 @@ function spawnSession({ session: id, args = [], cwd, env = hostEnv, columns = 80
   delete env.LIGHT_HOST_NOTICE;
   state.resolveDone = resolveDone;
   sessions.set(id, state);
+  defunct.start();
   // Created inside the store, so the streams' and the session's own async resources inherit it.
   als.run(state, () => {
     Object.assign(state, terminal(state, columns, rows));
