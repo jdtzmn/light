@@ -9,7 +9,8 @@
 //!
 //! - an agent turn is running ([`Event::TurnStarted`] without [`Event::TurnEnded`]),
 //! - a tool is running (starts minus ends, see [`Event::ToolStarted`]),
-//! - background work the session still waits on is running ([`Event::Background`]).
+//! - background work the session still waits on is running ([`Event::Background`]),
+//! - a dialog waits for the user ([`State::prompt`]).
 //!
 //! Otherwise it is **idle** once `threshold` has passed since its last **activity**. Activity is:
 //!
@@ -17,6 +18,19 @@
 //! - output that shows something ([`Output::Visible`]),
 //! - the end of busy (the session just finished something, so the quiet period starts then),
 //! - a new session, an error or a restart ([`Event::Errored`], [`Event::Restarted`]).
+//!
+//! # Where the facts come from
+//!
+//! Terminal output alone cannot tell a session that is working from one whose extension rewrites its status text
+//! every second: both write printable characters. So a host that can say what the session is doing does. It pushes
+//! [`Update`]s (a numbered snapshot of [`State`]) as the session changes, and lightd applies them with
+//! [`Event::Host`]. While the session is **fed** this way, terminal output is ignored and only input, going from busy
+//! to idle, errors, restarts and dialogs count as activity. A session whose host sends none (an older host) is
+//! never fed, and falls back to classifying output: it is not treated as idle for lack of news.
+//!
+//! The updates are full snapshots, so one that is lost is repaired by the next. A gap or an update out of order
+//! still sets [`Idle::needs_resync`]: the caller asks the host for its current state and answers with
+//! [`Event::Synced`].
 //!
 //! Output that [`Output::Cosmetic`] only redraws what is on screen (the status line, a footer or a widget
 //! rewritten with the same text, a cursor hide) is **not** activity: an extension that sets its status every
@@ -63,8 +77,38 @@ pub enum Event {
     /// is activity, so the quiet period starts at it.
     Errored,
     /// The host behind the session was restarted or replaced: nothing it was doing survives, and the new host is
-    /// fresh, so the quiet period starts over.
+    /// fresh, so the quiet period starts over. It may be a host that sends no updates, so the session is unfed
+    /// until it sends one.
     Restarted,
+    /// The host pushed an update. The session is fed from now on; see [`Update`] for gaps and replays.
+    Host(Update),
+    /// The host's answer to a request for its state after a gap: `None` if it has none to give (it does not send
+    /// updates), which unfeeds the session.
+    Synced(Option<Update>),
+}
+
+/// What a host says a session is doing now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct State {
+    /// The agent is in a turn: streaming, compacting, retrying or has a message queued.
+    pub turn: bool,
+    /// Tools running now.
+    pub tools: u32,
+    /// Background tasks the session waits on now.
+    pub background: u32,
+    /// A dialog or overlay waits for the user. Not busy to the user, who is wanted, but not a moment to nap or move.
+    pub prompt: bool,
+    /// How many errors the session has had; a rise is an error, which is activity.
+    pub errors: u32,
+}
+
+/// A host's numbered snapshot of a session's [`State`]. `epoch` names the host process (a new one starts its
+/// `seq` over), `seq` counts the updates it sent, from 1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Update {
+    pub epoch: u64,
+    pub seq: u64,
+    pub state: State,
 }
 
 /// What a write to the terminal changed on screen.
@@ -96,6 +140,15 @@ pub struct Idle {
     /// What the last call reported, so each call returns only an edge.
     idle: bool,
     screen: Screen,
+    /// A host feeds this session (see [`Update`]): output is not read, and the facts above are the host's.
+    fed: bool,
+    /// The last update taken: the host, its number and what it said about dialogs and errors.
+    epoch: u64,
+    seq: u64,
+    prompt: bool,
+    errors: u32,
+    /// An update was missed or arrived late since the host last said everything.
+    resync: bool,
 }
 
 impl Idle {
@@ -109,6 +162,12 @@ impl Idle {
             background: 0,
             idle: false,
             screen: Screen::default(),
+            fed: false,
+            epoch: 0,
+            seq: 0,
+            prompt: false,
+            errors: 0,
+            resync: false,
         }
     }
 
@@ -121,8 +180,10 @@ impl Idle {
             Event::ToolStarted => self.tools = self.tools.saturating_add(1),
             Event::ToolEnded => self.tools = self.tools.saturating_sub(1),
             Event::Background(count) => self.background = count,
-            Event::Input | Event::Output(Output::Visible) => self.stamp(now),
-            Event::Output(Output::Cosmetic) => {}
+            Event::Input => self.stamp(now),
+            // A fed session's host says what it is doing; what it draws is no news.
+            Event::Output(Output::Visible) if !self.fed => self.stamp(now),
+            Event::Output(_) => {}
             Event::Errored => {
                 self.turn = false;
                 self.tools = 0;
@@ -133,7 +194,17 @@ impl Idle {
                 self.tools = 0;
                 self.background = 0;
                 self.screen = Screen::default();
+                self.unfeed();
                 self.stamp(now);
+            }
+            Event::Host(update) => self.take_update(now, update),
+            Event::Synced(Some(update)) => {
+                self.take_update(now, update);
+                self.resync = false;
+            }
+            Event::Synced(None) => {
+                self.unfeed();
+                self.resync = false;
             }
         }
         if was_busy && !self.busy() {
@@ -145,6 +216,16 @@ impl Idle {
     /// The user typed.
     pub fn input(&mut self, now: Instant) -> Option<Transition> {
         self.apply(now, Event::Input)
+    }
+
+    /// Whether a host feeds this session, so that output is ignored.
+    pub fn fed(&self) -> bool {
+        self.fed
+    }
+
+    /// Whether the host should be asked for its state: an update was missed or arrived late.
+    pub fn needs_resync(&self) -> bool {
+        self.resync
     }
 
     /// Pi wrote `bytes` to the terminal: classifies them (a sequence split across calls is followed) and applies
@@ -172,7 +253,7 @@ impl Idle {
 
     /// Whether something is running: a turn, a tool or background work, however long ago anything was drawn.
     pub fn busy(&self) -> bool {
-        self.turn || self.tools > 0 || self.background > 0
+        self.turn || self.tools > 0 || self.background > 0 || self.prompt
     }
 
     /// Whether the session is idle at `now`: nothing is running and `threshold` has passed since its last
@@ -191,6 +272,44 @@ impl Idle {
     /// time alone will not do it.
     pub fn due(&self) -> Option<Instant> {
         (!self.busy()).then(|| self.last_activity + self.threshold)
+    }
+
+    /// Takes a host's snapshot as the session's state. A new `epoch` is a new host, with nothing missed; the same
+    /// one numbers its updates in order, so a jump is a gap and a number seen already is late: its snapshot is
+    /// older than the one taken, so it is not.
+    fn take_update(&mut self, now: Instant, update: Update) {
+        if self.fed && update.epoch == self.epoch {
+            if update.seq <= self.seq {
+                self.resync = true;
+                return;
+            }
+            self.resync |= update.seq > self.seq + 1;
+        } else {
+            self.errors = 0;
+            self.resync = false;
+        }
+        let State {
+            turn,
+            tools,
+            background,
+            prompt,
+            errors,
+        } = update.state;
+        if errors > self.errors || (prompt && !self.prompt) {
+            self.stamp(now);
+        }
+        self.fed = true;
+        (self.epoch, self.seq) = (update.epoch, update.seq);
+        (self.turn, self.tools, self.background) = (turn, tools, background);
+        (self.prompt, self.errors) = (prompt, errors);
+    }
+
+    /// Back to reading output: no host is known to say what the session does.
+    fn unfeed(&mut self) {
+        self.fed = false;
+        (self.epoch, self.seq, self.errors) = (0, 0, 0);
+        self.prompt = false;
+        self.resync = false;
     }
 
     fn stamp(&mut self, now: Instant) {
@@ -261,7 +380,7 @@ impl Screen {
 
 #[cfg(test)]
 mod tests {
-    use super::{Event, Idle, Output, Transition};
+    use super::{Event, Idle, Output, State, Transition, Update};
     use std::time::{Duration, Instant};
 
     const THRESHOLD: Duration = Duration::from_secs(60);
@@ -687,5 +806,264 @@ mod tests {
         }
         assert!(idle.is_idle(clock.at(10_000)));
         assert_eq!(idle.quiet_since(), Some(clock.at(0)));
+    }
+
+    /// What hosts say. `EPOCH` names the host; `at(n, state)` is its nth update.
+    const EPOCH: u64 = 7;
+    const TICKING: &[u8] = b"elapsed 41s\x1b[2K working |";
+
+    fn update(seq: u64, state: State) -> Event {
+        Event::Host(Update {
+            epoch: EPOCH,
+            seq,
+            state,
+        })
+    }
+
+    fn working() -> State {
+        State {
+            turn: true,
+            ..State::default()
+        }
+    }
+
+    #[test]
+    fn a_fed_session_ignores_what_it_draws() {
+        let clock = Clock::new();
+        let mut idle = Idle::new(clock.at(0), THRESHOLD);
+        assert!(!idle.fed());
+        idle.apply(clock.at(1), update(1, State::default()));
+        assert!(idle.fed());
+        // Text that changes every second, as an elapsed counter or a spinner does, is not activity once fed.
+        for second in 2..=100 {
+            idle.output(clock.at(second), TICKING);
+            idle.apply(clock.at(second), Event::Output(Output::Visible));
+        }
+        assert!(idle.is_idle(clock.at(100)));
+        assert_eq!(idle.quiet_since(), Some(clock.at(0)));
+    }
+
+    #[test]
+    fn an_unfed_session_still_reads_what_it_draws() {
+        let clock = Clock::new();
+        let mut idle = Idle::new(clock.at(0), THRESHOLD);
+        idle.output(clock.at(50), TICKING);
+        assert_eq!(idle.due(), Some(clock.at(110)));
+        assert!(!idle.fed() && !idle.needs_resync());
+    }
+
+    #[test]
+    fn a_turn_a_tool_and_background_work_are_busy_however_quiet() {
+        let clock = Clock::new();
+        let busy = [
+            working(),
+            State {
+                tools: 1,
+                ..State::default()
+            },
+            State {
+                background: 2,
+                ..State::default()
+            },
+            State {
+                prompt: true,
+                ..State::default()
+            },
+        ];
+        for state in busy {
+            let mut idle = Idle::new(clock.at(0), THRESHOLD);
+            idle.apply(clock.at(1), update(1, state));
+            for second in [10, 100, 100_000] {
+                idle.output(clock.at(second), REDRAW);
+                assert_eq!(idle.poll(clock.at(second)), None, "{state:?}");
+                assert!(!idle.is_idle(clock.at(second)), "{state:?} at {second}");
+            }
+            assert_eq!(idle.due(), None);
+            // The end of it starts the quiet period.
+            assert_eq!(idle.apply(clock.at(200_000), update(2, State::default())), None);
+            assert_eq!(idle.due(), Some(clock.at(200_060)), "{state:?}");
+            assert_eq!(idle.poll(clock.at(200_060)), Some(Transition::Idle));
+        }
+    }
+
+    #[test]
+    fn an_error_and_a_new_dialog_are_activity() {
+        let clock = Clock::new();
+        let mut idle = Idle::new(clock.at(0), THRESHOLD);
+        idle.apply(clock.at(1), update(1, State::default()));
+        assert_eq!(idle.poll(clock.at(60)), Some(Transition::Idle));
+        let error = State {
+            errors: 1,
+            ..State::default()
+        };
+        assert_eq!(idle.apply(clock.at(70), update(2, error)), Some(Transition::Busy));
+        assert_eq!(idle.due(), Some(clock.at(130)));
+        // The same count again is no new error.
+        idle.apply(clock.at(80), update(3, error));
+        assert_eq!(idle.due(), Some(clock.at(130)));
+        // A dialog opens and is answered: busy while it is open, a fresh quiet period after.
+        let prompt = State { prompt: true, ..error };
+        idle.apply(clock.at(90), update(4, prompt));
+        assert_eq!(idle.due(), None);
+        idle.apply(clock.at(95), update(5, error));
+        assert_eq!(idle.due(), Some(clock.at(155)));
+    }
+
+    #[test]
+    fn an_update_that_skips_or_arrives_late_asks_for_a_resync() {
+        let clock = Clock::new();
+        let mut idle = Idle::new(clock.at(0), THRESHOLD);
+        // The first update, whatever its number, is not a gap: a host that was already running says where it is.
+        idle.apply(clock.at(1), update(41, State::default()));
+        idle.apply(clock.at(2), update(42, State::default()));
+        assert!(!idle.needs_resync());
+        // 43 and 44 were lost: 45 is applied, since it is a full snapshot, and a resync is asked for.
+        idle.apply(clock.at(3), update(45, working()));
+        assert!(idle.needs_resync());
+        assert!(idle.busy(), "the newer snapshot is taken even with a gap");
+        // A late update is older than what is known: not applied.
+        idle.apply(clock.at(4), update(44, State::default()));
+        assert!(idle.busy());
+        assert!(idle.needs_resync());
+        // The host's answer settles it.
+        idle.apply(
+            clock.at(5),
+            Event::Synced(Some(Update {
+                epoch: EPOCH,
+                seq: 46,
+                state: State::default(),
+            })),
+        );
+        assert!(!idle.needs_resync() && !idle.busy());
+        assert_eq!(idle.due(), Some(clock.at(65)), "ending busy starts the quiet period");
+    }
+
+    #[test]
+    fn a_resync_that_finds_nothing_falls_back_to_reading_output() {
+        let clock = Clock::new();
+        let mut idle = Idle::new(clock.at(0), THRESHOLD);
+        idle.apply(clock.at(1), update(1, State::default()));
+        idle.apply(clock.at(2), update(3, State::default()));
+        assert!(idle.needs_resync());
+        idle.apply(clock.at(3), Event::Synced(None));
+        assert!(!idle.fed() && !idle.needs_resync());
+        idle.output(clock.at(10), TICKING);
+        assert_eq!(idle.due(), Some(clock.at(70)));
+    }
+
+    #[test]
+    fn a_new_host_starts_its_numbers_over_without_a_gap() {
+        let clock = Clock::new();
+        let mut idle = Idle::new(clock.at(0), THRESHOLD);
+        idle.apply(clock.at(1), update(900, working()));
+        let fresh = Event::Host(Update {
+            epoch: EPOCH + 1,
+            seq: 1,
+            state: State::default(),
+        });
+        idle.apply(clock.at(2), fresh);
+        assert!(!idle.needs_resync() && !idle.busy());
+        // Its error count starts over too: a lower count is not a rise, a higher one is.
+        idle.apply(
+            clock.at(3),
+            Event::Host(Update {
+                epoch: EPOCH + 1,
+                seq: 2,
+                state: State {
+                    errors: 2,
+                    ..State::default()
+                },
+            }),
+        );
+        assert_eq!(idle.due(), Some(clock.at(63)));
+    }
+
+    #[test]
+    fn a_restart_unfeeds_the_session_until_the_new_host_speaks() {
+        let clock = Clock::new();
+        let mut idle = Idle::new(clock.at(0), THRESHOLD);
+        idle.apply(clock.at(1), update(1, working()));
+        idle.apply(clock.at(2), Event::Restarted);
+        assert!(!idle.fed() && !idle.busy());
+        idle.output(clock.at(10), TICKING);
+        assert_eq!(
+            idle.due(),
+            Some(clock.at(70)),
+            "an old host's session is read by its output"
+        );
+        idle.apply(clock.at(11), update(1, State::default()));
+        assert!(idle.fed());
+    }
+
+    /// Random host updates, output and input against a model: while fed, only input, busy ending, an error or a
+    /// dialog opening moves the quiet period, and nothing is idle while something runs.
+    #[test]
+    fn a_fed_session_follows_the_host_over_random_runs() {
+        let clock = Clock::new();
+        for seed in 1..=300u64 {
+            let mut random = Random(seed.wrapping_mul(0x2545_f491_4f6c_dd1d) | 1);
+            let mut idle = Idle::new(clock.at(0), THRESHOLD);
+            let (mut second, mut seq, mut state) = (0u64, 0u64, State::default());
+            let mut fed = false;
+            let mut last = 0u64;
+            for step in 0..400 {
+                second += random.next(40);
+                let at = clock.at(second);
+                let busy_before = state.turn || state.tools > 0 || state.background > 0 || state.prompt;
+                let mut note = String::new();
+                match random.next(8) {
+                    0 | 1 => {
+                        let next = State {
+                            turn: random.next(2) == 0,
+                            tools: random.next(3) as u32,
+                            background: random.next(2) as u32,
+                            prompt: random.next(6) == 0,
+                            errors: state.errors + u32::from(random.next(12) == 0),
+                        };
+                        seq += 1;
+                        // Some updates are lost on the way: the host's numbers jump.
+                        if random.next(5) == 0 {
+                            seq += 1;
+                        }
+                        idle.apply(at, update(seq, next));
+                        if next.errors > state.errors || next.prompt && !state.prompt {
+                            last = second;
+                        }
+                        state = next;
+                        fed = true;
+                        note = format!("update {seq}");
+                        let busy = state.turn || state.tools > 0 || state.background > 0 || state.prompt;
+                        if busy_before && !busy {
+                            last = second;
+                        }
+                    }
+                    2 => {
+                        idle.input(at);
+                        last = second;
+                    }
+                    3 | 4 => {
+                        idle.output(at, TICKING);
+                        if !fed {
+                            last = second;
+                        }
+                    }
+                    5 => {
+                        idle.output(at, REDRAW);
+                    }
+                    _ => {
+                        idle.poll(at);
+                    }
+                }
+                let busy = fed && (state.turn || state.tools > 0 || state.background > 0 || state.prompt);
+                let at_step = format!("seed {seed}, step {step}, second {second}, {note}");
+                assert_eq!(idle.fed(), fed, "{at_step}");
+                assert_eq!(idle.busy(), busy, "{at_step}");
+                if busy {
+                    assert!(!idle.is_idle(at), "{at_step}: idle while the host says it works");
+                } else {
+                    assert_eq!(idle.is_idle(at), second >= last + 60, "{at_step}");
+                }
+            }
+        }
     }
 }
