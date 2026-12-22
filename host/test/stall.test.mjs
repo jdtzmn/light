@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { createSandbox, eventually } from '../../tests/harness/sandbox.mjs';
@@ -317,4 +320,56 @@ test('shared: a process frozen by the system (SIGSTOP) is logged as frozen and b
   assert.ok(!host.stderr().includes('moved this session'), host.stderr());
   assert.equal((await b.request('status')).ok, true);
   assert.ok(host.alive());
+});
+
+test('shared: a dependency an extension loads through createRequire is blamed on the extension, not on its package', {
+  timeout: 60000,
+}, async t => {
+  // An extension installed under node_modules, with its own nested dependency, as an npm extension's better-sqlite3
+  // is: the dependency's package name must not become the culprit the move message names.
+  const dir = mkdtempSync(join(tmpdir(), 'light-nested-ext-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const ext = join(dir, 'node_modules', 'noisy-ext');
+  mkdirSync(join(ext, 'node_modules', 'dep', 'lib'), { recursive: true });
+  writeFileSync(join(ext, 'package.json'), JSON.stringify({ name: 'noisy-ext', version: '1.0.0', main: 'index.mjs' }));
+  writeFileSync(
+    join(ext, 'node_modules', 'dep', 'package.json'),
+    JSON.stringify({ name: 'dep', version: '1.0.0', main: 'lib/main.js' }),
+  );
+  writeFileSync(
+    join(ext, 'node_modules', 'dep', 'lib', 'main.js'),
+    'exports.busy = ms => { const end = Date.now() + ms; while (Date.now() < end); };\n',
+  );
+  writeFileSync(
+    join(ext, 'index.mjs'),
+    `import { createRequire } from 'node:module';
+const { busy } = createRequire(import.meta.url)('dep');
+export default function noisy(pi) {
+  pi.registerCommand('spin', { description: 'Busy-loop for the given milliseconds', handler: async args => busy(Number(args.trim() || 600)) });
+}
+`,
+  );
+  const sandbox = createSandbox();
+  t.after(() => sandbox.dispose());
+  const host = await startSharedHost();
+  t.after(() => host.dispose());
+  const slot = sandbox.session('a');
+  const args = [...slot.args, '--extension', join(ext, 'index.mjs')];
+  const tty = await host.spawn('a', { ...slot, args });
+  t.after(() => tty.dispose());
+  await tty.waitForScreen('a ready', screen => has(screen, 'FIXTURE-READY'), { ms: 20000 });
+  await typeAndSubmit(tty, '/spin');
+  const line = await eventually(
+    'stall logged',
+    () =>
+      host
+        .stderr()
+        .split('\n')
+        .find(line => line.includes('dep/lib/main.js')),
+    { ms: 20000 },
+  );
+  assert.match(
+    line,
+    /^shared-host: event loop blocked \d+ ms \(\d+ ms cpu\) by extension noisy-ext in session a at .*dep\/lib\/main\.js:1; /,
+  );
 });
