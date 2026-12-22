@@ -9,6 +9,8 @@
 //             the owner shows `warning`
 //   warning   what a degraded patch costs, shown to the user; required with 'degrade'
 //   upstream  the Pi issue or pull request that would make the patch unnecessary, once there is one (#134)
+//   dependsOn the Pi functions the patch relies on without changing them, as { ref: fingerprint }; checked with
+//             the patch, so a change to any of them is reviewed (host/patcher/fingerprint.mjs)
 import fs from 'node:fs';
 
 const POLICIES = ['fail', 'degrade'];

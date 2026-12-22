@@ -13,6 +13,7 @@ import {
   SourcePatch,
   verifyPatches,
 } from '../patcher/index.mjs';
+import { fingerprint } from '../patcher/fingerprint.mjs';
 
 const patch = (fields = {}) =>
   new SourcePatch({
@@ -127,10 +128,38 @@ test('verifyPatches finds each patch in its file, searching a directory target r
   }
 });
 
-test('every declared patch matches the installed Pi', () => {
+// On a Pi upgrade, scripts/check-pi-patches.mjs --from <old host> shows how each drifted function changed.
+test('every declared patch matches the installed Pi, and no function one depends on changed', () => {
   const results = verifyPatches();
   assert.equal(results.length, Object.keys(PATCHES).length);
-  for (const { patch, file, error } of results) assert.equal(error, undefined, `${patch.name} in ${file}`);
+  for (const { patch, file, error, dependencies } of results) {
+    assert.equal(error, undefined, `${patch.name} in ${file}`);
+    for (const { ref, declared, found } of dependencies) {
+      assert.equal(
+        found,
+        declared,
+        `${patch.name} depends on ${ref}, which changed: review and update its fingerprint`,
+      );
+    }
+  }
+});
+
+test('verifyPatches checks what each patch depends on', () => {
+  const dist = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'light-pi-patches-')));
+  try {
+    fs.writeFileSync(path.join(dist, 'x.js'), source);
+    const url = `${pathToFileURL(dist).href}/`;
+    const dependsOn = { 'x.js#answer': 'a1b2c3d4e5f6', 'x.js#gone': 'a1b2c3d4e5f6' };
+    const [{ error, dependencies }] = verifyPatches([patch({ dependsOn })], url);
+    assert.equal(error, undefined);
+    assert.deepEqual(dependencies, [
+      { ref: 'x.js#answer', declared: 'a1b2c3d4e5f6', found: fingerprint('function answer() {\n  return 1;\n}') },
+      { ref: 'x.js#gone', declared: 'a1b2c3d4e5f6', found: undefined },
+    ]);
+    assert.deepEqual(verifyPatches([patch()], url)[0].dependencies, []);
+  } finally {
+    fs.rmSync(dist, { recursive: true, force: true });
+  }
 });
 
 test('Patch is abstract, and a patch must declare what it changes, who relies on it and why', () => {
