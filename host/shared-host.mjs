@@ -615,10 +615,12 @@ function spawnSession({ session: id, args = [], cwd, env = hostEnv, columns = 80
     done: new Promise(resolve => {
       resolveDone = resolve;
     }),
+    // A quit Light ended (controller.mjs endQuit()) exits with its own code, not the 0 Pi's quit ends with.
     exit: code => {
-      finish(state, Number(code ?? 0) || 0);
+      finish(state, state.controller?.exitCode ?? (Number(code ?? 0) || 0));
       throw new SessionExit();
     },
+    log: message => hostLog(`session ${state.id}: ${message}`),
     report: (session, relaunchArgs) => {
       state.relaunch = { session, args: relaunchArgs };
       for (const socket of state.waiters) socket.write(`${JSON.stringify({ relaunch: state.relaunch })}\n`);
@@ -741,6 +743,8 @@ function close(state) {
 function finish(state, code, reason = state.endReason) {
   if (state.ended) return;
   state.ended = true;
+  // A quit Light ended itself (controller.mjs endQuit()): see stop().
+  if (state.controller?.exitCode !== undefined) forcedEnds++;
   guarded(() => {
     state.controller?.cancelCollection();
     sessions.delete(state.id);
@@ -872,6 +876,9 @@ const server = createServer(socket => {
 server.listen(control);
 started();
 let stopping = false;
+// Quits Light ended itself (controller.mjs endQuit()), however long before the host stops, which Pi did not get to
+// finish: their extensions' children, which share the group, are ended with the group as a kill's are.
+let forcedEnds = 0;
 async function stop(signal) {
   if (stopping) return;
   stopping = true;
@@ -892,7 +899,9 @@ async function stop(signal) {
   );
   await Promise.race([Promise.all(states.map(state => state.done)), deadline]);
   for (const state of sessions.values()) kill(state);
-  if (late) endGroup();
+  // A session's own quit that Light ended counts as one that outlasted the deadline: its untracked children would
+  // otherwise outlive the host.
+  if (late || forcedEnds > 0) endGroup();
   process.exit(0);
 }
 // Signal callbacks run in whichever store first set up the signal's handle; the quit flow is the host's.
