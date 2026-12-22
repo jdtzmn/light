@@ -109,7 +109,8 @@ process.stdin.on('data', chunk => {
         for (const socket of events)
           socket.write(`${JSON.stringify({ end: reason })}\n`, () => --left || process.exit(code));
       }
-    } else if (command === 'burst') {
+    } else if (command === 'activity') state.activity = arg;
+    else if (command === 'burst') {
       process.stdout.write(`${'x'.repeat(Number(arg))}\n<burst-end>\n`);
       process.exit(0);
     } else if (command === 'late') {

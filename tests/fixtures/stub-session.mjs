@@ -90,7 +90,8 @@ process.stdin.on('data', chunk => {
     if (command === 'exit') {
       if (process.env.STUB_END_REASON) parentPort.postMessage({ type: 'end', reason: process.env.STUB_END_REASON });
       process.exit(Number(arg));
-    } else if (command === 'burst') {
+    } else if (command === 'activity') state.activity = arg;
+    else if (command === 'burst') {
       process.stdout.write(`${'x'.repeat(Number(arg))}\n<burst-end>\n`);
       process.exit(0);
     } else if (command === 'late') parentPort.postMessage({ type: 'progress', index: 3, name: 'late' });
