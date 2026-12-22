@@ -111,8 +111,9 @@ export function installSessionChdir(current) {
   };
 }
 
-// Pi's Ctrl+Z suspends its whole process group; inside a shared host that is the host. Answer it the
-// way Pi answers on platforms without job control.
+// Pi's Ctrl+Z suspends its whole process group; inside a shared host that is the host. A dedicated host's
+// group has no shell to stop it or send the SIGCONT Pi waits for, so Pi's suspend froze the session there.
+// Answer it the way Pi answers on platforms without job control; the client itself still suspends with its shell.
 export function disableSuspend(InteractiveMode) {
   InteractiveMode.prototype.handleCtrlZ = function () {
     this.showStatus('Suspend to background is not supported in a Light session');
