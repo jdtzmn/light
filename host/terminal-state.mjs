@@ -7,7 +7,7 @@
 // every session decoded keys and drew images (#130). A load hook turns each `let name = init;` into a per-session
 // accessor of that name on globalThis, which the module's own reads and assignments reach: a session's value starts
 // as init, as it would in a process of its own, and the host's is its own. The patches are declared in
-// host/pi-patches.mjs with the 'fail' policy.
+// host/patches/ with the 'fail' policy.
 //
 // chalk, which Pi's theme styles text with, settles its color level once, when it loads, from tty.isatty(1) and the
 // environment. Its patch makes the level of its two instances (chalk and chalkStderr) a per-session accessor the same
@@ -18,7 +18,7 @@
 // process.env once, when it loads.
 import fs from 'node:fs';
 import tty from 'node:tty';
-import { installPatches, PATCHES, patchFileUrl, patchSource } from './pi-patches.mjs';
+import { installPatches, PATCHES, patchFileUrl, patchSource } from './patcher/index.mjs';
 
 const TUI_PATCHES = [
   PATCHES.kittyProtocolActive,

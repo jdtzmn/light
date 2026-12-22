@@ -8,7 +8,7 @@ import tty from 'node:tty';
 import { fileURLToPath } from 'node:url';
 import { parentPort, workerData } from 'node:worker_threads';
 import { installBundleImporter } from './isolate/extension-importer.mjs';
-import { PATCHES } from './pi-patches.mjs';
+import { PATCHES } from './patcher/index.mjs';
 import { trackExtensionEvents } from './quit-watch.mjs';
 import { relaunchArgs } from './relaunch.mjs';
 import { disableSuspend, installSessionShims } from './session-shims.mjs';

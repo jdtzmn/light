@@ -1,7 +1,7 @@
-// Checks every load-time patch in host/pi-patches.mjs against the Pi that host/ installs, and exits non-zero when
+// Checks every load-time patch in host/patches/ against the Pi that host/ installs, and exits non-zero when
 // any does not match, whatever its policy. scripts/check-pi-upgrade.sh runs this first.
 import fs from 'node:fs';
-import { PATCHES, patchSource, piDistUrl, verifyPatches } from '../host/pi-patches.mjs';
+import { PATCHES, patchSource, piDistUrl, verifyPatches } from '../host/patcher/index.mjs';
 
 const dist = piDistUrl();
 const { version } = JSON.parse(fs.readFileSync(new URL('../package.json', dist), 'utf8'));
@@ -18,6 +18,7 @@ for (const { patch, file, error } of results) {
   }
   failed++;
   console.log(`  FAIL  ${patch.name} (${patch.policy}) in ${where}: ${error}; update ${patch.owner}`);
+  console.log(`        why: ${patch.why}`);
 }
 // Each patch matching alone is not enough: the patches to one file must also apply together.
 for (const [file, group] of Map.groupBy(results, result => result.file)) {

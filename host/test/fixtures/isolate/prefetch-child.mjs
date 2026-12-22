@@ -18,7 +18,7 @@ const batch = globalThis[LOADING];
 globalThis[LOADING] = (...args) => {
   walks.push(batch(...args));
 };
-const { PATCHES, patchFileUrl } = await import('../../../pi-patches.mjs');
+const { PATCHES, patchFileUrl } = await import('../../../patcher/index.mjs');
 const { loadExtensions } = await import(patchFileUrl(PATCHES.loadExtensionModule));
 
 const prefetched = [];

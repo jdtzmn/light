@@ -12,7 +12,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import vm from 'node:vm';
 import { setSessionOf } from './context.mjs';
-import { PATCHES, patchFileUrl } from '../pi-patches.mjs';
+import { PATCHES, patchFileUrl } from '../patcher/index.mjs';
 import { installExtensionImporter } from './extension-importer.mjs';
 import * as ledger from './ledger.mjs';
 import { prefetchExtensions } from './prefetch.mjs';

@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { PATCHES, patchFileUrl, patchSource } from '../pi-patches.mjs';
+import { PATCHES, patchFileUrl, patchSource } from '../patcher/index.mjs';
 
 const loaderUrl = patchFileUrl(PATCHES.loadExtensionModule);
 const patchLoader = (source, file) =>

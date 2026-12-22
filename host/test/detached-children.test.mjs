@@ -3,7 +3,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { PATCHES, patchFileUrl, patchSource } from '../pi-patches.mjs';
+import { PATCHES, patchFileUrl, patchSource } from '../patcher/index.mjs';
 import { sharedHost, sharedNodeArgs } from './shared-helpers.mjs';
 
 const fixture = name => fileURLToPath(new URL(`./fixtures/detached-children/${name}`, import.meta.url));

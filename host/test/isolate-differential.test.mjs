@@ -9,7 +9,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { REQUIRED_NODE_FLAGS } from '../isolate/index.mjs';
-import { mismatch, PATCHES, patchFileUrl } from '../pi-patches.mjs';
+import { PATCHES, patchFileUrl } from '../patcher/index.mjs';
 
 const child = fileURLToPath(new URL('./fixtures/isolate/differential-child.mjs', import.meta.url));
 // A cold transform cache, so session loads exercise the transform process.
@@ -140,7 +140,7 @@ test('closing a session drains its resources and drops its registry', () => {
 
 test('installed Pi still matches the patch preimage', () => {
   const loader = fs.readFileSync(new URL(patchFileUrl(PATCHES.loadExtensionModule)), 'utf8');
-  assert.equal(mismatch(loader, PATCHES.loadExtensionModule), undefined);
+  assert.equal(PATCHES.loadExtensionModule.mismatch(loader), undefined);
 });
 
 test('installing without the required Node flags fails clearly', () => {

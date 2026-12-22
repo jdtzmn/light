@@ -17,7 +17,7 @@ mkdir -p "$stage/bin" "$share/host"
 cp target/release/light target/release/lightd "$stage/bin/"
 # The host without its tests or dev installs.
 cp host/*.mjs host/package.json host/package-lock.json "$share/host/"
-cp -R host/isolate "$share/host/"
+cp -R host/isolate host/patcher host/patches "$share/host/"
 npm ci --prefix "$share/host" --omit=dev --no-audit --no-fund
 
 # The licenses of everything shipped; fails on a package without an allowed license. After the build, which fetched

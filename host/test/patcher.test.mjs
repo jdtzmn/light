@@ -4,22 +4,33 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { installPatches, mismatch, PATCHES, patchFileUrl, patchSource, verifyPatches } from '../pi-patches.mjs';
+import {
+  installPatches,
+  Patch,
+  PATCHES,
+  patchFileUrl,
+  patchSource,
+  SourcePatch,
+  verifyPatches,
+} from '../patcher/index.mjs';
 
-const patch = (fields = {}) => ({
-  name: 'answer',
-  owner: 'host/x.mjs',
-  file: 'x.js',
-  head: 'function answer() {\n',
-  preimage: 'function answer() {\n  return 1;\n}\n',
-  replacement: 'function answer() {\n  return 2;\n}\n',
-  policy: 'fail',
-  ...fields,
-});
+const patch = (fields = {}) =>
+  new SourcePatch({
+    name: 'answer',
+    owner: 'host/x.mjs',
+    why: 'a test',
+    warning: 'answer drifted',
+    file: 'x.js',
+    head: 'function answer() {\n',
+    preimage: 'function answer() {\n  return 1;\n}\n',
+    replacement: 'function answer() {\n  return 2;\n}\n',
+    policy: 'fail',
+    ...fields,
+  });
 const source = 'const a = 0;\nfunction answer() {\n  return 1;\n}\nexport { answer };\n';
 
 test('a matching patch replaces its preimage', () => {
-  assert.equal(mismatch(source, patch()), undefined);
+  assert.equal(patch().mismatch(source), undefined);
   assert.deepEqual(patchSource(source, [patch()], 'f'), {
     source: source.replace('return 1', 'return 2'),
     drifted: [],
@@ -27,18 +38,18 @@ test('a matching patch replaces its preimage', () => {
 });
 
 test('a missing preimage is a mismatch', () => {
-  assert.equal(mismatch('nothing', patch()), 'its first line is not in the file');
-  assert.equal(mismatch('nothing', patch({ head: undefined })), 'not in the file');
+  assert.equal(patch().mismatch('nothing'), 'its first line is not in the file');
+  assert.equal(patch({ head: undefined }).mismatch('nothing'), 'not in the file');
 });
 
 test('a head or preimage found twice is a mismatch', () => {
-  assert.equal(mismatch(source + source, patch()), 'its first line occurs 2 times');
-  assert.equal(mismatch(source + source, patch({ head: undefined })), 'it occurs 2 times');
+  assert.equal(patch().mismatch(source + source), 'its first line occurs 2 times');
+  assert.equal(patch({ head: undefined }).mismatch(source + source), 'it occurs 2 times');
 });
 
 test('text that diverges after the head says where', () => {
   assert.equal(
-    mismatch(source.replace('return 1', 'return 3'), patch()),
+    patch().mismatch(source.replace('return 1', 'return 3')),
     'differs from line 2 of the preimage (line 3 of the file): expected "1;\\n}\\n", found "3;\\n}\\nexport { answer };\\n"',
   );
 });
@@ -120,6 +131,36 @@ test('every declared patch matches the installed Pi', () => {
   const results = verifyPatches();
   assert.equal(results.length, Object.keys(PATCHES).length);
   for (const { patch, file, error } of results) assert.equal(error, undefined, `${patch.name} in ${file}`);
+});
+
+test('Patch is abstract, and a patch must declare what it changes, who relies on it and why', () => {
+  assert.throws(() => new Patch(), /^TypeError: Patch is abstract/);
+  class Unverifiable extends Patch {}
+  assert.throws(() => new Unverifiable().verify(), /^TypeError: Unverifiable does not implement verify\(\)/);
+  assert.throws(() => patch({ why: undefined }).assertDeclared(), /^TypeError: patch answer does not declare why$/);
+  assert.throws(
+    () => patch({ policy: 'degrade', warning: '' }).assertDeclared(),
+    /^TypeError: patch answer does not declare warning$/,
+  );
+  assert.doesNotThrow(() => patch({ warning: undefined }).assertDeclared());
+  assert.throws(() => patch({ policy: 'skip' }).assertDeclared(), /has policy "skip", not 'fail' or 'degrade'/);
+  assert.throws(() => installPatches([patch({ preimage: undefined })]), /does not declare preimage/);
+  assert.throws(() => verifyPatches([patch({ owner: undefined })]), /does not declare owner/);
+  assert.throws(() => installPatches([{ name: 'plain' }]), /^TypeError: plain is not a SourcePatch$/);
+});
+
+test('every patch in host/patches/ is declared and listed once in PATCHES', async () => {
+  const dir = new URL('../patches/', import.meta.url);
+  const listed = new Set(Object.values(PATCHES).map(patch => patch.constructor));
+  const files = fs.readdirSync(dir).filter(name => !['index.mjs', 'per-session.mjs'].includes(name));
+  for (const name of files) {
+    const { default: Kind } = await import(new URL(name, dir));
+    assert.ok(Kind?.prototype instanceof Patch, `${name} default-exports a Patch`);
+    assert.ok(listed.has(Kind), `${name} is listed in host/patches/index.mjs`);
+  }
+  assert.equal(files.length, listed.size);
+  assert.ok(Object.isFrozen(PATCHES));
+  for (const [key, patch] of Object.entries(PATCHES)) assert.doesNotThrow(() => patch.assertDeclared(), key);
 });
 
 test("the extensionsLoading patch hands Pi's own path resolution to the host, and degrades when Pi's loader drifts", () => {
