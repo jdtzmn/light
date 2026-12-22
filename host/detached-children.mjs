@@ -5,12 +5,12 @@
 // In a shared host every session shares that module, so one session's /quit killed the others' commands (#7).
 // A `module.registerHooks` load hook swaps the Set for one that answers from the calling code's store: inside a
 // session it is that session's own set, outside every session (the host itself) it is all of them, so a host
-// shutdown still kills every command. The patch is declared in host/pi-patches.mjs with the 'fail' policy: a Pi
+// shutdown still kills every command. The patch is declared in host/patches/ with the 'fail' policy: a Pi
 // upgrade that changes the text fails loudly instead of silently sharing the set again.
 //
 // Call installDetachedChildren() BEFORE importing anything from pi-coding-agent; registerHooks only affects
 // modules loaded after it runs.
-import { installPatches, PATCHES } from './pi-patches.mjs';
+import { installPatches, PATCHES } from './patcher/index.mjs';
 
 // The Set operations Pi uses (add, delete, size, iteration, clear), on the calling store's set, or on every set
 // (the host's own included) outside any store. Each store gets its set on first use; close(store) drops it.

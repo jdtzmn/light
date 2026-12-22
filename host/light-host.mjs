@@ -9,7 +9,7 @@ const EVENTS_TIMEOUT = 5000;
 
 if (control) {
   const { installBundleImporter } = await import('./isolate/extension-importer.mjs');
-  const { PATCHES } = await import('./pi-patches.mjs');
+  const { PATCHES } = await import('./patcher/index.mjs');
   const { HostController } = await import('./controller.mjs');
   const controller = new HostController();
   controller.ownsSignals = true;

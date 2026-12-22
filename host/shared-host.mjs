@@ -19,7 +19,7 @@ import { installApiProviders } from './api-providers.mjs';
 import { watchDefunctChildren } from './defunct-children.mjs';
 import { installDetachedChildren } from './detached-children.mjs';
 import { shardCollector } from './idle-collect.mjs';
-import { PATCHES, patchFileUrl } from './pi-patches.mjs';
+import { PATCHES, patchFileUrl } from './patcher/index.mjs';
 import { installExtensionIsolation } from './isolate/index.mjs';
 import { endGroup, onLightdGone } from './lifeline.mjs';
 import { installSessionChdir, installSessionShims } from './session-shims.mjs';
