@@ -7,8 +7,8 @@ registerHooks({
     const result = next(url, context);
     if (url.endsWith('/dist/utils/shell.js'))
       result.source = String(result.source).replace(
-        'trackedDetachedChildPids.clear();',
-        'trackedDetachedChildPids = new Set();',
+        'const trackedDetachedChildPids = new Set();',
+        'let trackedDetachedChildPids = new Set();',
       );
     return result;
   },

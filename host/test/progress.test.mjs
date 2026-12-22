@@ -52,7 +52,11 @@ test("Pi's bundle has the loader text Light patches, once, and the patch asks be
   const patched = patchSource(holders[0], [patch], 'chunk').source;
   const at = patched.indexOf('light.extensionImporter');
   assert.ok(at > 0 && at < patched.indexOf('if(isCurrentCacheToken(cacheToken)){let cachedFactory'));
-  const drifted = patchSource(holders[0].replace('moduleCache:!1', 'moduleCache:!0'), [patch], 'chunk');
+  const drifted = patchSource(
+    holders[0].replace('(extensionPath,cacheToken){', '(path,cacheToken){'),
+    [patch],
+    'chunk',
+  );
   assert.deepEqual(drifted.drifted, [patch]);
 });
 
