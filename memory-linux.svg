@@ -33,27 +33,27 @@
     <text x="360.0" y="380">10</text>
     <text x="640.0" y="380">20</text>
     <text x="360" y="402">sessions open</text>
-    <text x="804" y="418" text-anchor="end">2026-12-11 · Pi 1.9.0 · AMD EPYC 9V74 80-Core Processor</text>
+    <text x="804" y="418" text-anchor="end">2026-12-22 · Pi 1.11.0 · AMD EPYC 9V74 80-Core Processor</text>
   </g>
   <g fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
-    <polyline class="stock" points="220.0,284.3 360.0,204.7 640.0,68.4"/>
-    <polyline class="shared" points="220.0,332.0 360.0,305.6 640.0,282.6" stroke-width="4"/>
+    <polyline class="stock" points="220.0,284.6 360.0,213.5 640.0,61.5"/>
+    <polyline class="shared" points="220.0,323.6 360.0,319.4 640.0,271.9" stroke-width="4"/>
   </g>
   <g>
-    <circle class="stockf" cx="220.0" cy="284.3" r="4"/>
-    <circle class="stockf" cx="360.0" cy="204.7" r="4"/>
-    <circle class="stockf" cx="640.0" cy="68.4" r="4"/>
-    <circle class="sharedf" cx="220.0" cy="332.0" r="5"/>
-    <circle class="sharedf" cx="360.0" cy="305.6" r="5"/>
-    <circle class="sharedf" cx="640.0" cy="282.6" r="5"/>
+    <circle class="stockf" cx="220.0" cy="284.6" r="4"/>
+    <circle class="stockf" cx="360.0" cy="213.5" r="4"/>
+    <circle class="stockf" cx="640.0" cy="61.5" r="4"/>
+    <circle class="sharedf" cx="220.0" cy="323.6" r="5"/>
+    <circle class="sharedf" cx="360.0" cy="319.4" r="5"/>
+    <circle class="sharedf" cx="640.0" cy="271.9" r="5"/>
   </g>
   <g font-size="13">
-    <text class="muted" x="652.0" y="72.4">Stock Pi <tspan font-weight="600">4.9 GB</tspan></text>
-    <text class="fg" x="652.0" y="286.6" font-weight="600">Light <tspan class="sharedf">1.3 GB</tspan></text>
+    <text class="muted" x="652.0" y="65.5">Stock Pi <tspan font-weight="600">5.0 GB</tspan></text>
+    <text class="fg" x="652.0" y="275.9" font-weight="600">Light <tspan class="sharedf">1.5 GB</tspan></text>
   </g>
   <g>
-    <line class="shared" x1="600.0" x2="600.0" y1="74.4" y2="276.6" stroke-width="1.5" stroke-dasharray="3 3"/>
-    <text class="sharedf" x="590.0" y="175.5" font-size="22" font-weight="700" text-anchor="end">3.8× less</text>
-    <text class="muted" x="590.0" y="194.5" font-size="12" text-anchor="end">at 20 sessions</text>
+    <line class="shared" x1="600.0" x2="600.0" y1="67.5" y2="265.9" stroke-width="1.5" stroke-dasharray="3 3"/>
+    <text class="sharedf" x="590.0" y="166.7" font-size="22" font-weight="700" text-anchor="end">3.4× less</text>
+    <text class="muted" x="590.0" y="185.7" font-size="12" text-anchor="end">at 20 sessions</text>
   </g>
 </svg>
