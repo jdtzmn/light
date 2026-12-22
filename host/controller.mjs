@@ -213,15 +213,18 @@ export class HostController {
 
   // What Pi's dispose does after session_shutdown, which a released quit would skip: drop the session, so its cache
   // warmer and extension contexts stop with it (in a shared host they would outlive it), and let a refreshed login
-  // finish saving, which Pi waits for so as not to lose a single-use OAuth token. Each is safe to repeat.
+  // finish saving, which Pi waits for so as not to lose a single-use OAuth token: the current runtime's and, since Pi
+  // 1.11, those of runtimes a /new or /resume replaced. Each is safe to repeat.
   async finishDispose(timeout) {
     const host = this.mode?.runtimeHost;
     try {
       (host?.session ?? this.mode?.session)?.dispose?.();
     } catch {}
     try {
-      const settling = host?.services?.modelRuntime?.settleCredentialWrites?.();
-      if (!settling?.then) return;
+      const current = host?.services?.modelRuntime?.settleCredentialWrites?.();
+      const writes = [current, ...(host?.retiredCredentialWrites ?? [])].filter(write => write?.then);
+      if (writes.length === 0) return;
+      const settling = Promise.all(writes);
       let timer;
       await Promise.race([
         settling.catch(() => {}),
@@ -248,7 +251,10 @@ export class HostController {
     const ui = this.mode.renderer;
     if (!ui || this.watched.has(ui)) return;
     this.watched.add(ui);
-    for (const method of ['requestViewRender', 'requestImmediateRender']) {
+    // Pi 1.11's requestRender() and requestViewRender() both draw through requestFrame(); older Pi has no requestFrame,
+    // and its requestRender() calls requestViewRender().
+    for (const method of ['requestFrame', 'requestViewRender', 'requestImmediateRender']) {
+      if (typeof ui[method] !== 'function') continue;
       const request = ui[method].bind(ui);
       ui[method] = (...args) => {
         this.wakeFor('render');

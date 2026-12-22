@@ -124,6 +124,25 @@ test("quit-watch: ending a quit drops the session and lets a login finish saving
   assert.equal(host.exitCode, 1);
 });
 
+test("quit-watch: ending a quit also waits for the logins of runtimes a /new or /resume replaced, as Pi 1.11's dispose does", async t => {
+  const host = controller(t);
+  const { mode, calls, settle } = quittingMode();
+  let retire;
+  mode.runtimeHost.retiredCredentialWrites = new Set([new Promise(resolve => (retire = resolve))]);
+  host.attach(mode);
+  let finished = false;
+  void mode.shutdown().then(() => (finished = true));
+  void host.endQuit(1, 'test');
+  await sleep(20);
+  assert.deepEqual(calls, ['session.dispose', 'settleCredentialWrites']);
+  settle();
+  await sleep(20);
+  assert.equal(finished, false, "Pi waits while a replaced runtime's credential write is in progress");
+  retire();
+  await sleep(20);
+  assert.equal(finished, true);
+});
+
 test('quit-watch: a shutdown call while Pi already quits arms nothing', async t => {
   const host = controller(t);
   const { mode } = quittingMode();
