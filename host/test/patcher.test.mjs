@@ -6,12 +6,14 @@ import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import {
   installPatches,
+  installWraps,
   Patch,
   PATCHES,
   patchFileUrl,
   patchSource,
   SourcePatch,
   verifyPatches,
+  WrapPatch,
 } from '../patcher/index.mjs';
 import { fingerprint } from '../patcher/fingerprint.mjs';
 
@@ -157,6 +159,108 @@ test('verifyPatches checks what each patch depends on', () => {
       { ref: 'x.js#gone', declared: 'a1b2c3d4e5f6', found: undefined },
     ]);
     assert.deepEqual(verifyPatches([patch()], url)[0].dependencies, []);
+  } finally {
+    fs.rmSync(dist, { recursive: true, force: true });
+  }
+});
+
+const wrapPatch = (fields = {}) =>
+  new WrapPatch({
+    name: 'louder',
+    owner: 'host/x.mjs',
+    why: 'a test',
+    warning: 'not louder',
+    target: 'x.js#Greeter.greet',
+    policy: 'degrade',
+    wrap: (greet, { suffix }) =>
+      function (...args) {
+        return `${greet.apply(this, args)}${suffix}`;
+      },
+    ...fields,
+  });
+
+test('installWraps wraps the target method of a class it is given, passing the context', () => {
+  class Greeter {
+    greet(name) {
+      return `hi ${name}`;
+    }
+  }
+  assert.deepEqual(installWraps([wrapPatch()], { Greeter }, { suffix: '!' }), []);
+  assert.equal(new Greeter().greet('pi'), 'hi pi!');
+});
+
+test('a wrap patch may wrap several methods alike, each told which it wraps', () => {
+  class Greeter {
+    greet() {
+      return 'hi';
+    }
+    wave() {
+      return 'o/';
+    }
+  }
+  const both = wrapPatch({
+    methods: () => ['greet', 'wave'],
+    wrap: (original, _context, method) => () => `${method}: ${original()}`,
+  });
+  installWraps([both], { Greeter });
+  assert.deepEqual([new Greeter().greet(), new Greeter().wave()], ['greet: hi', 'wave: o/']);
+});
+
+test('wraps installed together apply together: a degrade patch that does not match leaves every method alone', () => {
+  class Greeter {
+    greet() {
+      return 'hi';
+    }
+  }
+  const greet = Greeter.prototype.greet;
+  const missing = installWraps([wrapPatch(), wrapPatch({ name: 'gone', target: 'x.js#Greeter.part' })], { Greeter });
+  assert.deepEqual(
+    missing.map(({ patch, error }) => [patch.name, error]),
+    [['gone', 'Greeter has no part']],
+  );
+  assert.equal(Greeter.prototype.greet, greet);
+  assert.equal(installWraps([wrapPatch()], {})[0].error, 'Pi exports no class Greeter');
+  assert.equal(installWraps([wrapPatch({ methods: () => [] })], { Greeter })[0].error, 'Greeter has no greet to wrap');
+});
+
+test("a 'fail' wrap patch that does not match throws, naming the target, the patch and its owner", () => {
+  class Greeter {
+    greet() {
+      return 'hi';
+    }
+  }
+  const greet = Greeter.prototype.greet;
+  assert.throws(
+    () =>
+      installWraps([wrapPatch(), wrapPatch({ name: 'gone', policy: 'fail', target: 'x.js#Greeter.part' })], {
+        Greeter,
+      }),
+    /^Error: x\.js#Greeter\.part: gone does not match; Pi changed and host\/x\.mjs needs updating \(Greeter has no part\)$/,
+  );
+  assert.equal(Greeter.prototype.greet, greet);
+  assert.throws(() => installWraps([patch()], { Greeter }), /^TypeError: answer is not a WrapPatch$/);
+  assert.throws(() => installWraps([wrapPatch({ target: undefined })], { Greeter }), /does not declare target/);
+  class Unwrapped extends WrapPatch {}
+  assert.throws(() => new Unwrapped().wrap(), /^TypeError: Unwrapped does not implement wrap\(\)/);
+});
+
+test("verifyPatches finds a wrap patch's target method declared in Pi's source", () => {
+  const dist = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'light-pi-patches-')));
+  try {
+    fs.writeFileSync(
+      path.join(dist, 'x.js'),
+      'export class Greeter {\n    greet() {\n        return "hi";\n    }\n}\n',
+    );
+    const url = `${pathToFileURL(dist).href}/`;
+    const errors = verifyPatches(
+      [wrapPatch(), wrapPatch({ target: 'x.js#Greeter.part' }), wrapPatch({ target: 'gone.js#Greeter.greet' })],
+      url,
+    ).map(({ file, error }) => [file.slice(url.length), error]);
+    assert.deepEqual(errors, [
+      ['x.js', undefined],
+      ['x.js', 'Greeter declares no part'],
+      ['gone.js', 'the file is missing'],
+    ]);
   } finally {
     fs.rmSync(dist, { recursive: true, force: true });
   }

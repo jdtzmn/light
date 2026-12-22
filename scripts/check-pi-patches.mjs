@@ -12,7 +12,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { refFileUrl, refTextAt } from '../host/patcher/fingerprint.mjs';
-import { PATCHES, patchSource, piDistUrl, verifyPatches } from '../host/patcher/index.mjs';
+import { PATCHES, patchSource, piDistUrl, SourcePatch, verifyPatches } from '../host/patcher/index.mjs';
 
 const { values: options } = parseArgs({ options: { from: { type: 'string' } } });
 const dist = piDistUrl();
@@ -40,8 +40,9 @@ for (const { patch, file, error } of results) {
   console.log(`  FAIL  ${patch.name} (${patch.policy}) in ${where}: ${error}; update ${patch.owner}`);
   console.log(`        why: ${patch.why}`);
 }
-// Each patch matching alone is not enough: the patches to one file must also apply together.
-for (const [file, group] of Map.groupBy(results, result => result.file)) {
+// Each patch matching alone is not enough: the rewrites of one file must also apply together.
+const rewrites = results.filter(result => result.patch instanceof SourcePatch);
+for (const [file, group] of Map.groupBy(rewrites, result => result.file)) {
   if (group.some(result => result.error)) continue;
   try {
     patchSource(

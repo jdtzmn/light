@@ -1,14 +1,18 @@
 // The one interface through which Light changes Pi: installs the patches a host needs and verifies them against a
 // Pi install. The patches themselves, one per file, are under host/patches/; host/patcher/patch.mjs defines what a
-// patch is. scripts/check-pi-upgrade.sh runs verifyPatches() over PATCHES against a Pi install, so a patch listed in
-// host/patches/index.mjs is checked on every Pi upgrade.
+// patch is, and its kinds: a SourcePatch rewrites a file as Node loads it (installPatches), a WrapPatch replaces a
+// method once Pi is loaded (installWraps, host/patcher/wrap-patch.mjs). scripts/check-pi-upgrade.sh runs
+// verifyPatches() over PATCHES against a Pi install, so a patch listed in host/patches/index.mjs is checked on every
+// Pi upgrade.
 import { registerHooks } from 'node:module';
 import { PATCHES } from '../patches/index.mjs';
 import { checkDependencies } from './fingerprint.mjs';
 import { patchFileUrl, piDistUrl, SourcePatch } from './patch.mjs';
+import { WrapPatch } from './wrap-patch.mjs';
 
 export { PATCHES };
 export { Patch, patchFileUrl, piDistUrl, SourcePatch } from './patch.mjs';
+export { WrapPatch } from './wrap-patch.mjs';
 
 // The source with every patch applied. A 'fail' patch that does not match throws; a 'degrade' one is left out and
 // returned in drifted. Every patch is checked against the source as given, before any is applied.
@@ -76,6 +80,26 @@ export function installPatches(patches, dist = piDistUrl()) {
     },
   });
   return applied;
+}
+
+// Wraps each patch's methods on the classes given (Pi's exports, or { Name: Class }), passing context to every wrap.
+// Patches installed together apply together: when one does not match, none is applied. A 'fail' patch that does not
+// match throws; otherwise the ones that did not are returned as [{ patch, error }], empty when all were applied.
+export function installWraps(patches, classes, context) {
+  const found = patches.map(patch => {
+    if (!(patch instanceof WrapPatch)) throw new TypeError(`${patch?.name ?? patch} is not a WrapPatch`);
+    return [patch.assertDeclared(), patch.find(classes)];
+  });
+  const missing = found.filter(([, at]) => typeof at === 'string').map(([patch, error]) => ({ patch, error }));
+  const failing = missing.find(({ patch }) => patch.policy === 'fail');
+  if (failing)
+    throw new Error(
+      `${failing.patch.target}: ${failing.patch.name} does not match; Pi changed and ${failing.patch.owner} needs updating (${failing.error})`,
+    );
+  if (missing.length) return missing;
+  for (const [patch, { prototype, methods }] of found)
+    for (const method of methods) prototype[method] = patch.wrap(prototype[method], context, method);
+  return [];
 }
 
 // Each patch checked against the Pi install at dist, whatever its policy: [{ patch, file, error, dependencies }],

@@ -1,4 +1,5 @@
-// Every patch Light makes to Pi and its dependencies, keyed by name. Each is declared in a file of its own in this
+// Every patch Light makes to Pi and its dependencies, keyed by name: rewrites of their source as Node loads it, then
+// wraps of Pi's methods once it is loaded. Each is declared in a file of its own in this
 // directory; host/patcher/index.mjs installs and verifies them, and scripts/check-pi-patches.mjs checks every one
 // listed here on each Pi upgrade.
 import ApiProviderRegistry from './api-provider-registry.mjs';
@@ -8,10 +9,19 @@ import CachedCapabilities from './cached-capabilities.mjs';
 import CapabilityOverrides from './capability-overrides.mjs';
 import CellDimensions from './cell-dimensions.mjs';
 import ChalkLevel from './chalk-level.mjs';
+import ClaimOnInit from './claim-on-init.mjs';
+import ClaimOnRebind from './claim-on-rebind.mjs';
+import ClaimOnSwitch from './claim-on-switch.mjs';
 import ClearExtensionCache from './clear-extension-cache.mjs';
+import CrashReason from './crash-reason.mjs';
+import ExtensionEventCount from './extension-event-count.mjs';
 import ExtensionsLoading from './extensions-loading.mjs';
+import HoldPersist from './hold-persist.mjs';
 import KittyProtocolActive from './kitty-protocol-active.mjs';
 import LoadExtensionModule from './load-extension-module.mjs';
+import NoSuspend from './no-suspend.mjs';
+import ReloadWarning from './reload-warning.mjs';
+import TerminalLostReason from './terminal-lost-reason.mjs';
 import TrackedDetachedChildPids from './tracked-detached-child-pids.mjs';
 
 export const PATCHES = Object.freeze({
@@ -27,4 +37,13 @@ export const PATCHES = Object.freeze({
   capabilityOverrides: new CapabilityOverrides(),
   cellDimensions: new CellDimensions(),
   chalkLevel: new ChalkLevel(),
+  terminalLostReason: new TerminalLostReason(),
+  crashReason: new CrashReason(),
+  reloadWarning: new ReloadWarning(),
+  noSuspend: new NoSuspend(),
+  extensionEventCount: new ExtensionEventCount(),
+  holdPersist: new HoldPersist(),
+  claimOnInit: new ClaimOnInit(),
+  claimOnSwitch: new ClaimOnSwitch(),
+  claimOnRebind: new ClaimOnRebind(),
 });

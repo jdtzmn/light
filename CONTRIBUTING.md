@@ -12,9 +12,10 @@ The parity harness, which replays scenarios against stock Pi and Light, is in [`
 
 ### Upgrading Pi
 
-Light pins Pi in `host/package.json` and `tests/harness/package.json` and patches a few of its functions as Node
-loads them. Each patch is a small class in its own file under [`host/patches/`](host/patches/), with the exact text it
-replaces and why Light needs it; [`host/patcher/`](host/patcher/) installs and checks them.
+Light pins Pi in `host/package.json` and `tests/harness/package.json` and patches a few of its functions. Each patch
+is a small class in its own file under [`host/patches/`](host/patches/), saying why Light needs it. A `SourcePatch`
+replaces exact text as Node loads a file; a `WrapPatch` wraps a method of a class Pi exports once it has loaded.
+[`host/patcher/`](host/patcher/) installs and checks them both.
 Before bumping the pins, check the new release:
 
 ```sh
