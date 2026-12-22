@@ -17,6 +17,13 @@ export default class ExtensionsLoading extends SourcePatch {
   warning =
     "Pi's loadExtensionsInternal does not match the text Light patches, so a cold start transforms extensions one at a time; Pi changed and host/isolate/extension-importer.mjs needs updating";
   file = 'core/extensions/loader.js';
+  // The host resolves each path the way Pi will, so Pi's resolution and the loader calling it are reviewed when
+  // they change.
+  dependsOn = {
+    'utils/paths.js#resolvePath': '4eeabdb86abe',
+    'utils/paths.js#normalizePath': 'd146deb99d6e',
+    'core/extensions/loader.js#loadExtension': '8e5ebd5c4b6d',
+  };
   head = HEAD;
   preimage = PREIMAGE;
   replacement =

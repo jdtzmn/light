@@ -30,6 +30,12 @@ non-zero if any step fails, and keeps the logs. Run it with Node 26.15.0 (the ha
 where Pi changed: update the patch in `host/patches/` and the module that relies on it, then bump both pins
 together.
 
+A patch can still match while a Pi function it relies on has changed, such as an option it passes that Pi no longer
+reads. A patch lists those functions in its `dependsOn`, each with a fingerprint of its text
+([`host/patcher/fingerprint.mjs`](host/patcher/fingerprint.mjs)). Against another release, the check prints a
+`DRIFT` line and a diff of each changed function. Review the diff against the patch's owner, then declare the
+function's new fingerprint. CI fails if a fingerprint doesn't match the pinned Pi.
+
 ## Design docs
 
 - [Current plan](docs/plans/pi-server-plan-2026-12-02.md): the shared host, the gates it had to meet to become the default, and open risks

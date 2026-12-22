@@ -106,7 +106,10 @@ for dir in host tests/harness; do
   fi
 done
 
-step "load-time patches" "$root" node scripts/check-pi-patches.mjs
+# Against another Pi version, show how each function a patch depends on changed from the pinned one.
+from=()
+[ "$root" != "$repo" ] && from=(--from "$repo/host")
+step "load-time patches" "$root" node scripts/check-pi-patches.mjs ${from[@]+"${from[@]}"}
 step "host tests" "$root/host" npm test
 step "parity stock" "$root/tests/harness" env LIGHT_TEST_TARGET=stock npm test
 for model in dedicated worker shared; do

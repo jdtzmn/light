@@ -4,6 +4,7 @@
 // host/patches/index.mjs is checked on every Pi upgrade.
 import { registerHooks } from 'node:module';
 import { PATCHES } from '../patches/index.mjs';
+import { checkDependencies } from './fingerprint.mjs';
 import { patchFileUrl, piDistUrl, SourcePatch } from './patch.mjs';
 
 export { PATCHES };
@@ -77,8 +78,13 @@ export function installPatches(patches, dist = piDistUrl()) {
   return applied;
 }
 
-// Each patch checked against the Pi install at dist, whatever its policy: [{ patch, file, error }], error undefined
-// when the patch matches. A patch whose declaration is incomplete throws.
+// Each patch checked against the Pi install at dist, whatever its policy: [{ patch, file, error, dependencies }],
+// error undefined when the patch matches, and dependencies its dependsOn checked ([{ ref, declared, found }], see
+// host/patcher/fingerprint.mjs). A patch whose declaration is incomplete throws.
 export function verifyPatches(patches = Object.values(PATCHES), dist = piDistUrl()) {
-  return patches.map(patch => ({ patch, ...patch.assertDeclared().verify(dist) }));
+  return patches.map(patch => ({
+    patch,
+    ...patch.assertDeclared().verify(dist),
+    dependencies: checkDependencies(patch.dependsOn, dist),
+  }));
 }
