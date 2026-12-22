@@ -21,7 +21,7 @@ const STATIC_IMPORT = /(?<![\w$.])(?:import|export)\s+(?!type\b)(?:[\w$*{},\s]+?
 export const staticImports = source => [...source.matchAll(STATIC_IMPORT)].map(match => match[2]);
 
 // `paths` are Pi's extension paths as given, `resolvePath` Pi's own resolution of one against its cwd (~, relative
-// paths, unicode spaces). -> a promise that settles once the walk is done; never rejects.
+// paths). -> a promise that settles once the walk is done; never rejects.
 export function prefetchExtensions(paths, resolvePath) {
   return inHost(async () => {
     const seen = new Set(); // per batch: a file edited since an earlier one is walked again
