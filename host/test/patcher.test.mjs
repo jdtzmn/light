@@ -199,7 +199,7 @@ test("the extensionsLoading patch hands Pi's own path resolution to the host, an
   assert.deepEqual(patched.drifted, []);
   assert.match(
     patched.source,
-    /const resolvedCwd = cacheToken\?\.cwd \?\? resolvePath\(cwd\);\n {4}try \{ globalThis\[Symbol\.for\("light\.extensionsLoading"\)\]\?\.\(paths, p => resolvePath\(p, resolvedCwd, \{ normalizeUnicodeSpaces: true \}\)\); \} catch \{ \}\n/,
+    /const resolvedCwd = cacheToken\?\.cwd \?\? resolvePath\(cwd\);\n {4}try \{ globalThis\[Symbol\.for\("light\.extensionsLoading"\)\]\?\.\(paths, p => resolvePath\(p, resolvedCwd\)\); \} catch \{ \}\n/,
   );
   const drifted = loader.replace('const warnings = [];', 'const warnings = [];\n    const spare = 1;');
   assert.notEqual(drifted, loader);
