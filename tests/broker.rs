@@ -1392,6 +1392,61 @@ fn a_new_release_runs_beside_the_older_lightd(model: &str) {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
 }
 
+/// lightd keeps its own log bounded: once it passes the limit its oldest lines are dropped and new ones still
+/// land at the end, which shards and hosts inherit as their stderr.
+#[test]
+fn a_long_lived_lightd_keeps_its_log_bounded() {
+    let dir = Daemon::dir(0o700);
+    let log = dir.join(format!("lightd-{}.log", RELEASE));
+    let stderr = fs::OpenOptions::new().append(true).create(true).open(&log).unwrap();
+    let mut command = Daemon::command(&dir, "dedicated");
+    command
+        .env("LIGHT_TEST_LOG_LIMIT", "2000")
+        .env("LIGHT_TEST_LOG_CHECK_MS", "50")
+        .stderr(Stdio::from(stderr));
+    let daemon = Daemon::launch(dir, "dedicated", command);
+    // A reply means lightd has emptied its log at start, so nothing written after it is lost to that.
+    daemon.list();
+    let lines: String = (0..200).map(|n| format!("line {n:04} of the log\n")).collect();
+    let mut file = fs::OpenOptions::new().append(true).open(&log).unwrap();
+    file.write_all(lines.as_bytes()).unwrap();
+    until("the log to be cut", || fs::metadata(&log).unwrap().len() <= 1100);
+    let text = fs::read_to_string(&log).unwrap();
+    assert!(text.starts_with("line "), "{text:?}");
+    assert!(text.contains("line 0199 of the log\n"), "{text:?}");
+    assert!(text.ends_with("dropped its oldest lines\n"), "{text:?}");
+    drop(daemon);
+}
+
+/// A lightd whose stderr is its log but not opened to append (`lightd 2> log`) writes at its own offset, so a cut
+/// would leave its next lines past the end with a hole of NULs before them. Its log is left whole.
+#[test]
+fn a_log_lightd_does_not_append_to_is_not_cut() {
+    let dir = Daemon::dir(0o700);
+    let log = dir.join(format!("lightd-{}.log", RELEASE));
+    let stderr = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&log)
+        .unwrap();
+    let mut command = Daemon::command(&dir, "dedicated");
+    command
+        .env("LIGHT_TEST_LOG_LIMIT", "2000")
+        .env("LIGHT_TEST_LOG_CHECK_MS", "50")
+        .stderr(Stdio::from(stderr));
+    let daemon = Daemon::launch(dir, "dedicated", command);
+    daemon.list();
+    let lines: String = (0..200).map(|n| format!("line {n:04} of the log\n")).collect();
+    let mut file = fs::OpenOptions::new().append(true).open(&log).unwrap();
+    file.write_all(lines.as_bytes()).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let text = fs::read_to_string(&log).unwrap();
+    assert!(text.starts_with("line 0000 of the log\n"), "{text:?}");
+    assert!(!text.contains("dropped its oldest lines"), "{text:?}");
+    drop(daemon);
+}
+
 macro_rules! all_hosts {
     ($($name:ident),* $(,)?) => {$(
         mod $name {
