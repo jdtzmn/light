@@ -12,8 +12,8 @@
 // modules loaded after it runs.
 import { installPatches, PATCHES } from './patcher/index.mjs';
 
-// The Set operations Pi uses (add, delete, size, iteration, clear), on the calling store's set, or on every set
-// (the host's own included) outside any store. Each store gets its set on first use; close(store) drops it.
+// A Set's methods (add, delete, has, size, clear and iteration), on the calling store's set, or on every set (the
+// host's own included) outside any store. Each store gets its set on first use; close(store) drops it.
 export function sessionPidSet(current) {
   const host = {};
   const sets = new Map();
@@ -29,11 +29,24 @@ export function sessionPidSet(current) {
       return this;
     },
     delete: pid => visible().some(set => set.delete(pid)),
+    has: pid => visible().some(set => set.has(pid)),
     get size() {
       return visible().reduce((sum, set) => sum + set.size, 0);
     },
-    *[Symbol.iterator]() {
+    *values() {
       for (const set of visible()) yield* set;
+    },
+    keys() {
+      return this.values();
+    },
+    *entries() {
+      for (const pid of this.values()) yield [pid, pid];
+    },
+    forEach(callback, thisArg) {
+      for (const pid of this.values()) callback.call(thisArg, pid, pid, this);
+    },
+    [Symbol.iterator]() {
+      return this.values();
     },
     clear() {
       for (const set of visible()) set.clear();

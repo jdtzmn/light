@@ -7,7 +7,10 @@ registerHooks({
     if (!url.includes('/dist/bundle/')) return result;
     const source = String(result.source);
     if (source.includes('async function loadExtensionModule(')) {
-      result.source = source.replace('moduleCache:!1', 'moduleCache:!1,interopDefault:!0');
+      result.source = source.replace(
+        'async function loadExtensionModule(extensionPath,cacheToken){',
+        'async function loadExtensionModule(extensionPath,cacheToken,options){',
+      );
     }
     return result;
   },
