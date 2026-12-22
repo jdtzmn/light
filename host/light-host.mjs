@@ -30,6 +30,9 @@ if (control) {
   installEndReason(InteractiveMode, reason => controller.emit({ end: reason }));
   if (!patched()) controller.warning = PATCHES.bundleLoadExtensionModule.warning;
   warnOnReload(InteractiveMode);
+  // Pi's own suspend would wait for a SIGCONT nothing sends, freezing the session (session-shims.mjs).
+  const { disableSuspend } = await import('./session-shims.mjs');
+  disableSuspend(InteractiveMode);
   trackExtensionEvents(pi.ExtensionRunner);
   // Set by lightd, which reads the claims on the events stream; Pi's own children do not inherit it.
   if (process.env.LIGHT_HOST_CLAIMS === '1') {

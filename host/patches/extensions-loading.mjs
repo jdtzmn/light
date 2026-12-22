@@ -21,12 +21,12 @@ export default class ExtensionsLoading extends SourcePatch {
   // they change.
   dependsOn = {
     'utils/paths.js#resolvePath': '4eeabdb86abe',
-    'utils/paths.js#normalizePath': 'd146deb99d6e',
-    'core/extensions/loader.js#loadExtension': '8e5ebd5c4b6d',
+    'utils/paths.js#normalizePath': '522c411d740c',
+    'core/extensions/loader.js#loadExtension': '9011e8c77f9d',
   };
   head = HEAD;
   preimage = PREIMAGE;
   replacement =
     PREIMAGE +
-    '    try { globalThis[Symbol.for("light.extensionsLoading")]?.(paths, p => resolvePath(p, resolvedCwd, { normalizeUnicodeSpaces: true })); } catch { }\n';
+    '    try { globalThis[Symbol.for("light.extensionsLoading")]?.(paths, p => resolvePath(p, resolvedCwd)); } catch { }\n';
 }

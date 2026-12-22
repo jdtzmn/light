@@ -18,9 +18,9 @@ replaces and why Light needs it; [`host/patcher/`](host/patcher/) installs and c
 Before bumping the pins, check the new release:
 
 ```sh
-scripts/check-pi-upgrade.sh 1.10.0                    # the new Pi, in a temporary copy; the pins stay as they are
+scripts/check-pi-upgrade.sh 1.12.0                    # the new Pi, in a temporary copy; the pins stay as they are
 scripts/check-pi-upgrade.sh                           # the pinned Pi
-scripts/check-pi-upgrade.sh 1.10.0 --real-extensions  # also your own extensions, stock Pi against the shared host
+scripts/check-pi-upgrade.sh 1.12.0 --real-extensions  # also your own extensions, stock Pi against the shared host
 ```
 
 It builds the binaries, checks that every patch still matches, and runs the host suite, the parity and screen

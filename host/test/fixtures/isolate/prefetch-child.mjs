@@ -50,7 +50,8 @@ export default function (pi: unknown) { return [a, fs, lazy, sync]; }
   'required.cjs': `module.exports = 1;\n`,
   'relative/rel-ext.ts': `export default function (pi: unknown) { return 1; }\n`,
   'home-ext.ts': `export default function (pi: unknown) { return 2; }\n`,
-  'spaced ext.ts': `export default function (pi: unknown) { return 3; }\n`,
+  // Pi 1.11 loads a path as written: no longer turns its no-break space into a plain one.
+  'spaced\u00a0ext.ts': `export default function (pi: unknown) { return 3; }\n`,
   'target/real.ts': `export default function (pi: unknown) { return 4; }\n`,
 };
 for (const [name, text] of Object.entries(files)) {
