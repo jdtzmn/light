@@ -4,6 +4,7 @@
 // before the startup verdict (thinking level, --name) wait for it, so a refused session adds nothing to
 // the file (opening it can still normalize it, as stock Pi's open does).
 import { resolve } from 'node:path';
+import { installWraps, PATCHES } from './patcher/index.mjs';
 
 // The broker answers within its 20 ms loop; without an answer the session runs as stock Pi would.
 const CLAIM_TIMEOUT = 15000;
@@ -55,88 +56,55 @@ export class SessionClaims {
     this.waiting.delete(serial);
   }
 
-  release(persist) {
+  // A switch (/resume) onto file, which run() makes: refused when another session has the file open. current() is
+  // the session's file once the switch is over.
+  async switching(file, run, current) {
+    // Until the switch is made the current file is still this session's: Pi's switch hooks may yet write it.
+    const owner = await this.claim(file, false, true);
+    if (owner) {
+      // Pi treats a thrown switch as fatal; a cancelled one leaves this session as it was.
+      const remedy = owner.number == null ? '' : `; run \`light kill ${owner.number}\` to quit it there`;
+      this.controller.mode?.showWarning(`that session is already open in ${where(owner)}${remedy}`);
+      return { cancelled: true };
+    }
+    let result;
+    try {
+      result = await run();
+    } finally {
+      // A switch that did not happen leaves only the current file held (a done one claims its file on rebind).
+      // shortcut: a session without a file keeps the target held until it next claims; claim nothing then if
+      // in-memory sessions ever /resume often.
+      const file = current();
+      const other = file && (!result || result.cancelled) && (await this.claim(file, false));
+      if (other) this.controller.notice(`this session is also open in ${where(other)}`);
+    }
+    return result;
+  }
+
+  // Writes the entries held until the startup verdict; from here on Pi writes as it would without the claim.
+  release() {
     const held = this.held;
     this.held = undefined;
     const managers = new Map();
     for (const [manager, entry] of held) managers.set(manager, [...(managers.get(manager) ?? []), entry]);
     for (const [manager, entries] of managers) {
       // An unwritten file is written whole by its first persist; a loaded one is appended entry by entry.
-      if (!manager.flushed) persist.call(manager, entries.at(-1));
-      else for (const entry of entries) persist.call(manager, entry);
+      if (!manager.flushed) manager._persist(entries.at(-1));
+      else for (const entry of entries) manager._persist(entry);
     }
   }
 }
 
 // claimsOf() is the calling session's SessionClaims, undefined when no broker reads claims. Returns whether
-// the hooks went in: a Pi without them runs unchecked rather than half-wrapped.
-export function installClaims({ InteractiveMode, SessionManager, AgentSessionRuntime }, claimsOf) {
-  const hooks = [
-    [SessionManager, '_persist'],
-    [SessionManager, 'getSessionFile'],
-    [InteractiveMode, 'init'],
-    [InteractiveMode, 'rebindCurrentSession'],
-    [AgentSessionRuntime, 'switchSession'],
-  ];
-  const missing = hooks.filter(([type, name]) => typeof type?.prototype?.[name] !== 'function');
+// the hooks went in (host/patches/hold-persist.mjs, claim-on-*.mjs): a Pi without them runs unchecked rather than
+// half-wrapped.
+export function installClaims(pi, claimsOf) {
+  const patches = [PATCHES.holdPersist, PATCHES.claimOnInit, PATCHES.claimOnSwitch, PATCHES.claimOnRebind];
+  const missing = installWraps(patches, pi, { claimsOf });
   if (missing.length > 0) {
-    const names = missing.map(([, name]) => name).join(', ');
-    console.error(`light: this Pi has no ${names}; sessions are not checked for a second writer`);
+    const errors = missing.map(({ error }) => error).join('; ');
+    console.error(`light: this Pi does not match: ${errors}; ${missing[0].patch.warning}`);
     return false;
   }
-  const persist = SessionManager.prototype._persist;
-  SessionManager.prototype._persist = function (entry) {
-    const held = claimsOf()?.held;
-    if (held && this.persist && this.sessionFile) return void held.push([this, entry]);
-    return persist.call(this, entry);
-  };
-
-  const init = InteractiveMode.prototype.init;
-  InteractiveMode.prototype.init = async function (...args) {
-    const claims = claimsOf();
-    const file = this.sessionManager.getSessionFile();
-    if (claims && file && (await claims.claim(file, true))) {
-      // The broker has told this session's client the file is open elsewhere: end without a word or a write.
-      process.exit(0);
-      return;
-    }
-    claims?.release(persist);
-    return init.apply(this, args);
-  };
-
-  const switchSession = AgentSessionRuntime.prototype.switchSession;
-  AgentSessionRuntime.prototype.switchSession = async function (sessionPath, ...rest) {
-    const claims = claimsOf();
-    if (!claims) return switchSession.call(this, sessionPath, ...rest);
-    // Until the switch is made the current file is still this session's: Pi's switch hooks may yet write it.
-    const owner = await claims.claim(sessionPath, false, true);
-    if (owner) {
-      // Pi treats a thrown switch as fatal; a cancelled one leaves this session as it was.
-      const remedy = owner.number == null ? '' : `; run \`light kill ${owner.number}\` to quit it there`;
-      claims.controller.mode?.showWarning(`that session is already open in ${where(owner)}${remedy}`);
-      return { cancelled: true };
-    }
-    let result;
-    try {
-      result = await switchSession.call(this, sessionPath, ...rest);
-    } finally {
-      // A switch that did not happen leaves only the current file held (a done one claims its file on rebind).
-      // shortcut: a session without a file keeps the target held until it next claims; claim nothing then if
-      // in-memory sessions ever /resume often.
-      const current = this.session.sessionManager.getSessionFile();
-      const other = current && (!result || result.cancelled) && (await claims.claim(current, false));
-      if (other) claims.controller.notice(`this session is also open in ${where(other)}`);
-    }
-    return result;
-  };
-
-  // /new, /fork and imports bind a new file too.
-  const rebind = InteractiveMode.prototype.rebindCurrentSession;
-  InteractiveMode.prototype.rebindCurrentSession = async function (...args) {
-    const result = await rebind.apply(this, args);
-    const file = this.sessionManager.getSessionFile();
-    if (file) await claimsOf()?.claim(file, false);
-    return result;
-  };
   return true;
 }

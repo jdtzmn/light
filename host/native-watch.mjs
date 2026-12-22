@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import { registerHooks } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { installWraps, PATCHES } from './patcher/index.mjs';
 
 function stampOf(file) {
   try {
@@ -49,15 +50,9 @@ export function staleNotice(files) {
   );
 }
 
-// After each /reload, a warning in the session naming what it still runs the old copy of.
+// After each /reload, a warning in the session naming what it still runs the old copy of
+// (host/patches/reload-warning.mjs). Returns whether Pi's /reload could be wrapped.
 export function warnOnReload(InteractiveMode) {
-  const handleReload = InteractiveMode.prototype.handleReloadCommand;
-  if (typeof handleReload !== 'function') return false;
-  InteractiveMode.prototype.handleReloadCommand = async function (...args) {
-    const result = await handleReload.apply(this, args);
-    const changed = changedNativeLoads();
-    if (changed.length) this.showWarning(staleNotice(changed));
-    return result;
-  };
-  return true;
+  const context = { changed: changedNativeLoads, notice: staleNotice };
+  return installWraps([PATCHES.reloadWarning], { InteractiveMode }, context).length === 0;
 }
