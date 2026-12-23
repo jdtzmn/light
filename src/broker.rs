@@ -247,6 +247,9 @@ const MAX_STRAY_DOUBLINGS: u32 = 4;
 struct AutoNap {
     policy: NapPolicy,
     activity: Activity,
+    /// When nap itself last started over (a wake, a reloaded policy): the quiet period counts from here too. Kept
+    /// apart from `activity`, which holds only what the session did, so a wake never makes the session look active.
+    rearmed_at: Instant,
     /// Wakes in a row that the host reported as a render request with no agent work or dialog behind it, and no
     /// typing since: each one doubles the quiet period, so an extension that redraws on a timer settles to
     /// a nap every few minutes at most, not one a minute.
@@ -260,6 +263,7 @@ impl AutoNap {
         Self {
             policy,
             activity: Activity::new(now),
+            rearmed_at: now,
             strays: 0,
             retry_at: None,
         }
@@ -274,17 +278,19 @@ impl AutoNap {
 
     /// When the renderer should nap, if it is to: never while napping is off or something is running.
     fn due(&self) -> Option<Instant> {
+        let quiet = self.quiet();
         let due = self
             .policy
             .enabled
-            .then(|| self.activity.due_for(self.quiet()))
+            .then(|| self.activity.due_for(quiet))
             .flatten()?;
+        let due = due.max(self.rearmed_at.checked_add(quiet)?);
         Some(self.retry_at.map_or(due, |retry| due.max(retry)))
     }
 
-    /// Something that counts as activity happened, and the quiet period starts over, backed off by the strays.
+    /// The quiet period starts over for nap, backed off by the strays. The session's own activity is not touched.
     fn reset(&mut self, now: Instant) {
-        self.activity.apply(now, Event::Reset);
+        self.rearmed_at = now;
         self.retry_at = None;
     }
 
@@ -335,6 +341,7 @@ impl AutoNap {
     /// The host was replaced; the new one may not say what the session does.
     fn restarted(&mut self, now: Instant) {
         self.activity.apply(now, Event::Restarted);
+        self.rearmed_at = now;
         self.retry_at = None;
     }
 
@@ -458,6 +465,28 @@ mod auto_nap_tests {
         };
         auto.hosted(second(40), error);
         assert_eq!(auto.due(), Some(second(40) + POLICY.quiet), "an error is activity");
+    }
+
+    #[test]
+    fn naps_wakes_and_reloads_do_not_move_the_sessions_activity() {
+        let start = Instant::now();
+        let second = |n| start + Duration::from_secs(n);
+        let mut auto = AutoNap::new(POLICY, start);
+        // A changing-text ticker: the session naps, wakes at once on the new text, and so on, for hours.
+        for n in 1..=200u64 {
+            let now = second(n * 100);
+            auto.woke(true, now);
+            auto.set_policy(POLICY, now);
+            assert!(auto.due().unwrap() >= now + POLICY.quiet, "a wake rearms the nap");
+        }
+        let end = second(20_000);
+        assert_eq!(
+            auto.activity.quiet_for(end),
+            Some(Duration::from_secs(20_000)),
+            "quiet_for keeps growing for the other consumers"
+        );
+        auto.typed(end);
+        assert!(auto.activity.quiet_for(end + Duration::from_secs(1)) < Some(Duration::from_secs(2)));
     }
 
     #[test]
