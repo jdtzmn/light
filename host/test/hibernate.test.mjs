@@ -87,6 +87,28 @@ test('hibernate: a draft file that cannot be read is reported, and the session s
   assert.ok(existsSync(file));
 });
 
+// lightd reopens a session under its own id, here on the shard it left (a resume, or a restart): the new placement's
+// timers run, so the notice it was reopened with draws without a key.
+test('hibernate: a session reopened under its id on the same shard draws its notice', { timeout: 90000 }, async t => {
+  const sandbox = createSandbox();
+  t.after(() => sandbox.dispose());
+  const host = await startSharedHost();
+  t.after(() => host.dispose());
+  const slot = sandbox.session('a');
+  const first = await host.spawn('a', slot);
+  t.after(() => first.dispose());
+  await eventually('awake', async () => (await first.request('status')).renderer === 'awake' || undefined, {
+    ms: 20000,
+  });
+  assert.deepEqual(await host.call({ op: 'kill', session: 'a' }), { ok: true });
+  await first.waitForExit({ ms: 5000 });
+
+  slot.env = { ...slot.env, LIGHT_HOST_NOTICE: 'Resumed after 8 h hibernated' };
+  const again = await host.spawn('a', slot);
+  t.after(() => again.dispose());
+  await again.waitForScreen('notice', screen => has(screen, 'Resumed after 8 h hibernated'), { ms: 20000 });
+});
+
 test('screenLines: the rows on screen, without images or the cursor marker', () => {
   const main = {
     previousLines: ['scrolled away', 'top', 'with \x1b_pi:c\x07cursor', '\x1b_Gf=100;image\x1b\\', 'bottom'],

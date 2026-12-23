@@ -42,7 +42,7 @@ const apiProviders = installApiProviders(() => (current()?.id === undefined ? un
 const terminalState = installTerminalState(() => (current()?.id === undefined ? undefined : current()));
 // Extension isolation hooks Pi's unbundled extension loader, so it must be installed before anything imports Pi.
 const isolation = await installExtensionIsolation({
-  sessionOf: () => current()?.id,
+  sessionOf: () => current()?.isolation,
   sessionKeyOf: () => {
     const state = als.getStore();
     return state?.id === undefined ? undefined : state;
@@ -71,6 +71,9 @@ const PENDING_OUTPUT_LIMIT = 1024 * 1024;
 // On SIGTERM, SIGINT or SIGHUP each session gets Pi's own quit (session_shutdown runs) before this deadline.
 const SHUTDOWN_TIMEOUT = 5000;
 const sessions = new Map();
+// Each placement's key in the extension isolation: lightd gives a session the same id when it reopens it here
+// (a restart, or a resume from hibernation), and what isolation closed for the last placement stays closed.
+let placements = 0;
 // A nap's collection pauses every session on the shard, so it waits out any turn that is running (host/idle-collect.mjs).
 shardCollector.busy = () => {
   for (const state of sessions.values()) if (!state.ended && state.handle?.turn?.().working) return true;
@@ -511,7 +514,7 @@ function cut({ target, frames, samples, stalled }) {
   if (loading && stalled < LOAD_STUCK_MS) return { early: true, again: LOAD_STUCK_MS - stalled };
   if (state.id !== target) return { busy: state.id, ...(blamed.extension && { extension: blamed.extension }) };
   if (critical) return { refuse: 'the host is mid-request' };
-  const blocking = frames.find(frame => !frame.async && !droppable(frame, target));
+  const blocking = frames.find(frame => !frame.async && !droppable(frame, state.isolation));
   if (blocking) return { refuse: `it is stuck under ${where(blocking)}` };
   // Asked again while the first termination is in flight, and still where it may land: send another.
   if (state.cutting) return { cut: true };
@@ -607,6 +610,7 @@ function spawnSession({ session: id, args = [], cwd, env = hostEnv, columns = 80
   let resolveDone;
   const state = {
     id,
+    isolation: `${id}#${++placements}`,
     cwd,
     env,
     args: [...args],
@@ -763,7 +767,7 @@ const closing = new Set();
 function close(state) {
   if (!closing.delete(state)) return;
   try {
-    isolation.closeSession(state.id, state);
+    isolation.closeSession(state.isolation, state);
   } catch {}
 }
 
