@@ -170,6 +170,15 @@ impl Broker {
         for slot in stale {
             self.drive(slot, Event::Probe(Probe::Busy("no answer from its host".into())));
         }
+        let late: Vec<_> = self
+            .sessions
+            .iter()
+            .filter(|(_, session)| session.waking_too_long(now))
+            .map(|(slot, _)| *slot)
+            .collect();
+        for slot in late {
+            self.woke(slot, now);
+        }
         let mut active = self
             .sessions
             .values()
@@ -187,7 +196,8 @@ impl Broker {
         let runtime = self.runtime.0.clone();
         for (slot, session) in self.sessions.iter_mut() {
             let free = session.work.is_none() && !session.starting() && !session.pty_closed;
-            if session.reopening() {
+            // A session resumed from hibernation is asked the same (src/broker/hibernation.rs, `woke`).
+            if session.reopening() || session.waking.is_some() {
                 if free && session.opening_asked.is_none_or(|at| now >= at + OPEN_EVERY) {
                     session.opening_asked = Some(now);
                     let _ = session.start(None, Action::Open, "status");
@@ -209,7 +219,7 @@ impl Broker {
             let mut extra = json!({"commit": true, "sent": session.input_sent});
             // A host quitting to hibernate saves its draft and frame here first (src/broker/hibernation.rs).
             if relocation.owner == HIBERNATE {
-                extra["hibernate"] = json!(runtime.join(format!("{slot:x}.hibernate")));
+                extra["hibernate"] = json!(super::hibernation::file(&runtime, *slot));
             }
             let asked = session.start_with(None, Action::Probe, "relocate", extra).is_ok();
             let relocation = session.relocation.as_mut().unwrap();
@@ -227,6 +237,7 @@ impl Broker {
     pub(super) fn opened(&mut self, slot: SessionId, report: Result<Report, String>) {
         // Awake, or at least drawing: Pi has started its terminal, so what is typed or asked of it is read.
         if matches!(report, Ok(Report { ok: true, ref renderer, drawing, .. }) if renderer == "awake" || drawing) {
+            self.woke(slot, Instant::now());
             self.drive(slot, Event::Opened);
         }
     }
@@ -410,6 +421,8 @@ impl Broker {
             let _ = fs::remove_file(control);
         }
         session.launch.env.insert(NOTICE.into(), notice);
+        self.hand_draft(slot);
+        let session = self.sessions.get_mut(&slot).unwrap();
         let (launch, id) = (session.launch.clone(), session.id.clone());
         let argv = &resume.args;
         let placed = match target {
@@ -440,6 +453,12 @@ impl Broker {
                 session.cause = None;
                 session.pty_closed = false;
                 session.moving = None;
+                // A hibernated session has a host again: it is waking (src/broker/hibernation.rs), and its grant
+                // names the new host.
+                if let Some(mut hibernated) = session.hibernated.take() {
+                    hibernated.resumed = Some(Instant::now());
+                    session.waking = Some(hibernated);
+                }
                 self.rehost(slot, control, term, model);
                 if let Some(old) = old {
                     self.vacate(old);
@@ -451,7 +470,7 @@ impl Broker {
     }
 
     /// The host it was asked is gone: a client waiting on that request is told so, not left hanging.
-    fn abandon_work(&mut self, slot: SessionId) {
+    pub(super) fn abandon_work(&mut self, slot: SessionId) {
         if let Some(work) = self.sessions.get_mut(&slot).and_then(|session| session.work.take())
             && let Some(id) = work.client
         {
@@ -469,6 +488,7 @@ impl Broker {
             .unwrap_or_default();
         let origin = session.origin.take();
         let here = session.shard();
+        let hibernating = owner == HIBERNATE;
         self.settled.push(Settled {
             owner,
             reason: reason.clone(),
@@ -488,7 +508,14 @@ impl Broker {
                 eprintln!("lightd: {} relocated: {reason}", session.label());
             }
             Outcome::Restored(_) => {}
-            Outcome::Aborted(why) => eprintln!("lightd: {} not relocated: {why}", session.label()),
+            Outcome::Aborted(why) => {
+                eprintln!("lightd: {} not relocated: {why}", session.label());
+                // Not asked again each tick: a host that cannot hibernate now is unlikely to a moment later.
+                if hibernating {
+                    let wait = super::hibernation::RETRY.min(self.hibernate.idle);
+                    session.hibernate_after = Some(Instant::now() + wait);
+                }
+            }
             Outcome::Lost(first, second) => {
                 let message = format!("could not move this session: {first}; could not reopen it: {second}");
                 session.note_end(message.clone());

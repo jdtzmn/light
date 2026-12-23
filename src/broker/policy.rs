@@ -9,6 +9,8 @@ use crate::relocate::{Event, Request, Target};
 
 /// The owner of the moves `light reload` asks for.
 const RELOAD: &str = "reload";
+/// Reload's moves replace a waiting hibernation, which may wait for hours on a session that keeps saying no.
+const RELOAD_PRIORITY: u8 = 1;
 
 impl Broker {
     /// `light reload` changed the model: sessions on another one move to it when idle; those whose model it now
@@ -48,10 +50,9 @@ impl Broker {
                 continue;
             }
             let reason = format!("host.model is now {}", model.name());
-            if self
-                .relocate_session(slot, Request::new(RELOAD, Target::Default, reason))
-                .is_ok()
-            {
+            let mut request = Request::new(RELOAD, Target::Default, reason);
+            request.priority = RELOAD_PRIORITY;
+            if self.relocate_session(slot, request).is_ok() {
                 let count = moving.entry(from).or_insert(json!(0));
                 *count = json!(count.as_u64().unwrap() + 1);
             }
@@ -76,6 +77,7 @@ impl Broker {
                 || session.moving.is_some()
                 || session.writer.is_none()
                 || session.starting()
+                || session.hibernate_after.is_some_and(|after| now < after)
             {
                 continue;
             }

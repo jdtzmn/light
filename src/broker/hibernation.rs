@@ -8,12 +8,26 @@
 
 use super::*;
 use crate::hibernate;
-use crate::relocate::{Resume, Target};
+use crate::relocate::{Outcome, Resume, Settled, Target};
 
 /// The owner of the relocations that hibernate sessions.
 pub(super) const HIBERNATE: &str = "hibernate";
 /// The file a reopened host takes its unsent draft from (host/controller.mjs).
 pub(super) const DRAFT: &str = "LIGHT_DRAFT_FILE";
+/// The most of an escape sequence cut off at the end of an input frame kept for the next one; a longer one is not a
+/// terminal's answer to anything Pi asks.
+const PENDING_LIMIT: usize = 256;
+/// How long a resumed session's host has to say Pi is up. After that, a host that ends ends the session, as any
+/// other does, instead of hibernating it again.
+const WAKE_LIMIT: Duration = Duration::from_secs(120);
+/// How long after an aborted hibernation the session is asked again.
+pub(super) const RETRY: Duration = Duration::from_secs(5 * 60);
+
+/// Where the host of the session in `slot` writes its draft and frame as it quits to hibernate, under lightd's
+/// runtime directory.
+pub(super) fn file(runtime: &Path, slot: SessionId) -> PathBuf {
+    runtime.join(format!("{slot:x}.hibernate"))
+}
 
 /// A session with no host, waiting for a key.
 pub(super) struct Hibernated {
@@ -24,6 +38,12 @@ pub(super) struct Hibernated {
     frame: Vec<String>,
     /// The pane's last line.
     line: String,
+    /// The start of an escape sequence the last input frame ended in.
+    pending: Vec<u8>,
+    /// When its new host was started, while it is waking.
+    pub(super) resumed: Option<Instant>,
+    /// Pi has written to the pane since it was resumed (and the pane's modes were put back first).
+    drawn: bool,
 }
 
 /// What the host writes to `Broker::hibernation_file` as it quits to hibernate.
@@ -35,13 +55,17 @@ struct Saved {
 }
 
 impl Session {
+    /// It has no host: its `term` is the one it hibernated from, and is gone.
     pub(super) fn hibernated(&self) -> bool {
         self.hibernated.is_some()
     }
 
-    /// Its host is gone (hibernated, or not yet reopened), whatever its old `term` says.
-    pub(super) fn hostless(&self) -> bool {
-        self.hibernated.is_some() || (self.waking.is_some() && self.pty_closed)
+    /// Resumed, and its host has not said Pi is up in `WAKE_LIMIT`.
+    pub(super) fn waking_too_long(&self, now: Instant) -> bool {
+        self.waking
+            .as_ref()
+            .and_then(|waking| waking.resumed)
+            .is_some_and(|at| now >= at + WAKE_LIMIT)
     }
 }
 
@@ -49,7 +73,20 @@ impl Broker {
     /// Where the host writes the draft and frame of a session that hibernates, and where a reopened host reads the
     /// draft from (and deletes the file once the draft is in its editor).
     pub(super) fn hibernation_file(&self, slot: SessionId) -> PathBuf {
-        self.runtime.0.join(format!("{slot:x}.hibernate"))
+        file(&self.runtime.0, slot)
+    }
+
+    /// A host started for the session takes the draft its hibernated one saved, however it comes to be started: by a
+    /// key, by a move that replaced the hibernation as the host quit for it, or after its shard died.
+    pub(super) fn hand_draft(&mut self, slot: SessionId) {
+        let file = self.hibernation_file(slot);
+        if file.exists() {
+            let session = self.sessions.get_mut(&slot).unwrap();
+            session
+                .launch
+                .env
+                .insert(DRAFT.into(), file.to_string_lossy().into_owned());
+        }
     }
 
     /// The host quit for hibernation: the session stays, with no host, and its pane shows the frame it left.
@@ -69,6 +106,12 @@ impl Broker {
             .take()
             .map(|relocation| relocation.reason)
             .unwrap_or_default();
+        self.settled.push(Settled {
+            owner: HIBERNATE.into(),
+            reason: reason.clone(),
+            outcome: Outcome::Moved,
+        });
+        let session = self.sessions.get_mut(&slot).unwrap();
         let origin = session.origin.take();
         // Whatever the old host said as it quit is not why the session ends, if it ever does.
         let _ = session.host_reason();
@@ -79,6 +122,9 @@ impl Broker {
             since: Instant::now(),
             frame: saved.frame,
             line: hibernate::PROMPT.into(),
+            pending: Vec::new(),
+            resumed: None,
+            drawn: false,
         });
         session.quit = None;
         session.cause = None;
@@ -151,8 +197,17 @@ impl Broker {
                     return Err("input frame too large".into());
                 }
                 let decoded = STANDARD.decode(data).map_err(|_| "invalid base64 input")?;
-                if frame["focus"] != true && hibernate::wakes(&decoded) {
-                    self.resume(slot);
+                if frame["focus"] == true {
+                    return Ok(());
+                }
+                // A sequence the last frame cut off goes on here: its end alone would read as text.
+                let hibernated = session.hibernated.as_mut().unwrap();
+                let mut input = std::mem::take(&mut hibernated.pending);
+                input.extend_from_slice(&decoded);
+                match hibernate::scan(&input) {
+                    None => self.resume(slot),
+                    Some(cut) if input.len() - cut <= PENDING_LIMIT => hibernated.pending = input.split_off(cut),
+                    Some(_) => {}
                 }
             }
         }
@@ -163,49 +218,46 @@ impl Broker {
     /// one), with its draft. If its host cannot start, it stays hibernated and says why.
     fn resume(&mut self, slot: SessionId) {
         let session = self.sessions.get_mut(&slot).unwrap();
-        session.hibernated.as_mut().unwrap().line = hibernate::RESUMING.into();
+        let hibernated = session.hibernated.as_mut().unwrap();
+        hibernated.line = hibernate::RESUMING.into();
+        hibernated.pending.clear();
         self.paint(slot);
         let session = self.sessions.get_mut(&slot).unwrap();
-        let hibernated = session.hibernated.take().unwrap();
         session.auto_nap.typed(Instant::now());
         let target = if session.moved.is_some() {
             Target::Dedicated
         } else {
             Target::Default
         };
+        let hibernated = session.hibernated.as_ref().unwrap();
         let notice = format!(
             "Resumed after {} hibernated",
             hibernate::slept(hibernated.since.elapsed())
         );
         let resume = hibernated.resume.clone();
-        session.waking = Some(hibernated);
-        // The host takes the draft the old one saved, and deletes the file once it is in the editor.
-        let draft = self.hibernation_file(slot);
-        let session = self.sessions.get_mut(&slot).unwrap();
-        if draft.exists() {
-            session
-                .launch
-                .env
-                .insert(DRAFT.into(), draft.to_string_lossy().into_owned());
-        }
+        // Still hibernated while its host starts, so the host it hibernated from is not taken for the one it leaves.
         match self.open(slot, &target, &resume, notice, false) {
             Ok(()) => {
-                eprintln!("lightd: {} resumed", self.sessions[&slot].label());
+                // `open` made it waking.
+                let session = &self.sessions[&slot];
+                eprintln!("lightd: {} resumed", session.label());
                 // Its host has the pane, cleared; it says it is resuming until Pi draws.
                 self.paint(slot);
             }
-            Err(error) => self.fail_resume(slot, &error.to_string()),
+            Err(error) => self.fail_resume(slot, &error),
         }
     }
 
     /// The session's host did not start or ended before it drew: it is hibernated again, saying why.
     fn fail_resume(&mut self, slot: SessionId, error: &str) {
         let session = self.sessions.get_mut(&slot).unwrap();
-        let Some(mut hibernated) = session.waking.take() else {
+        let Some(mut hibernated) = session.waking.take().or_else(|| session.hibernated.take()) else {
             return;
         };
         eprintln!("lightd: {} could not resume: {error}", session.label());
         hibernated.line = format!("Couldn't resume: {error}. Press any key to try again");
+        hibernated.resumed = None;
+        hibernated.drawn = false;
         session.hibernated = Some(hibernated);
         session.cause = None;
         session.pty_closed = true;
@@ -231,6 +283,7 @@ impl Broker {
             Term::Shard { shard, .. } | Term::Starting { shard, .. } => Some(shard),
             Term::Pty { .. } => None,
         };
+        self.abandon_work(slot);
         self.fail_resume(slot, &format!("its host exited with status {code}"));
         if let Some(shard) = shard {
             self.vacate(shard);
@@ -238,13 +291,30 @@ impl Broker {
         true
     }
 
-    /// Pi drew in a resumed session's pane: the modes the hibernated pane set are put back first.
-    pub(super) fn woke(&mut self, slot: SessionId) {
+    /// Pi wrote to a resumed session's pane: the modes the hibernated pane set are put back first.
+    pub(super) fn drawn(&mut self, slot: SessionId) {
         let session = self.sessions.get_mut(&slot).unwrap();
-        if session.waking.take().is_some()
+        if let Some(waking) = session.waking.as_mut()
+            && !std::mem::replace(&mut waking.drawn, true)
             && let Some(writer) = session.writer
         {
             self.output(writer, hibernate::restore());
         }
+    }
+
+    /// A resumed session's host says Pi is up, or has not in `WAKE_LIMIT`: it is an ordinary session again.
+    pub(super) fn woke(&mut self, slot: SessionId, now: Instant) {
+        let session = self.sessions.get_mut(&slot).unwrap();
+        let Some(waking) = &session.waking else {
+            return;
+        };
+        if waking.resumed.is_some_and(|at| now >= at + WAKE_LIMIT) {
+            eprintln!(
+                "lightd: {} did not say Pi is up in {} s after resuming",
+                session.label(),
+                WAKE_LIMIT.as_secs()
+            );
+        }
+        session.waking = None;
     }
 }

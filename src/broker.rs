@@ -785,8 +785,10 @@ struct Session {
     cause: Option<String>,
     /// Ended for being idle, until a key reopens it (src/broker/hibernation.rs).
     hibernated: Option<hibernation::Hibernated>,
-    /// Reopened from hibernation, until its new host draws.
+    /// Reopened from hibernation, until its new host says Pi is up.
     waking: Option<hibernation::Hibernated>,
+    /// Not asked to hibernate again before this: its last hibernation was aborted.
+    hibernate_after: Option<Instant>,
 }
 
 impl Session {
@@ -948,7 +950,7 @@ impl Session {
 
     /// The host's pid, for `light ls` and grants; none while hibernated.
     fn host_pid(&self) -> Option<u32> {
-        (!self.hostless()).then(|| self.pid())
+        (!self.hibernated()).then(|| self.pid())
     }
 
     fn pid(&self) -> u32 {
@@ -977,7 +979,7 @@ impl Session {
 
     fn resize(&mut self, size: Size) -> io::Result<()> {
         self.launch.size = size;
-        if self.hostless() {
+        if self.hibernated() {
             return Ok(());
         }
         match &self.term {
@@ -1027,7 +1029,7 @@ impl Session {
     }
 
     fn shard(&self) -> Option<ShardId> {
-        if self.hostless() {
+        if self.hibernated() {
             return None;
         }
         match self.term {
@@ -1672,6 +1674,7 @@ impl Broker {
                 cause: None,
                 hibernated: None,
                 waking: None,
+                hibernate_after: None,
             },
         );
         let epoch = self.grant(client, slot);
@@ -2186,7 +2189,7 @@ impl Broker {
             // Pi has drawn: whatever was starting is done.
             session.progress = None;
             if session.waking.is_some() {
-                self.woke(slot);
+                self.drawn(slot);
             }
             let session = self.sessions.get_mut(&slot).unwrap();
             session.auto_nap.output(Instant::now(), &buffer[..read]);
@@ -2734,7 +2737,7 @@ impl Broker {
             );
         }
         // A hibernated session's host is gone, and its share with it.
-        let hostless = session.hostless();
+        let hostless = session.hibernated();
         match session.term {
             Term::Pty { pty, control, .. } => {
                 drop(pty);
@@ -2971,6 +2974,9 @@ impl Broker {
                 self.finish(slot, code);
                 continue;
             };
+            // One resumed from hibernation takes its draft again: the host that died may not have read it.
+            self.hand_draft(slot);
+            let session = &self.sessions[&slot];
             let (id, launch) = (session.id.clone(), session.launch.clone());
             let (control, term) = match self.host_session(slot, &id, &launch, &args, target) {
                 Ok(placed) => placed,
@@ -2991,6 +2997,14 @@ impl Broker {
                 Term::Shard { shard, .. } | Term::Starting { shard, .. } => Some(shard),
                 Term::Pty { .. } => None,
             };
+            if !matches!(term, Term::Starting { spawning: None, .. }) {
+                self.sessions
+                    .get_mut(&slot)
+                    .unwrap()
+                    .launch
+                    .env
+                    .remove(hibernation::DRAFT);
+            }
             // Relaunched with the settings now in force, not those of the host that died.
             self.rehost(slot, control, term, self.host.model);
             eprintln!(
