@@ -10,14 +10,25 @@
 //! - an agent turn is running ([`Event::TurnStarted`] without [`Event::TurnEnded`]),
 //! - a tool is running (starts minus ends, see [`Event::ToolStarted`]),
 //! - background work the session still waits on is running ([`Event::Background`]),
-//! - a dialog waits for the user ([`State::prompt`]).
+//! - a dialog waits for the user ([`State::blocked`]).
+//!
+//! A host's word that it is busy holds for [`LEASE`] after it last spoke (hosts repeat it every 15 s), so a lost
+//! "it ended" cannot hold a session awake for ever.
 //!
 //! Otherwise it is **idle** once `threshold` has passed since its last **activity**. Activity is:
 //!
 //! - the user typing ([`Event::Input`]),
 //! - output that shows something ([`Output::Visible`]),
 //! - the end of busy (the session just finished something, so the quiet period starts then),
-//! - a new session, an error or a restart ([`Event::Errored`], [`Event::Restarted`]).
+//! - a new session, an error or a restart ([`Event::Errored`], [`Event::Restarted`]), or a dialog that opens.
+//!
+//! **Chrome is never activity.** Status, footer, widget and spinner text (even text that changes every second) says
+//! nothing about whether the session is doing anything; only what the host reports as running counts. Work an
+//! extension keeps private (a delegate it runs, a timer it counts) is busy only if the host can see it, and the
+//! module does not try to detect it.
+//!
+//! [`Activity`] holds the facts about one session and takes no threshold, so nap, relocation and others can each ask
+//! [`Activity::is_idle_for`] with their own, or follow an [`Edge`]. [`Idle`] is an `Activity` and one `Edge`.
 //!
 //! # Where the facts come from
 //!
@@ -304,7 +315,11 @@ impl Activity {
     pub fn is_idle_for(&self, now: Instant, threshold: Duration) -> bool {
         let now = now.max(self.latest);
         let view = self.view(now);
-        !view.busy && view.last.checked_add(threshold).is_some_and(|due| now >= due && now > view.last)
+        !view.busy
+            && view
+                .last
+                .checked_add(threshold)
+                .is_some_and(|due| now >= due && now > view.last)
     }
 
     /// When the session becomes idle for `threshold` if nothing happens; `None` while something that time alone

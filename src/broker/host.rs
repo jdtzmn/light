@@ -260,7 +260,7 @@ impl Host {
     }
 }
 
-/// The host installed beside the binary (<prefix>/bin/lightd → <prefix>/share/light/<release>/host), else this checkout's.
+/// The host installed beside the binary (`<prefix>/bin/lightd` → `<prefix>/share/light/<release>/host`), else this checkout's.
 /// Stock Pi as the dedicated host runs it, for the commands that bypass the broker.
 pub fn pi_command() -> io::Result<Command> {
     let mut command = Command::new(node()?);

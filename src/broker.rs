@@ -244,13 +244,12 @@ struct AutoNap {
 
 impl AutoNap {
     fn new(policy: NapPolicy, now: Instant) -> Self {
-        let auto = Self {
+        Self {
             policy,
             activity: Activity::new(now),
             strays: 0,
             retry_at: None,
-        };
-        auto
+        }
     }
 
     /// How long the session must be quiet: the policy's period, doubled by each stray wake. Never overflows.
@@ -262,7 +261,11 @@ impl AutoNap {
 
     /// When the renderer should nap, if it is to: never while napping is off or something is running.
     fn due(&self) -> Option<Instant> {
-        let due = self.policy.enabled.then(|| self.activity.due_for(self.quiet())).flatten()?;
+        let due = self
+            .policy
+            .enabled
+            .then(|| self.activity.due_for(self.quiet()))
+            .flatten()?;
         Some(self.retry_at.map_or(due, |retry| due.max(retry)))
     }
 
@@ -332,6 +335,7 @@ impl AutoNap {
 #[cfg(test)]
 mod auto_nap_tests {
     use super::{AutoNap, MAX_STRAY_DOUBLINGS, NapPolicy};
+    use crate::idle::{State, Update};
     use std::time::{Duration, Instant};
 
     const POLICY: NapPolicy = NapPolicy {
@@ -345,6 +349,102 @@ mod auto_nap_tests {
         let start = Instant::now();
         let auto = AutoNap::new(POLICY, start);
         assert_eq!(auto.due(), Some(start + POLICY.quiet));
+    }
+
+    fn update(seq: u64, turn: bool) -> Update {
+        Update {
+            epoch: 7,
+            seq,
+            state: State {
+                turn,
+                ..State::default()
+            },
+        }
+    }
+
+    #[test]
+    fn a_new_host_starts_a_new_quiet_period_and_forgets_the_old_hosts_word() {
+        let start = Instant::now();
+        let mut auto = AutoNap::new(POLICY, start);
+        let second = |n| start + Duration::from_secs(n);
+        auto.hosted(second(1), update(1, true));
+        assert_eq!(
+            auto.due(),
+            Some(second(1) + crate::idle::LEASE + POLICY.quiet),
+            "the old host says a turn runs"
+        );
+        // Every replacement path (crash, restart, move) calls `rehost`, which calls this.
+        auto.restarted(second(5));
+        assert_eq!(
+            auto.due(),
+            Some(second(5) + POLICY.quiet),
+            "no word of the old host's turn survives"
+        );
+    }
+
+    #[test]
+    fn a_fed_session_ignores_output_and_never_naps_mid_turn() {
+        let start = Instant::now();
+        let mut auto = AutoNap::new(POLICY, start);
+        let second = |n| start + Duration::from_secs(n);
+        auto.hosted(second(1), update(1, true));
+        // Output of any kind, for far longer than the quiet period: the host says a turn runs, so no nap before the lease.
+        for n in 2..=50 {
+            auto.output(second(n), b"text");
+        }
+        assert_eq!(
+            auto.due(),
+            Some(second(1) + crate::idle::LEASE + POLICY.quiet),
+            "only the lease can end it"
+        );
+        auto.hosted(second(51), update(2, false));
+        assert_eq!(auto.due(), Some(second(51) + POLICY.quiet));
+        // Drawing after that moves nothing.
+        auto.output(second(80), b"elapsed 29s");
+        assert_eq!(auto.due(), Some(second(51) + POLICY.quiet));
+    }
+
+    #[test]
+    fn a_gap_asks_for_the_hosts_state_and_an_old_host_is_read_by_its_output() {
+        let start = Instant::now();
+        let mut auto = AutoNap::new(POLICY, start);
+        let second = |n| start + Duration::from_secs(n);
+        auto.hosted(second(1), update(1, false));
+        assert!(!auto.needs_resync());
+        auto.hosted(second(2), update(3, false));
+        assert!(auto.needs_resync(), "update 2 was lost");
+        // The host answers the status with nothing: it never fed, so its output is read again.
+        auto.reported(second(3), None);
+        assert!(!auto.needs_resync());
+        auto.output(second(10), b"text");
+        assert_eq!(auto.due(), Some(second(10) + POLICY.quiet));
+    }
+
+    #[test]
+    fn a_huge_quiet_period_does_not_overflow_and_an_error_resets_the_quiet_period() {
+        let start = Instant::now();
+        let huge = NapPolicy {
+            quiet: Duration::MAX,
+            ..POLICY
+        };
+        let mut auto = AutoNap::new(huge, start);
+        for _ in 0..=MAX_STRAY_DOUBLINGS + 2 {
+            auto.woke(true, start);
+        }
+        assert_eq!(auto.due(), None, "never");
+        let mut auto = AutoNap::new(POLICY, start);
+        let second = |n| start + Duration::from_secs(n);
+        auto.hosted(second(1), update(1, false));
+        let error = Update {
+            epoch: 7,
+            seq: 2,
+            state: State {
+                errors: 1,
+                ..State::default()
+            },
+        };
+        auto.hosted(second(40), error);
+        assert_eq!(auto.due(), Some(second(40) + POLICY.quiet), "an error is activity");
     }
 
     #[test]
@@ -2207,7 +2307,9 @@ impl Broker {
         let report = match result {
             Ok(report) => {
                 if report.ok {
-                    session.auto_nap.reported(Instant::now(), report.feed.as_ref().and_then(host::feed));
+                    session
+                        .auto_nap
+                        .reported(Instant::now(), report.feed.as_ref().and_then(host::feed));
                     session.report = report.clone();
                     if was_napped && report.renderer != "napped" {
                         // A wake can outlast the quiet period; what was typed behind it must not meet a nap.
