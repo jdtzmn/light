@@ -280,6 +280,8 @@ impl Activity {
                 self.screen = Screen::default();
                 self.unfeed();
                 self.moved_errored = errored;
+                // Ask the new host: a host that says nothing clears the kept error.
+                self.resync = errored;
             }
             Event::Host(update) => self.take_update(now, update, false),
             Event::Synced(Some(update)) => {

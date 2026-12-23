@@ -107,7 +107,7 @@ export class HostController {
   compacting = false;
 
   // Calls of the session's own that submit a message or run an extension command, and may not reach the agent for a
-  // while. (Mirrors host/controller.mjs on #186, which uses the count for moves.)
+  // while.
   submitting = 0;
   submitWatched = new WeakSet();
   watchSubmits(session) {
@@ -155,7 +155,6 @@ export class HostController {
     // Pi draws nothing while its renderer is stopped, silently; a request to draw is what asks a napped pane to wake.
     // The mode swaps its renderer when it switches between fullscreen and inline, so watch each as it is mounted.
     this.watchRenderer();
-    this.watchSubmits(mode.session);
     const mount = mode.mountInteractiveTui.bind(mode);
     mode.mountInteractiveTui = (...args) => {
       const result = mount(...args);
@@ -426,15 +425,6 @@ export class HostController {
     if (mode.ui.hasOverlay() || mode.ui.getFocusedComponent() !== mode.editor) return 'a dialog is open';
     if (mode.editor !== mode.defaultEditor) return 'an extension has replaced the editor';
     if (mode.editor.getText() !== '') return 'a draft is unsent';
-    // A prompt on its way to the agent is not yet a turn: an extension command, an input hook, a token refresh, a
-    // message queued until the agent settles.
-    if (
-      session._promptPreflightCount > 0 ||
-      session._isEmittingAgentSettled ||
-      session._deferredSettledActions?.length > 0 ||
-      this.submitting > 0
-    )
-      return 'a message is being sent';
     // Keys pi-tui has read but not yet delivered: half a bracketed paste, a lone escape waiting for its sequel.
     const keys = mode.ui.terminal?.stdinBuffer;
     if (keys && (keys.pasteMode || keys.getBuffer?.().length > 0 || keys.buffer?.length > 0))

@@ -336,9 +336,12 @@ impl AutoNap {
 
     /// A report from the host. One with its state is taken as the latest news; one without, when it was asked for
     /// after a gap, means the host says nothing of the sort, and the session's output is read again.
-    fn reported(&mut self, now: Instant, update: Option<Update>) {
-        // An answer from the new host: it feeds the session (and said so in `update`), or it does not.
-        self.awaiting_host = false;
+    fn reported(&mut self, now: Instant, update: Option<Update>, starting: bool) {
+        // An answer from the new host: it feeds the session (and said so in `update`), or it is up and does not. One
+        // from a host still opening (relocation polls it) says nothing yet.
+        if update.is_some() || !starting {
+            self.awaiting_host = false;
+        }
         if update.is_some() || self.activity.needs_resync() {
             self.activity.apply(now, Event::Synced(update));
         }
@@ -383,6 +386,18 @@ mod auto_nap_tests {
         quiet: Duration::from_secs(60),
         retry: Duration::from_secs(5),
     };
+
+    #[test]
+    fn a_moved_session_keeps_waiting_through_replies_from_a_host_that_is_still_starting() {
+        let start = Instant::now();
+        let second = |n| start + Duration::from_secs(n);
+        let mut auto = AutoNap::new(POLICY, second(0));
+        auto.moved(second(10));
+        let quiet = auto.activity.quiet_for(second(30));
+        auto.reported(second(11), None, true);
+        auto.output(second(12), b"opening the session\r\n");
+        assert_eq!(auto.activity.quiet_for(second(30)), quiet);
+    }
 
     #[test]
     fn a_moved_session_ignores_the_new_hosts_first_draw_and_keeps_its_error_until_it_speaks() {
@@ -473,7 +488,7 @@ mod auto_nap_tests {
         auto.hosted(second(2), update(3, false));
         assert!(auto.needs_resync(), "update 2 was lost");
         // The host answers the status with nothing: it never fed, so its output is read again.
-        auto.reported(second(3), None);
+        auto.reported(second(3), None, false);
         assert!(!auto.needs_resync());
         auto.output(second(10), b"text");
         assert_eq!(auto.due(), Some(second(10) + POLICY.quiet));
@@ -2576,9 +2591,11 @@ impl Broker {
         let report = match result {
             Ok(report) => {
                 if report.ok {
-                    session
-                        .auto_nap
-                        .reported(Instant::now(), report.feed.as_ref().and_then(host::feed));
+                    session.auto_nap.reported(
+                        Instant::now(),
+                        report.feed.as_ref().and_then(host::feed),
+                        report.renderer == "starting",
+                    );
                     session.report = report.clone();
                     if was_napped && report.renderer != "napped" {
                         // A wake can outlast the quiet period; what was typed behind it must not meet a nap.
