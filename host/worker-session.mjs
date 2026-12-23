@@ -64,6 +64,9 @@ controller.activity = activity => parentPort.postMessage({ type: 'activity', act
 controller.warn = message => parentPort.postMessage({ type: 'log', message });
 controller.log = message => parentPort.postMessage({ type: 'note', message });
 controller.ended = reason => parentPort.postMessage({ type: 'end', reason, forced: true });
+// The draft a hibernated session left (src/broker/hibernation.rs), for the editor.
+controller.draftFile = process.env.LIGHT_DRAFT_FILE || undefined;
+delete process.env.LIGHT_DRAFT_FILE;
 // Before Pi loads anything: what Node loads for extensions from here on, to say after a /reload what changed.
 watchNativeLoads([fileURLToPath(new URL('./', import.meta.url)), fileURLToPath(new URL('../../', bundle))]);
 const patched = installBundleImporter(file => controller.loading(file));

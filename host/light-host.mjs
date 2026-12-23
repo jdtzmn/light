@@ -19,6 +19,9 @@ if (control) {
   // Set by lightd for a session it moved out of a shared host, shown once Pi draws; Pi's children do not inherit it.
   if (process.env.LIGHT_HOST_NOTICE) controller.notices.push(process.env.LIGHT_HOST_NOTICE);
   delete process.env.LIGHT_HOST_NOTICE;
+  // The draft a hibernated session left (src/broker/hibernation.rs), for the editor.
+  controller.draftFile = process.env.LIGHT_DRAFT_FILE || undefined;
+  delete process.env.LIGHT_DRAFT_FILE;
   // Before Pi loads anything: what Node loads for extensions from here on, to say after a /reload what changed.
   const { watchNativeLoads, warnOnReload } = await import('./native-watch.mjs');
   watchNativeLoads([fileURLToPath(new URL('./', import.meta.url)), fileURLToPath(new URL('../../', bundle))]);

@@ -4883,3 +4883,133 @@ fn follow_grants(conn: &mut Conn) {
     }
     conn.stream.set_read_timeout(None).unwrap();
 }
+
+/// A daemon whose sessions hibernate after a second and a half idle.
+fn quick_hibernate(model: &str) -> Daemon {
+    Daemon::start_with(model, &[("LIGHT_HIBERNATE_IDLE_MS", "1500")])
+}
+
+fn hibernated(daemon: &Daemon, id: &str) {
+    until("the session to hibernate", || renderer(daemon, id) == "hibernated");
+}
+
+/// An idle session hibernates: its host ends, the pane is dimmed with the prompt, and `ls` says so with no host.
+/// The first key resumes it without reaching Pi, with its history, and later keys do.
+fn an_idle_session_hibernates_and_the_first_key_resumes_it(model: &str) {
+    let daemon = quick_hibernate(model);
+    let (mut conn, id, old_host) = daemon.create(&[], sessions_env(&daemon), 80, 24);
+    conn.input("remember\r");
+    conn.output_until(b"echo:remember");
+    let output = String::from_utf8_lossy(&conn.output_until(b"press any key to resume")).into_owned();
+    assert!(output.contains("\x1b[2m"), "{output:?}");
+    hibernated(&daemon, &id);
+    let entry = find(&daemon.list(), &id).unwrap().clone();
+    assert_eq!(entry["activity"], "hibernated", "{entry}");
+    assert!(entry["hostPid"].is_null(), "{entry}");
+    if model == "dedicated" {
+        until("old host stopped", || !alive(old_host));
+    }
+    // Focus reports and mouse motion don't resume it.
+    focus(&mut conn, true);
+    conn.input("\x1b[I\x1b[<35;10;5M");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(renderer(&daemon, &id), "hibernated");
+
+    conn.input("x");
+    let new_host = grant_of(&mut conn, &id);
+    if model != "shared" {
+        assert_ne!(new_host, old_host);
+    }
+    let output = String::from_utf8_lossy(&conn.output_until(br#"history ["remember"]"#)).into_owned();
+    assert!(output.contains("notice Resumed after"), "{output}");
+    conn.input("again\r");
+    let output = String::from_utf8_lossy(&conn.output_until(b"echo:again")).into_owned();
+    assert!(!output.contains("echo:xagain"), "the waking key reached Pi: {output}");
+    assert_eq!(find(&daemon.list(), &id).unwrap()["hostPid"], new_host);
+}
+
+/// The unsent draft is saved when the session hibernates and comes back when it resumes.
+#[test]
+fn a_hibernated_sessions_draft_comes_back() {
+    let daemon = quick_hibernate("dedicated");
+    let (mut conn, id, _) = daemon.create(&[], sessions_env(&daemon), 80, 24);
+    conn.input("remember\r");
+    conn.output_until(b"echo:remember");
+    conn.input("draft half a thought\r");
+    let output = String::from_utf8_lossy(&conn.output_until(b"press any key to resume")).into_owned();
+    assert!(
+        output.contains("saved half a thought"),
+        "the last frame is shown: {output:?}"
+    );
+    hibernated(&daemon, &id);
+    conn.input("\r");
+    grant_of(&mut conn, &id);
+    conn.output_until(b"draft half a thought");
+    let runtime = daemon.dir.join(id.split('-').next().unwrap());
+    let leftovers: Vec<_> = fs::read_dir(runtime)
+        .unwrap()
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            name.ends_with(".hibernate") || name.ends_with(".draft")
+        })
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+}
+
+/// `light kill` ends a hibernated session at once.
+fn kill_ends_a_hibernated_session(model: &str) {
+    let daemon = quick_hibernate(model);
+    let (mut conn, id, _) = daemon.create(&[], sessions_env(&daemon), 80, 24);
+    conn.input("remember\r");
+    conn.output_until(b"echo:remember");
+    hibernated(&daemon, &id);
+    assert_eq!(
+        daemon.light(&["kill", &id]),
+        json!({"op":"ok", "id":id, "forced":false, "code":0})
+    );
+    assert_eq!(conn.next_control(), json!({"op":"exit", "code":0}));
+    assert!(find(&daemon.list(), &id).is_none());
+}
+
+/// A session in a turn doesn't hibernate until the turn ends.
+#[test]
+fn a_session_in_a_turn_does_not_hibernate() {
+    let daemon = quick_hibernate("dedicated");
+    let (mut conn, id, _) = daemon.create(&[], sessions_env(&daemon), 80, 24);
+    conn.input("remember\r");
+    conn.output_until(b"echo:remember");
+    conn.input("working\r");
+    std::thread::sleep(Duration::from_millis(3500));
+    assert_ne!(renderer(&daemon, &id), "hibernated");
+    conn.input("done\r");
+    hibernated(&daemon, &id);
+}
+
+all_hosts!(
+    an_idle_session_hibernates_and_the_first_key_resumes_it,
+    kill_ends_a_hibernated_session,
+);
+
+/// A resume that fails leaves the session hibernated, saying why, and the next key tries again.
+#[test]
+fn a_resume_that_fails_says_why_and_a_key_tries_again() {
+    let daemon = quick_hibernate("shared");
+    let cwd = daemon.dir.join("project");
+    fs::create_dir(&cwd).unwrap();
+    let (mut conn, id, _) = daemon.create_in(&cwd, &[], sessions_env(&daemon), 80, 24);
+    conn.input("remember\r");
+    conn.output_until(b"echo:remember");
+    conn.output_until(b"press any key to resume");
+    hibernated(&daemon, &id);
+    let moved = daemon.dir.join("project-moved");
+    fs::rename(&cwd, &moved).unwrap();
+    conn.input("x");
+    conn.output_until(b"is gone. Press any key to try again");
+    assert_eq!(renderer(&daemon, &id), "hibernated");
+    fs::rename(&moved, &cwd).unwrap();
+    conn.input("x");
+    grant_of(&mut conn, &id);
+    conn.output_until(br#"history ["remember"]"#);
+}
