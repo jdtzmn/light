@@ -8,9 +8,9 @@ import tty from 'node:tty';
 import { fileURLToPath } from 'node:url';
 import { parentPort, workerData } from 'node:worker_threads';
 import { installBundleImporter } from './isolate/extension-importer.mjs';
-import { PATCHES } from './patcher/index.mjs';
+import { installWraps, PATCHES } from './patcher/index.mjs';
 import { trackExtensionEvents } from './quit-watch.mjs';
-import { relaunchArgs } from './relaunch.mjs';
+import { relaunchArgs, reportRelaunches } from './relaunch.mjs';
 import { disableSuspend, installSessionShims } from './session-shims.mjs';
 import { warnOnReload, watchNativeLoads } from './native-watch.mjs';
 
@@ -64,7 +64,7 @@ controller.ended = reason => parentPort.postMessage({ type: 'end', reason, force
 watchNativeLoads([fileURLToPath(new URL('./', import.meta.url)), fileURLToPath(new URL('../../', bundle))]);
 const patched = installBundleImporter(file => controller.loading(file));
 const pi = await import(`${bundle}index.js`);
-const { InteractiveMode, SessionManager, parseArgs } = pi;
+const { InteractiveMode, parseArgs } = pi;
 {
   const { installEndReason } = await import('./end-reason.mjs');
   installEndReason(InteractiveMode, reason => parentPort.postMessage({ type: 'end', reason }));
@@ -78,12 +78,7 @@ if (claims) {
   if (installClaims(pi, () => controller.claims))
     controller.claims = new SessionClaims(claim => parentPort.postMessage({ type: 'claim', claim }), controller);
 }
-const init = InteractiveMode.prototype.init;
-InteractiveMode.prototype.init = async function (...args) {
-  controller.attach(this);
-  await init.apply(this, args);
-  controller.ready(this);
-};
+installWraps([PATCHES.attachController], pi, { controllerOf: () => controller });
 
 // The host keeps how to resume this session if the whole process dies: the session file can change
 // (/new, /resume, /fork rebind) and so can the model and thinking level the relaunch must keep.
@@ -98,20 +93,7 @@ const reportRelaunch = () => {
     args: relaunchArgs(parseArgs, process.argv.slice(2), file, model, thinkingLevel),
   });
 };
-const rebind = InteractiveMode.prototype.rebindCurrentSession;
-InteractiveMode.prototype.rebindCurrentSession = async function (...args) {
-  const result = await rebind.apply(this, args);
-  reportRelaunch();
-  return result;
-};
-for (const name of ['appendModelChange', 'appendThinkingLevelChange']) {
-  const append = SessionManager.prototype[name];
-  // The session sets the new value around the append; report once that call has finished.
-  SessionManager.prototype[name] = function (...args) {
-    setImmediate(reportRelaunch);
-    return append.apply(this, args);
-  };
-}
+reportRelaunches(pi, reportRelaunch);
 
 parentPort.on('message', async message => {
   switch (message.type) {

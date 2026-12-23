@@ -9,7 +9,7 @@ const EVENTS_TIMEOUT = 5000;
 
 if (control) {
   const { installBundleImporter } = await import('./isolate/extension-importer.mjs');
-  const { PATCHES } = await import('./patcher/index.mjs');
+  const { installWraps, PATCHES } = await import('./patcher/index.mjs');
   const { HostController } = await import('./controller.mjs');
   const controller = new HostController();
   controller.ownsSignals = true;
@@ -45,12 +45,7 @@ if (control) {
       );
   }
   delete process.env.LIGHT_HOST_CLAIMS;
-  const init = InteractiveMode.prototype.init;
-  InteractiveMode.prototype.init = async function (...args) {
-    controller.attach(this);
-    await init.apply(this, args);
-    controller.ready(this);
-  };
+  installWraps([PATCHES.attachController], pi, { controllerOf: () => controller });
   await controller.listen(control);
   // lightd opens its events stream as soon as the host listens, but Pi can claim its session file sooner on a
   // loaded machine, and that claim would go unchecked.

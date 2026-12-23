@@ -3,6 +3,7 @@
 // directory; host/patcher/index.mjs installs and verifies them, and scripts/check-pi-patches.mjs checks every one
 // listed here on each Pi upgrade.
 import ApiProviderRegistry from './api-provider-registry.mjs';
+import AttachController from './attach-controller.mjs';
 import BuiltinApiProviderInstances from './builtin-api-provider-instances.mjs';
 import BundleLoadExtensionModule from './bundle-load-extension-module.mjs';
 import CachedCapabilities from './cached-capabilities.mjs';
@@ -19,9 +20,13 @@ import ExtensionsLoading from './extensions-loading.mjs';
 import HoldPersist from './hold-persist.mjs';
 import KittyProtocolActive from './kitty-protocol-active.mjs';
 import LoadExtensionModule from './load-extension-module.mjs';
+import NoPersistAfterEnd from './no-persist-after-end.mjs';
 import NoSuspend from './no-suspend.mjs';
+import RelaunchOnModelChange from './relaunch-on-model-change.mjs';
+import RelaunchOnRebind from './relaunch-on-rebind.mjs';
 import ReloadWarning from './reload-warning.mjs';
 import TerminalLostReason from './terminal-lost-reason.mjs';
+import ThemeRedrawsEverySession from './theme-redraws-every-session.mjs';
 import TrackedDetachedChildPids from './tracked-detached-child-pids.mjs';
 
 export const PATCHES = Object.freeze({
@@ -46,4 +51,9 @@ export const PATCHES = Object.freeze({
   claimOnInit: new ClaimOnInit(),
   claimOnSwitch: new ClaimOnSwitch(),
   claimOnRebind: new ClaimOnRebind(),
+  attachController: new AttachController(),
+  relaunchOnRebind: new RelaunchOnRebind(),
+  relaunchOnModelChange: new RelaunchOnModelChange(),
+  noPersistAfterEnd: new NoPersistAfterEnd(),
+  themeRedrawsEverySession: new ThemeRedrawsEverySession(),
 });
