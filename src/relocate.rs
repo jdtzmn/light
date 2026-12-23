@@ -4,8 +4,9 @@
 //! terminal stays attached. This module is the mechanism and nothing else:
 //!
 //! - **Policy** (which sessions move, where, and when) lives with the callers. `light reload` asks for every session on
-//!   a host of the old model to go to the default host; move-back, shard draining and hibernation will ask the same
-//!   way, through `Broker::relocate_session` (src/broker.rs), which wraps `request`.
+//!   a host of the old model to go to the default host, and move-back asks for a moved session to return to it; shard
+//!   draining and hibernation will ask the same way, through `Broker::relocate_session` (src/broker.rs), which wraps
+//!   `request`.
 //! - **Idleness** is not decided here. A caller feeds the answer of whatever detects it as `Event::Probe`. Today that
 //!   is the host's `relocate` control op (host/controller.mjs, `relocation`), which also returns how to resume the
 //!   session; any other detector that produces a `Probe` plugs in the same way, and tests use scripted ones.

@@ -2730,7 +2730,7 @@ fn moved_session(idle_ms: &str) -> (Daemon, Conn, String, u64, u64) {
 /// history and terminal, says why, and no longer shows as moved; its own process ends.
 #[test]
 fn a_moved_session_moves_back_to_a_shared_host_when_idle() {
-    let (daemon, mut conn, id, _, own) = moved_session("600");
+    let (daemon, mut conn, id, _, own) = moved_session("3000");
     let entry = find(&daemon.list(), &id).unwrap().clone();
     assert_eq!(entry["model"], "dedicated", "{entry}");
 
@@ -2759,11 +2759,35 @@ fn a_moved_session_moves_back_to_a_shared_host_when_idle() {
     assert_eq!(find(&daemon.list(), &id).unwrap()["hostPid"], back);
 }
 
+/// A session moved out again soon after it came back waits twice as long before its next move back.
+#[test]
+fn a_session_moved_out_again_waits_longer_to_move_back() {
+    let (daemon, mut conn, id, _, own) = moved_session("2000");
+    let back = grant_of(&mut conn, &id);
+    assert_ne!(back, own);
+    conn.output_until(br#"history ["remember"]"#);
+    until("moved cleared", || {
+        find(&daemon.list(), &id).unwrap().get("moved").is_none()
+    });
+
+    conn.input("move again\r");
+    let again = grant_of(&mut conn, &id);
+    conn.output_until(br#"history ["remember"]"#);
+    assert_eq!(model_of(&daemon, &id), "dedicated");
+    // Past one idle period, short of two.
+    std::thread::sleep(Duration::from_millis(3000));
+    assert_eq!(find(&daemon.list(), &id).unwrap()["hostPid"], again);
+    let last = grant_of(&mut conn, &id);
+    assert_ne!(last, again);
+    assert_eq!(model_of(&daemon, &id), "shared");
+}
+
 /// A moved session someone keeps typing into is not idle, so it stays in its own process; it moves back once quiet.
 #[test]
 fn a_moved_session_in_use_stays_in_its_own_process() {
-    let (daemon, mut conn, id, _, own) = moved_session("1500");
-    for line in 0..12 {
+    let (daemon, mut conn, id, _, own) = moved_session("3000");
+    // Typing for longer than its idle period.
+    for line in 0..18 {
         conn.input(&format!("line{line}\r"));
         conn.output_until(format!("echo:line{line}").as_bytes());
         std::thread::sleep(Duration::from_millis(250));
@@ -2783,9 +2807,10 @@ fn a_moved_session_in_use_stays_in_its_own_process() {
 /// A moved session in a turn stays in its own process until the turn ends.
 #[test]
 fn a_moved_session_in_a_turn_moves_back_only_when_it_ends() {
-    let (daemon, mut conn, id, _, own) = moved_session("300");
+    let (daemon, mut conn, id, _, own) = moved_session("3000");
     conn.input("working\r");
-    std::thread::sleep(Duration::from_millis(2500));
+    // Past its idle period, the turn holds it.
+    std::thread::sleep(Duration::from_millis(4500));
     let entry = find(&daemon.list(), &id).unwrap().clone();
     assert_eq!(
         (&entry["model"], &entry["hostPid"]),
@@ -2803,9 +2828,11 @@ fn a_moved_session_in_a_turn_moves_back_only_when_it_ends() {
 /// Under the dedicated model every session has its own process, so a moved one has nowhere better to go.
 #[test]
 fn a_moved_session_stays_put_when_lightd_no_longer_shares_hosts() {
-    let (mut daemon, mut conn, id, _, own) = moved_session("300");
-    daemon.reload("dedicated", 5, None);
-    std::thread::sleep(Duration::from_millis(2000));
+    let (mut daemon, mut conn, id, _, own) = moved_session("3000");
+    let reply = daemon.reload("dedicated", 5, None);
+    assert_eq!(reply["op"], "reload", "{reply}");
+    // Past its idle period, nothing moves it.
+    std::thread::sleep(Duration::from_millis(4500));
     let entry = find(&daemon.list(), &id).unwrap().clone();
     assert_eq!(&entry["hostPid"], &json!(own), "{entry}");
     assert!(entry["moved"].is_string(), "{entry}");

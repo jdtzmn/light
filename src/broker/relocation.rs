@@ -3,7 +3,8 @@
 //! The rules live in `crate::relocate` (a state machine with no I/O). This file feeds it what lightd sees (the
 //! host's answer to a `relocate` probe, the old host's exit, the new host's first output) and does what it asks:
 //! quit the session through Pi, reopen it from its session file on the target host, or put it back where it ran.
-//! Policies (`light reload` now; moving back, draining, hibernating later) ask through `Broker::relocate_session`.
+//! Policies (`light reload` and move-back in policy.rs; draining and hibernating later) ask through
+//! `Broker::relocate_session`.
 
 use super::*;
 use crate::relocate::{self, Action as Step, Event, Outcome, Phase, Probe, Request, Resume, Settled, Target};

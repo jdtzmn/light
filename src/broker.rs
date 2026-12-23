@@ -783,6 +783,8 @@ struct Session {
     /// When move-back last asked to take it back to a shared host (policy.rs): it asks again no sooner than its idle
     /// period later, so a move that fails or is withdrawn is not retried at once.
     moved_back_asked: Option<Instant>,
+    /// How many times in a row its host moved it out within `MOVE_BACK_STREAK` of move-back asking it back.
+    moved_streak: u32,
     /// A move to another host that waits for the session's idle point, or is under way (src/relocate.rs).
     relocation: Option<crate::relocate::Relocation>,
     /// Where the session ran when its relocation began, which a failed one returns it to.
@@ -1664,6 +1666,7 @@ impl Broker {
                 moving: None,
                 moved: None,
                 moved_back_asked: None,
+                moved_streak: 0,
                 relocation: None,
                 origin: None,
                 input_sent: 0,
@@ -2787,6 +2790,12 @@ impl Broker {
                 );
                 session.quit = None;
                 session.cause = None;
+                if !restart {
+                    let repeat = session
+                        .moved_back_asked
+                        .is_some_and(|at| at.elapsed() < policy::MOVE_BACK_STREAK);
+                    session.moved_streak = if repeat { session.moved_streak + 1 } else { 1 };
+                }
                 session.moved = (!restart).then_some(message);
                 self.rehost(slot, control, term, model);
                 self.vacate(shard);
