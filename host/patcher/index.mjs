@@ -1,7 +1,8 @@
 // The one interface through which Light changes Pi: installs the patches a host needs and verifies them against a
 // Pi install. The patches themselves, one per file, are under host/patches/; host/patcher/patch.mjs defines what a
 // patch is, and its kinds: a SourcePatch rewrites a file as Node loads it (installPatches), a WrapPatch replaces a
-// method once Pi is loaded (installWraps, host/patcher/wrap-patch.mjs). scripts/check-pi-upgrade.sh runs
+// method once Pi is loaded (installWraps, host/patcher/wrap-patch.mjs), and a CopyPatch only records a Pi function
+// Light copies part of (host/patcher/copy-patch.mjs). scripts/check-pi-upgrade.sh runs
 // verifyPatches() over PATCHES against a Pi install, so a patch listed in host/patches/index.mjs is checked on every
 // Pi upgrade.
 import { registerHooks } from 'node:module';
@@ -11,6 +12,7 @@ import { patchFileUrl, piDistUrl, SourcePatch } from './patch.mjs';
 import { WrapPatch } from './wrap-patch.mjs';
 
 export { PATCHES };
+export { CopyPatch } from './copy-patch.mjs';
 export { Patch, patchFileUrl, piDistUrl, SourcePatch } from './patch.mjs';
 export { WrapPatch } from './wrap-patch.mjs';
 

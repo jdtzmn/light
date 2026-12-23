@@ -79,3 +79,12 @@ export function checkDependencies(dependsOn = {}, dist) {
     return { ref, declared, found: text === undefined ? undefined : fingerprint(text) };
   });
 }
+
+// Whether the function a ref names is still declared in the Pi install at dist: { file, error }, error undefined when
+// it is. A patch whose target is a Pi function checks this.
+export function verifyRef(ref, dist) {
+  const file = refFileUrl(ref, dist);
+  if (!fs.existsSync(new URL(file))) return { file, error: 'the file is missing' };
+  const { file: path, owner = path, name } = parseRef(ref);
+  return { file, error: refTextAt(ref, file) === undefined ? `${owner} declares no ${name}` : undefined };
+}

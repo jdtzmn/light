@@ -309,6 +309,7 @@ export class HostController {
   // warmer and extension contexts stop with it (in a shared host they would outlive it), and let a refreshed login
   // finish saving, which Pi waits for so as not to lose a single-use OAuth token: the current runtime's and, since Pi
   // 1.11, those of runtimes a /new or /resume replaced. Each is safe to repeat.
+  // A copy (host/patches/finish-dispose.mjs).
   async finishDispose(timeout) {
     const host = this.mode?.runtimeHost;
     try {
@@ -537,6 +538,7 @@ export class HostController {
     // handleEvent kept the live assistant message and its tool rows while napped; keep them.
     const live = mode.streamingComponent ? [...mode.pendingTools] : [];
     // Pi's rebuildChatFromMessages, with launch notices first: the transcript spaces itself from them as at launch.
+    // A copy (host/patches/rebuild-chat.mjs).
     mode.chatContainer.clear();
     for (const notice of this.launchNotices ?? []) mode.chatContainer.addChild(notice);
     mode.renderSessionEntries(mode.sessionManager.buildContextEntries());
@@ -567,6 +569,7 @@ export class HostController {
   }
 
   // Terminal setup as Pi's switchTuiMode restarts it: alternate screen, keyboard protocol, paste, progress.
+  // A copy (host/patches/start-terminal.mjs).
   startTerminal() {
     const mode = this.mode;
     mode.ui.start();
