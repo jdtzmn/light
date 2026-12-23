@@ -3,7 +3,7 @@
 // { test: the light-test-* ones, builtins: the rest, sameBuiltin: whether anthropic-messages is still the provider
 // the first /api-list saw }. Each load (startup, /reload) appends a line to $PI_TEST_CONTROL/loads.
 import { getApiProvider, getApiProviders, registerApiProvider } from '@earendil-works/pi-ai';
-import { appendFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const never = () => {
@@ -30,7 +30,10 @@ export default function apiProviders(pi) {
         builtins: apis.filter(api => !api.startsWith('light-test-')),
         sameBuiltin: getApiProvider('anthropic-messages') === builtin,
       };
-      writeFileSync(join(process.env.PI_TEST_CONTROL, 'apis.json'), JSON.stringify(record));
+      // Written aside and renamed, so a reader never sees half a file.
+      const file = join(process.env.PI_TEST_CONTROL, 'apis.json');
+      writeFileSync(`${file}.tmp`, JSON.stringify(record));
+      renameSync(`${file}.tmp`, file);
     },
   });
 }

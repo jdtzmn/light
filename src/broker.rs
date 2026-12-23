@@ -744,6 +744,7 @@ impl Session {
         let auto = &mut self.auto_nap;
         if self.report.renderer != "napped" && self.input.is_empty() && auto.due().is_some_and(|due| now >= due) {
             auto.asked(now);
+            eprintln!("lightd: session {} asks its host to nap", self.number);
             let _ = self.start(None, Action::Nap, "nap");
         }
     }

@@ -4127,7 +4127,10 @@ fn real_pi_never_naps_mid_turn(model: &str, variable: &str, script: &str, prompt
         ("LIGHT_NAP_IDLE_MS", "1500"),
         ("LIGHT_TICKER", "changing"),
     ];
-    let daemon = Daemon::start_with(model, &env);
+    let mut daemon = Daemon::start_with(model, &env);
+    let mut stderr = daemon.child.as_mut().unwrap().stderr.take().unwrap();
+    unsafe { libc::fcntl(stderr.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
+    let mut log = Vec::new();
     let fixture = root.join("tests/fixtures/status-ticker-extension.mjs");
     let (dir, mut conn, id, _) = real_pi_with(&daemon, &["--extension", fixture.to_str().unwrap()]);
     conn.input(prompt);
@@ -4137,11 +4140,26 @@ fn real_pi_never_naps_mid_turn(model: &str, variable: &str, script: &str, prompt
     until("the turn is held", || {
         fs::read_to_string(&events).is_ok_and(|text| text.contains(event))
     });
+    // Whatever lightd asked while the session sat idle before the prompt is not the question.
+    let _ = stderr.read_to_end(&mut log);
+    let before = String::from_utf8_lossy(&log).matches("asks its host to nap").count();
     // Five quiet periods with the turn held: the ticker redraws, nothing else moves.
     std::thread::sleep(Duration::from_millis(7500));
     assert_ne!(renderer(&daemon, &id), "napped", "a session mid-turn does not nap");
+    // The host would refuse anyway; lightd must not have asked, because what it was told says the session is busy.
+    let _ = stderr.read_to_end(&mut log);
+    let asked = |log: &[u8]| String::from_utf8_lossy(log).matches("asks its host to nap").count();
+    assert_eq!(
+        asked(&log),
+        before,
+        "lightd asked for a nap mid-turn:\n{}",
+        String::from_utf8_lossy(&log)
+    );
     fs::write(dir.join("control").join(format!("release-{marker}")), "").unwrap();
     until("the nap after the turn ends", || renderer(&daemon, &id) == "napped");
+    // The log does say when lightd asks, so its silence above means something.
+    let _ = stderr.read_to_end(&mut log);
+    assert!(asked(&log) > before);
 }
 
 #[test]

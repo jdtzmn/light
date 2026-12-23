@@ -175,6 +175,8 @@ pub struct Activity {
     /// A host feeds this session (see [`Update`]): output is not read, and `hosted` is the host's word.
     fed: bool,
     hosted: State,
+    /// What the host last said, kept when `hosted` is dropped on a lapse.
+    said: State,
     /// When the host last said anything: its busy states hold for [`LEASE`] from then.
     leased_at: Instant,
     /// The last update taken: the host and its number.
@@ -208,6 +210,7 @@ impl Activity {
             screen: Screen::default(),
             fed: false,
             hosted: State::default(),
+            said: State::default(),
             leased_at: now,
             epoch: 0,
             seq: 0,
@@ -387,6 +390,14 @@ impl Activity {
     /// older than the one taken, so it is not.
     fn take_update(&mut self, now: Instant, update: Update) {
         if self.fed && update.epoch == self.epoch {
+            // The same snapshot again is no gap: a status reply carries the one just pushed. It is the host speaking
+            // now, so the lease is renewed.
+            if update.seq == self.seq && update.state == self.said {
+                self.hosted = self.said;
+                self.lapsed = false;
+                self.leased_at = now;
+                return;
+            }
             if update.seq <= self.seq {
                 self.resync = true;
                 return;
@@ -404,6 +415,7 @@ impl Activity {
         (self.epoch, self.seq) = (update.epoch, update.seq);
         self.errors = state.errors;
         self.hosted = state;
+        self.said = state;
         self.lapsed = false;
         self.leased_at = now;
     }
@@ -1181,6 +1193,28 @@ mod tests {
         // A host that said idle and fell silent has nothing to lapse.
         activity.apply(clock.at(103), update(3, State::default()));
         assert!(!activity.lease_lapsed(clock.at(500)));
+    }
+
+    #[test]
+    fn the_same_snapshot_twice_is_no_gap() {
+        let clock = Clock::new();
+        let mut activity = Activity::new(clock.at(0));
+        let snapshot = Update {
+            epoch: EPOCH,
+            seq: 1,
+            state: working(),
+        };
+        activity.apply(clock.at(1), Event::Host(snapshot));
+        activity.apply(clock.at(2), Event::Host(snapshot));
+        assert!(!activity.needs_resync(), "a status reply repeats the push");
+        // A different snapshot under an old number is still late.
+        let older = Update {
+            seq: 1,
+            state: State::default(),
+            ..snapshot
+        };
+        activity.apply(clock.at(3), Event::Host(older));
+        assert!(activity.needs_resync());
     }
 
     #[test]

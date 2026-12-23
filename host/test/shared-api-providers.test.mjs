@@ -14,15 +14,7 @@ async function apis({ tty, control }) {
   const file = join(control, 'apis.json');
   rmSync(file, { force: true });
   await typeAndSubmit(tty, '/api-list');
-  // The fixture writes the file in place, so a read can land half-way through it: try again until it parses.
-  return eventually('api list', () => {
-    if (!existsSync(file)) return undefined;
-    try {
-      return JSON.parse(readFileSync(file, 'utf8'));
-    } catch {
-      return undefined;
-    }
-  });
+  return eventually('api list', () => (existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : undefined));
 }
 
 test("shared: a session's /reload keeps the API providers another session registered", { timeout: 90000 }, async t => {
