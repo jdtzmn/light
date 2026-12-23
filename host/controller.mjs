@@ -409,8 +409,8 @@ export class HostController {
 
   // Why the session is not between turns, or undefined when it is. The agent's own work is `busy()`; what is added
   // is what ending the session would lose or change: a dialog, a draft, and a tree position that is only in memory.
-  // An editor an extension put in Pi's place (setEditorComponent) is not one of them: see `draft`. Moving the session to another host (src/relocate.rs) and demoting it
-  // (host/shared-host.mjs) both wait for this.
+  // An editor an extension put in Pi's place (setEditorComponent) is not one of them: see `draft`. Moving the session
+  // to another host (src/relocate.rs) and demoting it (host/shared-host.mjs) both wait for this.
   notBetweenTurns() {
     const mode = this.mode;
     const session = mode?.session;
