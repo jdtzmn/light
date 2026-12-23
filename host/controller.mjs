@@ -58,7 +58,7 @@ export function screenLines(renderer) {
   if (typeof renderer?.getScreenLines === 'function') lines = renderer.getScreenLines();
   else if (Array.isArray(renderer?.previousLines)) {
     const top = renderer.previousViewportTop ?? 0;
-    const height = renderer.previousHeight > 0 ? renderer.previousHeight : renderer.terminal?.rows ?? 24;
+    const height = renderer.previousHeight > 0 ? renderer.previousHeight : (renderer.terminal?.rows ?? 24);
     lines = renderer.previousLines.slice(top, top + height);
   }
   return lines.map(line =>

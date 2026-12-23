@@ -45,8 +45,14 @@ test('hibernate: an unsent draft, a long paste with it, is saved and comes back 
   const saved = JSON.parse(readFileSync(file, 'utf8'));
   assert.equal(saved.draft, `half a thought ${pasted}`);
   assert.equal(statSync(file).mode & 0o777, 0o600);
-  assert.ok(saved.frame.some(line => line.includes('half a thought')), 'the frame is what was on screen');
-  assert.ok(saved.frame.every(line => !line.includes('\x1b_pi:c')), 'without the cursor marker');
+  assert.ok(
+    saved.frame.some(line => line.includes('half a thought')),
+    'the frame is what was on screen',
+  );
+  assert.ok(
+    saved.frame.every(line => !line.includes('\x1b_pi:c')),
+    'without the cursor marker',
+  );
 
   // The next host: the draft is in the editor, and typing goes on after it.
   const next = sandbox.session('b');
