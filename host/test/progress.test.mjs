@@ -105,10 +105,7 @@ for (const [name, preload, warns] of [
       assert.match(heard()[0].warning, /loadExtensionModule .*host\/isolate\/extension-importer\.mjs/);
       assert.equal(heard().length, 1);
     } else {
-      assertLatest(heard(), [
-        { progress: { index: 1, name: 'provider' } },
-        { progress: { index: 2, name: 'gate' } },
-      ]);
+      assertLatest(heard(), [{ progress: { index: 1, name: 'provider' } }, { progress: { index: 2, name: 'gate' } }]);
     }
   });
 }

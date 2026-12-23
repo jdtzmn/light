@@ -6,7 +6,10 @@ import { wrapRenderRequests } from '../controller.mjs';
 function stub(methods) {
   const calls = [];
   const ui = {};
-  for (const method of methods) ui[method] = function (...args) { calls.push([method, this === ui, ...args]); };
+  for (const method of methods)
+    ui[method] = function (...args) {
+      calls.push([method, this === ui, ...args]);
+    };
   return { ui, calls };
 }
 
@@ -18,7 +21,11 @@ test('every render method the renderer has runs the one hook, then the original'
   ui.requestViewRender();
   ui.requestImmediateRender();
   assert.deepEqual(seen, [0, 1, 2], 'the hook runs before each original');
-  assert.deepEqual(calls, [['requestFrame', true, 'a'], ['requestViewRender', true], ['requestImmediateRender', true]]);
+  assert.deepEqual(calls, [
+    ['requestFrame', true, 'a'],
+    ['requestViewRender', true],
+    ['requestImmediateRender', true],
+  ]);
 });
 
 test('a renderer without requestFrame (Pi 1.9) is wrapped without inventing one', () => {
