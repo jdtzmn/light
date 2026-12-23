@@ -3,7 +3,8 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { PATCHES, patchFileUrl, patchSource } from '../pi-patches.mjs';
+import { sessionPidSet } from '../detached-children.mjs';
+import { PATCHES, patchFileUrl, patchSource } from '../patcher/index.mjs';
 import { sharedHost, sharedNodeArgs } from './shared-helpers.mjs';
 
 const fixture = name => fileURLToPath(new URL(`./fixtures/detached-children/${name}`, import.meta.url));
@@ -40,10 +41,52 @@ test('installed Pi shell.js matches the preimage', () => {
   assert.ok(patchShell(source, shellUrl).includes('Symbol.for("light.detachedChildren")'));
 });
 
+// The patch replaces only the Set's declaration, so the set a session gets must answer for every way Pi uses it.
+test("a session's set implements every Set method Pi's tracking calls", () => {
+  const source = fs.readFileSync(new URL(shellUrl), 'utf8');
+  const used = new Set([...source.matchAll(/trackedDetachedChildPids\.(\w+)/g)].map(([, name]) => name));
+  assert.ok(used.has('add') && used.has('clear'), [...used].join());
+  const set = sessionPidSet(() => undefined);
+  for (const name of used) assert.ok(name in set, `the session set lacks ${name}`);
+});
+
+test('a session set reads like a Set', () => {
+  let store = 'a';
+  const set = sessionPidSet(() => store);
+  set.add(1).add(2);
+  store = 'b';
+  set.add(3);
+  assert.ok(set.has(3) && !set.has(1));
+  store = undefined;
+  assert.ok(set.has(1) && set.has(3));
+  assert.deepEqual([...set.keys()], [1, 2, 3]);
+  assert.deepEqual(
+    [...set.entries()],
+    [
+      [1, 1],
+      [2, 2],
+      [3, 3],
+    ],
+  );
+  const seen = [];
+  set.forEach((pid, again, owner) => {
+    seen.push([pid, again, owner === set]);
+  });
+  assert.deepEqual(seen, [
+    [1, 1, true],
+    [2, 2, true],
+    [3, 3, true],
+  ]);
+});
+
 test('altered tracking throws a clear error', () => {
   const source = fs.readFileSync(new URL(shellUrl), 'utf8');
   assert.throws(
-    () => patchShell(source.replace('trackedDetachedChildPids.clear();', ''), 'f'),
+    () =>
+      patchShell(
+        source.replace('const trackedDetachedChildPids = new Set();', 'let trackedDetachedChildPids = new Set();'),
+        'f',
+      ),
     /f: trackedDetachedChildPids does not match .* Pi changed/,
   );
 });

@@ -110,7 +110,7 @@ for (const [kind, ms] of [
   test(`demotion: an extension load ${kind} is not cut off unasked`, { timeout: 120000 }, async t => {
     const { host, start } = await setup(t, { LIGHT_TEST_STUCK_MS: '1000' });
     const a = await start('a', ms);
-    assert.match(host.stderr(), /event loop blocked [0-9]{4} ms/);
+    await eventually('stall logged', () => /event loop blocked [0-9]{4} ms/.test(host.stderr()));
     assert.doesNotMatch(host.stderr(), /cut off/);
     assert.deepEqual(a.moves, []);
     assert.equal((await a.request('status')).ok, true);

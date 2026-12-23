@@ -57,7 +57,7 @@ test('a cold extension has its static import graph prefetched, and a warm one as
     'reexport.mjs',
     'rel-ext.ts',
     'side.ts',
-    'spaced ext.ts',
+    'spaced\u00a0ext.ts',
   ]);
   const warm = run();
   assert.deepEqual(warm.errors, ['./missing.ts']);

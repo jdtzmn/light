@@ -2,7 +2,7 @@
 // the checks run in a fresh process. Drives Pi's own bash backend in two stores and prints one JSON object.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { installDetachedChildren } from '../../../detached-children.mjs';
-import { PATCHES, patchFileUrl } from '../../../pi-patches.mjs';
+import { PATCHES, patchFileUrl } from '../../../patcher/index.mjs';
 
 const shellUrl = patchFileUrl(PATCHES.trackedDetachedChildPids);
 

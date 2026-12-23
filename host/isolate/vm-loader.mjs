@@ -316,6 +316,8 @@ export function registry(sid) {
     S = {
       sid,
       records: new Map(),
+      // Every record by file, whichever scope map holds it, for createRequire(from) (recordOf).
+      byFile: new Map(),
       evaluated: new Set(),
       requireCache: { __proto__: null },
       builtins: new Map(),
@@ -382,6 +384,7 @@ function invalidate(S) {
   }
   for (const rec of stale) {
     if (S.records.get(rec.file) === rec) S.records.delete(rec.file);
+    if (S.byFile.get(rec.file) === rec) S.byFile.delete(rec.file);
     if (S.requireCache[rec.file] === rec.module) delete S.requireCache[rec.file];
   }
   return stale.size;
@@ -391,6 +394,7 @@ export function close(sid) {
   if (!S) return undefined;
   const summary = { modules: S.evaluated.size };
   S.records.clear();
+  S.byFile.clear();
   S.factories.clear();
   S.builtins.clear();
   for (const k of Object.keys(S.requireCache)) delete S.requireCache[k];
@@ -446,6 +450,7 @@ function newRecord(S, file, parent, records) {
   reach(parent, rec);
   m.require = makeRequire(S, file, rec);
   records.set(file, rec);
+  S.byFile.set(file, rec);
   S.evaluated.add(file);
   S.requireCache[file] = m;
   return rec;
@@ -511,17 +516,21 @@ function requireFile(S, file, parent) {
   } catch (error) {
     finish(rec, error);
     records.delete(file);
+    if (S.byFile.get(file) === rec) S.byFile.delete(file);
     delete S.requireCache[file];
     throw error;
   }
   return rec.module.exports;
 }
 function makeRequire(S, parentFile, rec) {
+  // createRequire(from) hands only the path, so the file's own record is looked up: a dependency it loads is then
+  // blamed on the extension that loaded it, not on the package the dependency lives in.
+  const parent = () => rec ?? S.byFile.get(parentFile);
   const require = specifier => {
-    const r = resolveFor(rec, specifier, parentFile, 'require');
-    if (r.kind === 'builtin') return builtinFor(S, rec?.pkg ?? infoOf(parentFile)?.pkg ?? 'other', r.name);
+    const r = resolveFor(parent(), specifier, parentFile, 'require');
+    if (r.kind === 'builtin') return builtinFor(S, parent()?.pkg ?? infoOf(parentFile)?.pkg ?? 'other', r.name);
     if (r.kind === 'shared') return sharedRequire(r.target);
-    return requireFile(S, r.file, rec);
+    return requireFile(S, r.file, parent());
   };
   require.resolve = (specifier, options) => {
     if (options?.paths) return createRequire(parentFile).resolve(specifier, options);
@@ -577,6 +586,7 @@ async function importFile(S, file, parent, scope = parent?.scope) {
   } catch (error) {
     finish(rec, error);
     records.delete(file);
+    if (S.byFile.get(file) === rec) S.byFile.delete(file);
     delete S.requireCache[file];
     throw error;
   }

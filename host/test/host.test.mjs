@@ -257,3 +257,15 @@ for (const napped of [false, true]) {
     await slot.waitForProviderEvent(event => event.type === 'shutdown', 'session shutdown');
   });
 }
+
+// Pi's own suspend waits for a SIGCONT nothing in a dedicated host's process group sends, which froze the session.
+test('Ctrl+Z reports suspend unsupported and the session keeps answering', { timeout: 30000 }, async t => {
+  const sandbox = createSandbox();
+  t.after(() => sandbox.dispose());
+  const live = await started(t, sandbox.session('suspend'));
+  live.tty.write('\x1a');
+  await live.tty.waitForScreen('unsupported status', screen => has(screen, 'not supported in a Light session'));
+  await typeAndSubmit(live.tty, 'fixture fast Z1');
+  await live.tty.waitForScreen('answer after Ctrl+Z', screen => has(screen, 'Z1-complete'));
+  assert.equal((await live.request('status')).renderer, 'awake');
+});

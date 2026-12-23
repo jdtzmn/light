@@ -6,10 +6,10 @@
 // the providers every other session's extensions had registered, and each session saw the others'. A load hook swaps
 // both Maps for ones that answer from the calling code's session: a session's map starts as a copy of the host's (the
 // builtins, registered as compat.js loads outside any session), as it would in a process of its own, and close()
-// drops it. The patches are declared in host/pi-patches.mjs with the 'fail' policy.
+// drops it. The patches are declared in host/patches/ with the 'fail' policy.
 //
 // Call installApiProviders() BEFORE anything imports pi-ai; registerHooks only affects modules loaded after it runs.
-import { installPatches, PATCHES, patchFileUrl } from './pi-patches.mjs';
+import { installPatches, PATCHES, patchFileUrl } from './patcher/index.mjs';
 
 const refusedWrite = op =>
   process.stderr.write(`shared-host: ignored a pi-ai API provider ${op} made outside every session\n`);

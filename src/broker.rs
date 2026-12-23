@@ -18,10 +18,13 @@ use shard::{Move, Remote, Shard};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     fs,
-    io::{self, Read, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     os::{
         fd::{AsFd, AsRawFd, RawFd},
-        unix::{fs::MetadataExt, net::UnixStream},
+        unix::{
+            fs::{MetadataExt, OpenOptionsExt},
+            net::UnixStream,
+        },
     },
     path::{Path, PathBuf},
     sync::{
@@ -43,6 +46,12 @@ const OUTPUT_LIMIT: usize = 1024 * 1024;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a session gets to quit gracefully before lightd kills it.
 pub const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
+/// How often an awake session's state is asked of its host, so `light ls` does not show an activity that changed
+/// since the last reply (a turn that started or ended, an error). A new session with no state yet is asked sooner,
+/// but only for REPORT_FIRST_FOR: a host that never answers is not asked four times a second for good.
+const REPORT_POLL: Duration = Duration::from_secs(2);
+const REPORT_FIRST: Duration = Duration::from_millis(250);
+const REPORT_FIRST_FOR: Duration = Duration::from_secs(10);
 /// How often a forced quit asks a shared shard to cut its session off, and for how long (Broker::cut_again).
 const CUT_RETRY: Duration = Duration::from_secs(1);
 const CUT_FOR: Duration = Duration::from_secs(60);
@@ -51,6 +60,10 @@ const NOTICE: &str = "LIGHT_HOST_NOTICE";
 const IO_CHUNK: usize = 16 * 1024;
 /// How long a broker that has had a session lingers with no sessions and no clients before it exits.
 const IDLE_EXIT: Duration = Duration::from_secs(3);
+/// When lightd's log grows past this, its oldest half is dropped so a daemon that runs for weeks does not fill
+/// the disk with stall lines. Checked every LOG_CHECK.
+const LOG_LIMIT: u64 = 4 * 1024 * 1024;
+const LOG_CHECK: Duration = Duration::from_secs(30);
 /// How long a claim of a file whose session is quitting waits for it to end; within the host's claim timeout
 /// (host/session-claim.mjs).
 const CLAIM_WAIT: Duration = Duration::from_secs(10);
@@ -660,6 +673,8 @@ struct Session {
     writer: Option<Writer>,
     input: VecDeque<u8>,
     report: Report,
+    /// When `report` was last filled in from the host (or the session placed), for REPORT_POLL.
+    reported: Instant,
     work: Option<Work>,
     quit: Option<Quit>,
     pty_closed: bool,
@@ -707,6 +722,27 @@ impl Session {
             let _ = self.start(None, Action::Nap, "nap");
         }
     }
+    /// Asks the host for the session's state when its last report is old enough. A napped or exited session is left
+    /// alone: a wake, nap or status reply refreshes the report, and a napped Pi is quiet. Only one request is in
+    /// flight at a time (start refuses while work is pending).
+    fn poll_report(&mut self) {
+        if self.work.is_some() || self.starting() || self.quit.is_some() {
+            return;
+        }
+        if matches!(self.report.renderer.as_str(), "napped" | "exited") {
+            return;
+        }
+        let every = if self.report.activity == "unknown" && self.started.elapsed() < REPORT_FIRST_FOR {
+            REPORT_FIRST
+        } else {
+            REPORT_POLL
+        };
+        if self.reported.elapsed() < every {
+            return;
+        }
+        let _ = self.start(None, Action::Control, "status");
+    }
+
     fn info(&self, op: &str) -> Value {
         let mut value = json!({"op":op,"id":self.id,"number":self.number,"name":self.name,
             "cwd":self.launch.cwd,"model":self.host_model.name(),"age":self.started.elapsed().as_secs(),
@@ -911,6 +947,11 @@ struct Broker {
     exhausted: bool,
     fail_when: Option<PathBuf>,
     nap: NapPolicy,
+    /// lightd's log when it is lightd's stderr (a daemon `light` started), for capping its size (cap_log).
+    log: Option<PathBuf>,
+    log_check: Instant,
+    log_limit: u64,
+    log_every: Duration,
 }
 
 impl Drop for Broker {
@@ -965,7 +1006,8 @@ pub fn run() -> io::Result<()> {
     // Configuration errors come before the socket appears, so a `light` starting lightd sees it exit.
     let host = Host::resolve()?;
     let socket = private::Socket::bind(&path)?;
-    restart_log(&daemons::log(&path));
+    let log = daemons::log(&path);
+    let log = restart_log(&log).then_some(log);
     daemons::renumber(&socket.path)?;
     if let Err(error) = raise_open_files() {
         eprintln!("lightd: could not raise the open file limit: {error}");
@@ -991,11 +1033,21 @@ pub fn run() -> io::Result<()> {
         // Test-only: a lightd that fails on request, to cover how it ends when the event loop returns an error.
         fail_when: std::env::var_os("LIGHT_TEST_FAIL_WHEN_EXISTS").map(PathBuf::from),
         nap: NapPolicy::from_env(),
+        log,
+        log_check: Instant::now(),
+        // Test-only overrides, so a test need not write megabytes or wait half a minute.
+        log_limit: env_number("LIGHT_TEST_LOG_LIMIT").unwrap_or(LOG_LIMIT),
+        log_every: env_number("LIGHT_TEST_LOG_CHECK_MS").map_or(LOG_CHECK, Duration::from_millis),
     };
     if broker.host.model == Model::Shared {
         let _ = broker.start_spare();
     }
     broker.event_loop()
+}
+
+/// A `LIGHT_TEST_*` number, for tests to shorten a wait or a size.
+fn env_number(name: &str) -> Option<u64> {
+    std::env::var(name).ok()?.parse().ok()
 }
 
 /// Raises the soft open-file limit toward `OPEN_FILES`, as far as the hard limit allows.
@@ -1018,16 +1070,81 @@ fn raise_open_files() -> io::Result<()> {
 }
 
 /// Empties the log `light` sends lightd's stderr to, once this lightd owns the socket: every starter
-/// appends, so one that loses a race to start cannot wipe the winner's lines.
-fn restart_log(log: &Path) {
+/// appends, so one that loses a race to start cannot wipe the winner's lines. Returns whether stderr is that
+/// log opened to append, as `light` opens it for a daemon it starts, so cap_log may cut it. A hand-started lightd
+/// does not have it, and one started with `2> log` writes at its own offset, which a cut would leave past the end.
+fn restart_log(log: &Path) -> bool {
+    if !fs::metadata(log).is_ok_and(|log| stderr_is(&log)) {
+        return false;
+    }
+    let appends = unsafe { libc::fcntl(libc::STDERR_FILENO, libc::F_GETFL) };
+    let _ = io::stderr()
+        .as_fd()
+        .try_clone_to_owned()
+        .map(|fd| fs::File::from(fd).set_len(0));
+    appends != -1 && appends & libc::O_APPEND != 0
+}
+
+/// Whether lightd's stderr is the file `log` describes.
+fn stderr_is(log: &fs::Metadata) -> bool {
     let Ok(stderr) = io::stderr().as_fd().try_clone_to_owned().map(fs::File::from) else {
+        return false;
+    };
+    stderr
+        .metadata()
+        .is_ok_and(|ours| (ours.dev(), ours.ino()) == (log.dev(), log.ino()))
+}
+
+/// Drops the oldest half of lightd's log once it is over `limit`, keeping whole lines. Shards and hosts inherit
+/// the log as their stderr, so it is cut in place: their appends go on at the new end.
+fn cap_log(log: &Path, limit: u64) {
+    // Opened apart from stderr, whose appends would ignore the seeks a cut makes; and only while it is stderr, so a
+    // log replaced under lightd is not cut for it.
+    let Ok(mut file) = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(log)
+    else {
         return;
     };
-    if let (Ok(ours), Ok(log)) = (stderr.metadata(), fs::metadata(log))
-        && (ours.dev(), ours.ino()) == (log.dev(), log.ino())
-    {
-        let _ = stderr.set_len(0);
+    if !file.metadata().is_ok_and(|log| stderr_is(&log)) {
+        return;
     }
+    if trim_log(&mut file, limit) {
+        eprintln!("lightd: log was over {limit} bytes; dropped its oldest lines");
+    }
+}
+
+/// Cuts `file` to its newest whole lines, about half of `limit` bytes, when it is longer than `limit`. Returns
+/// whether it cut anything.
+fn trim_log(file: &mut fs::File, limit: u64) -> bool {
+    let Ok(metadata) = file.metadata() else {
+        return false;
+    };
+    if metadata.len() <= limit {
+        return false;
+    }
+    let keep = (limit / 2) as usize;
+    let mut tail = vec![0u8; keep];
+    if file.seek(SeekFrom::End(-(keep as i64))).is_err() || file.read_exact(&mut tail).is_err() {
+        return false;
+    }
+    // Begin at a line boundary, so the kept log starts with a whole line.
+    let start = tail.iter().position(|&byte| byte == b'\n').map_or(0, |at| at + 1);
+    let kept = &tail[start..];
+    if file.seek(SeekFrom::Start(0)).is_err() || file.write_all(kept).is_err() {
+        return false;
+    }
+    // Lines shards and hosts appended during the cut are past the old end; they are moved down too. Only what lands
+    // between reading them and the cut is lost.
+    let mut late = Vec::new();
+    if file.seek(SeekFrom::Start(metadata.len())).is_err() || file.read_to_end(&mut late).is_err() {
+        late.clear();
+    }
+    file.seek(SeekFrom::Start(kept.len() as u64)).is_ok()
+        && file.write_all(&late).is_ok()
+        && file.set_len((kept.len() + late.len()) as u64).is_ok()
 }
 
 #[derive(Clone, Copy)]
@@ -1045,6 +1162,12 @@ impl Broker {
 
     fn event_loop(&mut self) -> io::Result<()> {
         loop {
+            if self.log_check.elapsed() >= self.log_every {
+                self.log_check = Instant::now();
+                if let Some(log) = &self.log {
+                    cap_log(log, self.log_limit);
+                }
+            }
             let stops = STOP_REQUESTS.load(Ordering::Relaxed);
             if stops != 0 && !self.stopping {
                 self.stopping = true;
@@ -1402,6 +1525,7 @@ impl Broker {
                     woke: None,
                     feed: None,
                 },
+                reported: Instant::now(),
                 work: None,
                 quit: None,
                 pty_closed: false,
@@ -2020,6 +2144,7 @@ impl Broker {
                 let _ = session.start(None, Action::Control, "status");
             } else {
                 session.update_auto_nap();
+                session.poll_report();
             }
             if let Some(reply) = session
                 .quit
@@ -2303,6 +2428,7 @@ impl Broker {
     fn complete(&mut self, slot: SessionId, result: io::Result<Report>) {
         let session = self.sessions.get_mut(&slot).unwrap();
         let work = session.work.take().unwrap();
+        session.reported = Instant::now();
         let was_napped = session.report.renderer == "napped";
         let report = match result {
             Ok(report) => {
@@ -2522,6 +2648,7 @@ impl Broker {
         };
         // The new host may be one that does not say what the session does.
         session.auto_nap.restarted(Instant::now());
+        session.reported = Instant::now();
         if let Some(work) = session.work.take()
             && let Some(id) = work.client
         {
@@ -2715,6 +2842,42 @@ fn hung_up(path: &Path) -> bool {
         }
         Ok(_) => false,
         Err(error) => gone(error),
+    }
+}
+
+#[cfg(test)]
+mod log_tests {
+    use super::trim_log;
+    use std::io::{Read, Seek, SeekFrom, Write};
+
+    #[test]
+    fn a_log_over_its_limit_keeps_its_newest_whole_lines() {
+        let dir = std::env::temp_dir().join(format!("light-log-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("lightd.log");
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(true)
+            .open(&path)
+            .unwrap();
+        for n in 0..1000 {
+            writeln!(file, "line {n:04} of the log").unwrap();
+        }
+        assert!(file.metadata().unwrap().len() > 10_000);
+        assert!(trim_log(&mut file, 4000));
+        let after = file.metadata().unwrap().len();
+        assert!(after <= 2048, "{after}");
+        let mut text = String::new();
+        file.seek(SeekFrom::Start(0)).unwrap();
+        file.read_to_string(&mut text).unwrap();
+        assert!(text.starts_with("line "), "{text:?}");
+        assert!(text.ends_with("line 0999 of the log\n"), "{text:?}");
+        // A log under its limit is left alone.
+        assert!(!trim_log(&mut file, 4000));
+        assert_eq!(file.metadata().unwrap().len(), after);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

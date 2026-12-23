@@ -28,7 +28,7 @@ const isolation = await installExtensionIsolation({
   sessionOf: () => als.getStore(),
   sessionKeyOf: () => (als.getStore() === undefined ? undefined : keyOf(als.getStore())),
 });
-const { PATCHES, patchFileUrl } = await import('../../../pi-patches.mjs');
+const { PATCHES, patchFileUrl } = await import('../../../patcher/index.mjs');
 const { clearExtensionCache, loadExtensions, loadExtensionsCached } = await import(
   patchFileUrl(PATCHES.loadExtensionModule)
 );

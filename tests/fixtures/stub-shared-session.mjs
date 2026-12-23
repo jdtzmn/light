@@ -57,7 +57,8 @@ export default function setup() {
         if (command === 'exit') {
           if (process.env.STUB_END_REASON) session.endReason = process.env.STUB_END_REASON;
           process.exit(Number(arg));
-        } else if (command === 'burst') {
+        } else if (command === 'activity') state.activity = arg;
+        else if (command === 'burst') {
           process.stdout.write(`${'x'.repeat(Number(arg))}\n<burst-end>\n`);
           process.exit(0);
         } else if (command === 'late') session.progress({ index: 3, name: 'late' });

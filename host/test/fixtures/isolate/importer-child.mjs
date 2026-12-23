@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { installExtensionImporter, IMPORTER_SYMBOL } from '../../../isolate/extension-importer.mjs';
-import { PATCHES, patchFileUrl } from '../../../pi-patches.mjs';
+import { PATCHES, patchFileUrl } from '../../../patcher/index.mjs';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'light-importer-'));
 const file = path.join(dir, 'ext.mjs');

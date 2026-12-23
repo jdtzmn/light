@@ -8,7 +8,8 @@ import tty from 'node:tty';
 import { fileURLToPath } from 'node:url';
 import { parentPort, workerData } from 'node:worker_threads';
 import { installBundleImporter } from './isolate/extension-importer.mjs';
-import { PATCHES } from './pi-patches.mjs';
+import { PATCHES } from './patcher/index.mjs';
+import { trackExtensionEvents } from './quit-watch.mjs';
 import { relaunchArgs } from './relaunch.mjs';
 import { disableSuspend, installSessionShims } from './session-shims.mjs';
 import { warnOnReload, watchNativeLoads } from './native-watch.mjs';
@@ -46,16 +47,20 @@ const isatty = tty.isatty;
 tty.isatty = fd => fd === 0 || fd === 1 || fd === 2 || isatty(fd);
 syncBuiltinESMExports();
 // Workers share the OS cwd and signals with the host; a worker's process.exit already ends only it.
+// A quit Light ended (controller.mjs endQuit()) exits with its own code, not the 0 Pi's quit ends with.
 const exit = process.exit;
-const session = { cwd, stdin, stdout, stderr, exit: code => exit.call(process, code) };
+let controller;
+const session = { cwd, stdin, stdout, stderr, exit: code => exit.call(process, controller?.exitCode ?? code) };
 installSessionShims(() => session);
 process.argv[1] = fileURLToPath(`${bundle}cli.js`);
 
 const { HostController } = await import('./controller.mjs');
-const controller = new HostController();
+controller = new HostController();
 controller.progress = step => parentPort.postMessage({ type: 'progress', ...step });
 controller.activity = activity => parentPort.postMessage({ type: 'activity', activity });
 controller.warn = message => parentPort.postMessage({ type: 'log', message });
+controller.log = message => parentPort.postMessage({ type: 'note', message });
+controller.ended = reason => parentPort.postMessage({ type: 'end', reason, forced: true });
 // Before Pi loads anything: what Node loads for extensions from here on, to say after a /reload what changed.
 watchNativeLoads([fileURLToPath(new URL('./', import.meta.url)), fileURLToPath(new URL('../../', bundle))]);
 const patched = installBundleImporter(file => controller.loading(file));
@@ -67,6 +72,7 @@ const { InteractiveMode, SessionManager, parseArgs } = pi;
 }
 if (!patched()) parentPort.postMessage({ type: 'warning', message: PATCHES.bundleLoadExtensionModule.warning });
 disableSuspend(InteractiveMode);
+trackExtensionEvents(pi.ExtensionRunner);
 warnOnReload(InteractiveMode);
 if (claims) {
   const { SessionClaims, installClaims } = await import('./session-claim.mjs');

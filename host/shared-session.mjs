@@ -5,6 +5,7 @@
 import { fileURLToPath } from 'node:url';
 import { HostController } from './controller.mjs';
 import { shardCollector } from './idle-collect.mjs';
+import { trackExtensionEvents } from './quit-watch.mjs';
 import { relaunchArgs } from './relaunch.mjs';
 import { SessionClaims, installClaims } from './session-claim.mjs';
 import { disableSuspend } from './session-shims.mjs';
@@ -23,6 +24,7 @@ export default async function setup(als) {
   const live = new Set();
 
   disableSuspend(InteractiveMode);
+  trackExtensionEvents(pi.ExtensionRunner);
   installEndReason(InteractiveMode, reason => {
     const state = als.getStore();
     if (state) state.endReason = reason;
@@ -86,6 +88,10 @@ export default async function setup(als) {
     state.controller.progress = state.progress;
     state.controller.activity = state.activity;
     state.controller.warn = state.warn;
+    state.controller.log = state.log;
+    state.controller.ended = reason => {
+      state.endReason = reason;
+    };
     if (state.notice) state.controller.notices.push(state.notice);
     live.add(state);
     setupCli();
@@ -141,6 +147,7 @@ export default async function setup(als) {
       // Pi's runtime host holds callbacks into the ended view; drop them so it can be collected.
       end() {
         live.delete(state);
+        state.controller.closeQuit();
         // Work it left pending may still finish, a hung neighbour's late hook say, while lightd reopens its file in
         // another host after a move or restart: it appends nothing more to it (Pi's SessionManager checks persist).
         const manager = state.controller.mode?.session?.sessionManager;

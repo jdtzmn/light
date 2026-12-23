@@ -9,7 +9,7 @@
 // loader.js cannot import anything of ours, so the importer travels through a well-known global symbol. It also
 // gets Pi's cacheToken and hears about clearExtensionCache() (a /reload), so a host can keep Pi's factory cache
 // per session; Pi's own cache-clear when the load cwd changes stays silent, as a shared host's sessions differ
-// in cwd. Both patches are declared in host/pi-patches.mjs with the 'fail' policy: a Pi upgrade that changes the
+// in cwd. Both patches are declared in host/patches/ with the 'fail' policy: a Pi upgrade that changes the
 // text fails loudly instead of silently loading extensions unisolated.
 //
 // The dedicated and worker hosts run Pi's bundle instead, where the same function is inlined minified;
@@ -17,7 +17,7 @@
 //
 // Import this module and call installExtensionImporter() BEFORE importing anything from pi-coding-agent;
 // registerHooks only affects modules loaded after it runs.
-import { installPatches, PATCHES } from '../pi-patches.mjs';
+import { installPatches, PATCHES } from '../patcher/index.mjs';
 
 export const IMPORTER_SYMBOL = Symbol.for('light.extensionImporter');
 export const CLEARED_SYMBOL = Symbol.for('light.extensionCacheCleared');

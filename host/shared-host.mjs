@@ -16,14 +16,15 @@ import { Readable, Writable } from 'node:stream';
 import tty from 'node:tty';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { installApiProviders } from './api-providers.mjs';
+import { watchDefunctChildren } from './defunct-children.mjs';
 import { installDetachedChildren } from './detached-children.mjs';
 import { shardCollector } from './idle-collect.mjs';
-import { PATCHES, patchFileUrl } from './pi-patches.mjs';
+import { PATCHES, patchFileUrl } from './patcher/index.mjs';
 import { installExtensionIsolation } from './isolate/index.mjs';
 import { endGroup, onLightdGone } from './lifeline.mjs';
 import { installSessionChdir, installSessionShims } from './session-shims.mjs';
 import { installTerminalState } from './terminal-state.mjs';
-import { verdict, watchStalls } from './stall-watch.mjs';
+import { STALL_MS, verdict, watchStalls } from './stall-watch.mjs';
 import { watchClosed } from './close-sentinel.mjs';
 import { LOAD_STUCK_MS, STUCK_MS, harm, hungLoading, stuck } from './harm.mjs';
 import { trackAsyncHooks } from './tracked-hooks.mjs';
@@ -235,7 +236,18 @@ const frozen = state =>
   !state.ended && (state.controller?.renderer === 'awake' || Boolean(state.handle?.turn?.().working));
 watchStalls({
   sample: frames => ({ session: current()?.id, ...isolation.blame(frames) }),
-  onStall: ({ ms, cpuMs, samples }) => {
+  onStall: ({ ms: wallMs, cpuMs, samples, frozenMs = 0 }) => {
+    // Time the whole process was stopped (system sleep, SIGSTOP, App Nap) froze every session alike and is nobody's
+    // stall: the watchdog counted it from its own poll gap. Only the rest was the main thread blocked.
+    const ms = wallMs - frozenMs;
+    if (frozenMs && ms < STALL_MS) {
+      logEvery(
+        'host process frozen',
+        `host process frozen ${frozenMs} ms (system sleep, SIGSTOP or App Nap); no session blamed`,
+        frozenMs,
+      );
+      return;
+    }
     const { session, extension, at, mixed } = verdict(samples, s => `${s.session}\0${s.extension}`);
     const state = session && sessions.get(session);
     const others = [...sessions.values()].filter(other => other !== state && frozen(other)).length;
@@ -250,7 +262,7 @@ watchStalls({
             : 'unknown code';
     logEvery(
       `event loop blocked by ${who}`,
-      `event loop blocked ${ms} ms (${cpuMs} ms cpu) by ${who}${mixed ? ` (${samples.length} samples)` : ''}${at ? ` at ${at}` : ''}; ${others} other session(s) waited`,
+      `event loop blocked ${ms} ms${frozenMs ? ` (+${frozenMs} ms frozen)` : ''} (${cpuMs} ms cpu) by ${who}${mixed ? ` (${samples.length} samples)` : ''}${at ? ` at ${at}` : ''}; ${others} other session(s) waited`,
       ms,
     );
     if (!state) return;
@@ -290,6 +302,10 @@ const RETIRE_RETAINED = Number(process.env.LIGHT_RETIRE_RETAINED) || 4;
 const RETIRE_CLOSES = Number(process.env.LIGHT_RETIRE_CLOSES) || 80;
 delete process.env.LIGHT_RETIRE_RETAINED;
 delete process.env.LIGHT_RETIRE_CLOSES;
+// How often a host with sessions checks for defunct children (#38). LIGHT_TEST_DEFUNCT_POLL_MS is for tests; lightd
+// does not pass it.
+const DEFUNCT_POLL_MS = Number(process.env.LIGHT_TEST_DEFUNCT_POLL_MS) || 60000;
+delete process.env.LIGHT_TEST_DEFUNCT_POLL_MS;
 let closes = 0;
 let retiring = false;
 const sentinel = watchClosed({
@@ -315,6 +331,13 @@ function retire(why) {
     writeSync(1, 'retire\n');
   } catch {} // stdout closed: no lightd to tell
 }
+// A child an extension's native addon or an ended worker left behind stays defunct for this host's life: Node reaps
+// only the children it spawned itself on macOS (#38). A host that sees one retires, so lightd starts fresh hosts and
+// this one exits, reaping them, once its sessions end.
+const defunct = watchDefunctChildren(
+  count => retire(`${count} ${count === 1 ? 'child process was' : 'child processes were'} left unreaped`),
+  { intervalMs: DEFUNCT_POLL_MS },
+);
 
 // A session moves once its turn is over, so nothing it was doing is lost: lightd quits it here and reopens it
 // from its session file in a dedicated host (src/broker.rs, relocate). Until then the boundary is checked this often;
@@ -592,10 +615,12 @@ function spawnSession({ session: id, args = [], cwd, env = hostEnv, columns = 80
     done: new Promise(resolve => {
       resolveDone = resolve;
     }),
+    // A quit Light ended (controller.mjs endQuit()) exits with its own code, not the 0 Pi's quit ends with.
     exit: code => {
-      finish(state, Number(code ?? 0) || 0);
+      finish(state, state.controller?.exitCode ?? (Number(code ?? 0) || 0));
       throw new SessionExit();
     },
+    log: message => hostLog(`session ${state.id}: ${message}`),
     report: (session, relaunchArgs) => {
       state.relaunch = { session, args: relaunchArgs };
       for (const socket of state.waiters) socket.write(`${JSON.stringify({ relaunch: state.relaunch })}\n`);
@@ -630,6 +655,7 @@ function spawnSession({ session: id, args = [], cwd, env = hostEnv, columns = 80
   delete env.LIGHT_HOST_NOTICE;
   state.resolveDone = resolveDone;
   sessions.set(id, state);
+  defunct.start();
   // Created inside the store, so the streams' and the session's own async resources inherit it.
   als.run(state, () => {
     Object.assign(state, terminal(state, columns, rows));
@@ -722,6 +748,8 @@ function close(state) {
 function finish(state, code, reason = state.endReason) {
   if (state.ended) return;
   state.ended = true;
+  // A quit Light ended itself (controller.mjs endQuit()): see stop().
+  if (state.controller?.exitCode !== undefined) forcedEnds++;
   guarded(() => {
     state.controller?.cancelCollection();
     sessions.delete(state.id);
@@ -854,6 +882,9 @@ const server = createServer(socket => {
 server.listen(control);
 started();
 let stopping = false;
+// Quits Light ended itself (controller.mjs endQuit()), however long before the host stops, which Pi did not get to
+// finish: their extensions' children, which share the group, are ended with the group as a kill's are.
+let forcedEnds = 0;
 async function stop(signal) {
   if (stopping) return;
   stopping = true;
@@ -874,7 +905,9 @@ async function stop(signal) {
   );
   await Promise.race([Promise.all(states.map(state => state.done)), deadline]);
   for (const state of sessions.values()) kill(state);
-  if (late) endGroup();
+  // A session's own quit that Light ended counts as one that outlasted the deadline: its untracked children would
+  // otherwise outlive the host.
+  if (late || forcedEnds > 0) endGroup();
   process.exit(0);
 }
 // Signal callbacks run in whichever store first set up the signal's handle; the quit flow is the host's.

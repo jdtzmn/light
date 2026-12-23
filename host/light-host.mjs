@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Per-session entry the broker runs on a PTY: stock Pi plus a control socket on LIGHT_HOST_CONTROL.
 import { fileURLToPath } from 'node:url';
+import { trackExtensionEvents } from './quit-watch.mjs';
 const bundle = `${new URL('./', import.meta.resolve('@earendil-works/pi-coding-agent')).href}bundle/`;
 const control = process.env.LIGHT_HOST_CONTROL;
 // How long Pi's start waits for lightd to read what the host reports.
@@ -8,9 +9,13 @@ const EVENTS_TIMEOUT = 5000;
 
 if (control) {
   const { installBundleImporter } = await import('./isolate/extension-importer.mjs');
-  const { PATCHES } = await import('./pi-patches.mjs');
+  const { PATCHES } = await import('./patcher/index.mjs');
   const { HostController } = await import('./controller.mjs');
   const controller = new HostController();
+  controller.ownsSignals = true;
+  // A quit Light ended (controller.mjs endQuit()) exits with its own code, not the 0 Pi's quit ends with.
+  const exit = process.exit;
+  process.exit = code => exit.call(process, controller.exitCode ?? code);
   // Set by lightd for a session it moved out of a shared host, shown once Pi draws; Pi's children do not inherit it.
   if (process.env.LIGHT_HOST_NOTICE) controller.notices.push(process.env.LIGHT_HOST_NOTICE);
   delete process.env.LIGHT_HOST_NOTICE;
@@ -25,6 +30,10 @@ if (control) {
   installEndReason(InteractiveMode, reason => controller.emit({ end: reason }));
   if (!patched()) controller.warning = PATCHES.bundleLoadExtensionModule.warning;
   warnOnReload(InteractiveMode);
+  // Pi's own suspend would wait for a SIGCONT nothing sends, freezing the session (session-shims.mjs).
+  const { disableSuspend } = await import('./session-shims.mjs');
+  disableSuspend(InteractiveMode);
+  trackExtensionEvents(pi.ExtensionRunner);
   // Set by lightd, which reads the claims on the events stream; Pi's own children do not inherit it.
   if (process.env.LIGHT_HOST_CLAIMS === '1') {
     const { SessionClaims, installClaims } = await import('./session-claim.mjs');

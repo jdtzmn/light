@@ -3,7 +3,8 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { PATCHES, patchFileUrl, patchSource } from '../pi-patches.mjs';
+import { fingerprint, functionText, parseRef } from '../patcher/fingerprint.mjs';
+import { PATCHES, patchFileUrl, patchSource } from '../patcher/index.mjs';
 
 const loaderUrl = patchFileUrl(PATCHES.loadExtensionModule);
 const patchLoader = (source, file) =>
@@ -43,17 +44,23 @@ test('installed Pi loader matches the preimage and is patched before the cache c
 
 test('altered loadExtensionModule throws a clear error', () => {
   const source = fs.readFileSync(new URL(loaderUrl), 'utf8');
-  const altered = source.replace('moduleCache: false,', 'moduleCache: true,');
-  assert.throws(
-    () => patchLoader(altered, 'file:///x/loader.js'),
-    /file:\/\/\/x\/loader\.js: loadExtensionModule does not match .* Pi changed/,
-  );
   assert.throws(
     () => patchLoader(source.replace('async function loadExtensionModule', 'async function other'), 'f'),
-    /Pi changed/,
+    /f: loadExtensionModule does not match .* Pi changed/,
   );
   assert.throws(
     () => patchLoader(source.replace('extensionCacheGeneration++;', 'extensionCacheGeneration += 1;'), 'f'),
     /f: clearExtensionCache does not match .* Pi changed/,
   );
+});
+
+// The patch inserts one line, so a change to the rest of the function (such as the jiti options
+// host/isolate/vm-loader.mjs mirrors) shows as drift in what it depends on.
+test('a change inside loadExtensionModule shows as drift, not a failed patch', () => {
+  const source = fs.readFileSync(new URL(loaderUrl), 'utf8');
+  const altered = source.replace('moduleCache: false,', 'moduleCache: true,');
+  assert.ok(patchLoader(altered, 'f').includes('light.extensionImporter'));
+  const [[ref, declared]] = Object.entries(PATCHES.loadExtensionModule.dependsOn);
+  assert.equal(fingerprint(functionText(source, parseRef(ref))), declared);
+  assert.notEqual(fingerprint(functionText(altered, parseRef(ref))), declared);
 });
