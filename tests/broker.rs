@@ -3887,6 +3887,8 @@ fn a_session_relaunched_after_a_reload_runs_on_the_new_model() {
     let (mut conn, id, shard) = daemon.create(&[], json!({}), 80, 24);
     conn.input("remember\r");
     conn.output_until(b"echo:remember");
+    // Busy, so the reload leaves it where it is for the host to be killed under it.
+    conn.input("working\r");
     daemon.reload("dedicated", 5, None);
     assert_eq!(model_of(&daemon, &id), "shared");
 
@@ -3906,6 +3908,8 @@ fn a_session_relaunched_after_a_reload_between_shard_models_moves_to_a_new_shard
     let (mut conn, id, shard) = daemon.create(&[], json!({}), 80, 24);
     conn.input("remember\r");
     conn.output_until(b"echo:remember");
+    // Busy, so the reload leaves it where it is for the host to be killed under it.
+    conn.input("working\r");
     daemon.reload("worker", 5, None);
     // The shared spare of the old model is not where a session of the new one goes.
     unsafe { libc::kill(shard as libc::pid_t, libc::SIGKILL) };
@@ -3923,7 +3927,7 @@ fn light_reload_applies_what_a_fresh_launch_would_start_and_reports_it() {
     // `light` here has no config and no environment: what it would start is shared hosts, 10 to a host.
     assert_eq!(
         daemon.light_text(&["reload"]),
-        "lightd: host.model worker → shared (applies to new sessions; 1 session stays on worker hosts)\n\
+        "lightd: host.model worker → shared (applies to new sessions; 1 running session on worker hosts moves when idle)\n\
          lightd: host.sessionsPerShard 2 → 10 (applies to new hosts)\n"
     );
     assert_eq!(daemon.light_text(&["reload"]), "lightd: settings unchanged\n");
@@ -4306,4 +4310,576 @@ fn real_shared_host_naps_with_a_changing_status_ticker_in_fullscreen_mode() {
 #[test]
 fn real_shared_host_naps_after_a_turn_with_a_status_ticker() {
     real_pi_naps_after_a_turn_with_a_status_ticker("shared", "LIGHT_SHARED_HOST", "host/shared-host.mjs");
+}
+
+/// The session file the stubs keep in `daemon.dir` (the directory the test points Pi's sessions at).
+fn transcript_in(daemon: &Daemon) -> PathBuf {
+    let dir = daemon.dir.canonicalize().unwrap();
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+        .collect();
+    assert_eq!(files.len(), 1, "{files:?}");
+    files.remove(0)
+}
+
+fn sessions_env(daemon: &Daemon) -> Value {
+    json!({"PI_CODING_AGENT_SESSION_DIR": daemon.dir.canonicalize().unwrap()})
+}
+
+/// A session of another host model moves to the configured one at its next idle point, with its history and
+/// its terminal; it says so, and `ls` shows the new model.
+fn reload_moves_an_idle_session_to_the_new_model(from: &str, to: &str) {
+    let mut daemon = Daemon::start(from);
+    let (mut conn, id, old_host) = daemon.create(&[], sessions_env(&daemon), 80, 24);
+    conn.input("remember\r");
+    conn.output_until(b"echo:remember");
+    let reply = daemon.reload(to, 5, None);
+    assert_eq!(reply["moving"], json!({ from: 1 }), "{reply}");
+
+    let new_host = grant_of(&mut conn, &id);
+    assert_ne!(new_host, old_host);
+    let output = String::from_utf8_lossy(&conn.output_until(br#"history ["remember"]"#)).into_owned();
+    assert!(output.contains("notice moved to a new host"), "{output}");
+    assert_eq!(model_of(&daemon, &id), to);
+    assert_eq!(find(&daemon.list(), &id).unwrap()["hostPid"], new_host);
+    conn.input("again\r");
+    conn.output_until(b"echo:again");
+    if from != "shared" {
+        until("old host stopped", || !alive(old_host));
+    }
+    // It moved once: no further grant arrives for an idle session.
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(find(&daemon.list(), &id).unwrap()["hostPid"], new_host);
+}
+
+#[test]
+fn reload_moves_an_idle_session_shared_to_worker() {
+    reload_moves_an_idle_session_to_the_new_model("shared", "worker");
+}
+
+#[test]
+fn reload_moves_an_idle_session_shared_to_dedicated() {
+    reload_moves_an_idle_session_to_the_new_model("shared", "dedicated");
+}
+
+#[test]
+fn reload_moves_an_idle_session_worker_to_shared() {
+    reload_moves_an_idle_session_to_the_new_model("worker", "shared");
+}
+
+#[test]
+fn reload_moves_an_idle_session_dedicated_to_shared() {
+    reload_moves_an_idle_session_to_the_new_model("dedicated", "shared");
+}
+
+/// A session in a turn stays put until the turn ends, and then moves.
+#[test]
+fn a_session_in_a_turn_moves_only_when_the_turn_ends() {
+    let mut daemon = Daemon::start("shared");
+    let (mut conn, id, host) = daemon.create(&[], sessions_env(&daemon), 80, 24);
+    conn.input("remember\r");
+    conn.output_until(b"echo:remember");
+    conn.input("working\r");
+    daemon.reload("dedicated", 5, None);
+    std::thread::sleep(Duration::from_millis(2500));
+    let row = find(&daemon.list(), &id).unwrap().clone();
+    assert_eq!(
+        (&row["model"], &row["hostPid"]),
+        (&json!("shared"), &json!(host)),
+        "{row}"
+    );
+
+    conn.input("done\r");
+    let new_host = grant_of(&mut conn, &id);
+    assert_ne!(new_host, host);
+    conn.output_until(br#"history ["remember"]"#);
+    assert_eq!(model_of(&daemon, &id), "dedicated");
+}
+
+/// A reload that changes no model moves nothing.
+#[test]
+fn a_reload_that_changes_no_model_moves_nothing() {
+    let mut daemon = Daemon::start("shared");
+    let (mut conn, id, host) = daemon.create(&[], sessions_env(&daemon), 80, 24);
+    conn.input("remember\r");
+    conn.output_until(b"echo:remember");
+    let reply = daemon.reload("shared", 7, None);
+    assert_eq!(reply["moving"], json!({}), "{reply}");
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(find(&daemon.list(), &id).unwrap()["hostPid"], host);
+    conn.input("still\r");
+    conn.output_until(b"echo:still");
+}
+
+/// A session that ends before it is idle is not reopened.
+#[test]
+fn a_session_killed_while_waiting_to_move_is_not_reopened() {
+    let mut daemon = Daemon::start("shared");
+    let (mut conn, id, _) = daemon.create(&[], sessions_env(&daemon), 80, 24);
+    conn.input("remember\r");
+    conn.output_until(b"echo:remember");
+    conn.input("working\r");
+    daemon.reload("dedicated", 5, None);
+    assert_eq!(daemon.light(&["kill", &id])["op"], "ok");
+    assert_eq!(conn.next_control()["op"], "exit");
+    conn.input("done\r");
+    std::thread::sleep(Duration::from_millis(2500));
+    assert!(find(&daemon.list(), &id).is_none());
+    assert!(daemon.hosts().iter().all(|pid| alive(*pid)));
+}
+
+/// A host that cannot open the session leaves it where it was, history and all, and says so.
+#[test]
+fn a_move_whose_new_host_fails_restores_the_session_where_it_was() {
+    let mut daemon = Daemon::start("dedicated");
+    let (mut conn, id, _) = daemon.create(&[], sessions_env(&daemon), 80, 24);
+    conn.input("remember\r");
+    conn.output_until(b"echo:remember");
+    let file = transcript_in(&daemon);
+    std::fs::write(format!("{}.fail", file.display()), "1").unwrap();
+    daemon.reload("worker", 5, None);
+
+    // One grant for the host that failed to open it, one for the place it came back to.
+    grant_of(&mut conn, &id);
+    grant_of(&mut conn, &id);
+    let output = String::from_utf8_lossy(&conn.output_until(br#"history ["remember"]"#)).into_owned();
+    assert!(output.contains("could not move this session"), "{output}");
+    assert!(output.contains("reopened where it was"), "{output}");
+    assert_eq!(model_of(&daemon, &id), "dedicated");
+    conn.input("again\r");
+    conn.output_until(b"echo:again");
+}
+
+/// If the old place cannot reopen it either, the session ends, with its file intact.
+#[test]
+fn a_move_that_cannot_be_undone_ends_the_session_and_keeps_its_file() {
+    let mut daemon = Daemon::start("dedicated");
+    let mut log = Log::new(&mut daemon);
+    let (mut conn, id, _) = daemon.create(&[], sessions_env(&daemon), 80, 24);
+    conn.input("remember\r");
+    conn.output_until(b"echo:remember");
+    let file = transcript_in(&daemon);
+    std::fs::write(format!("{}.fail", file.display()), "2").unwrap();
+    daemon.reload("worker", 5, None);
+    let text = log.wait_for("could not reopen it");
+    assert!(text.contains("could not move this session"), "{text}");
+    loop {
+        if conn.next_control()["op"] == "exit" {
+            break;
+        }
+    }
+    until("session gone", || find(&daemon.list(), &id).is_none());
+    assert!(std::fs::read_to_string(&file).unwrap().contains("remember"));
+}
+
+/// Typing, resizing and focus changes while the host quits for a move keep the pane open, and what was typed
+/// reaches the session on its new host.
+#[test]
+fn a_pane_stays_usable_while_its_session_is_moving() {
+    let mut daemon = Daemon::start("shared");
+    let env = json!({"PI_CODING_AGENT_SESSION_DIR": daemon.dir.canonicalize().unwrap(), "STUB_QUIT_DELAY_MS": "2500"});
+    let (mut conn, id, old_host) = daemon.create(&[], env, 80, 24);
+    conn.input("remember\r");
+    conn.output_until(b"echo:remember");
+    daemon.reload("dedicated", 5, None);
+    // The host has answered the idle question and is quitting, slowly.
+    std::thread::sleep(Duration::from_millis(1200));
+    conn.input("typed-while-moving\r");
+    conn.send(json!({"op":"resize", "epoch":conn.epoch, "cols":100, "rows":30}));
+    focus(&mut conn, true);
+    assert_ne!(grant_of(&mut conn, &id), old_host);
+    conn.output_until(br#"history ["remember"]"#);
+    conn.output_until(b"echo:typed-while-moving");
+    assert_eq!(find(&daemon.list(), &id).unwrap()["model"], "dedicated");
+}
+
+/// The host's exit says how to reopen the session, so an answer that is lost, or too big to read, does not end it.
+#[test]
+fn a_move_survives_a_commit_answer_that_is_lost_or_too_big() {
+    for (name, env) in [("big", "STUB_BIG_RESUME"), ("lost", "STUB_LOSE_ANSWER")] {
+        let mut daemon = Daemon::start("shared");
+        let env = json!({"PI_CODING_AGENT_SESSION_DIR": daemon.dir.canonicalize().unwrap(), env: "1"});
+        let (mut conn, id, old_host) = daemon.create(&[], env, 80, 24);
+        conn.input("remember\r");
+        conn.output_until(b"echo:remember");
+        daemon.reload("dedicated", 5, None);
+        assert_ne!(grant_of(&mut conn, &id), old_host, "{name}");
+        conn.output_until(br#"history ["remember"]"#);
+        conn.input("again\r");
+        conn.output_until(b"echo:again");
+        assert_eq!(model_of(&daemon, &id), "dedicated", "{name}");
+    }
+}
+
+/// A reload back while the old host is shutting down after a commit whose answer never came does not end the session:
+/// the host may already have quit, so the move is held as uncertain and finishes on the host's exit.
+#[test]
+fn a_reload_back_during_a_lost_commit_answer_does_not_end_the_session() {
+    for gone in [false, true] {
+        let mut daemon = Daemon::start("shared");
+        // The answer is lost for longer than a request waits, so the move is uncertain, and a re-ask of the host may be
+        // told the session is gone (which is no answer to "did you quit it for me").
+        let mut env =
+            json!({"PI_CODING_AGENT_SESSION_DIR": daemon.dir.canonicalize().unwrap(), "STUB_LOSE_ANSWER": "3500"});
+        if gone {
+            env["STUB_LOSE_GONE"] = json!("1");
+        }
+        let (mut conn, id, _) = daemon.create(&[], env, 80, 24);
+        conn.input("remember\r");
+        conn.output_until(b"echo:remember");
+        daemon.reload("dedicated", 5, None);
+        // Past the request timeout the move is uncertain; the user changes their mind meanwhile.
+        std::thread::sleep(Duration::from_millis(2800));
+        daemon.reload("shared", 5, None);
+        // It is reopened (in a shared host), not ended.
+        grant_of(&mut conn, &id);
+        conn.output_until(br#"history ["remember"]"#);
+        conn.input("again\r");
+        conn.output_until(b"echo:again");
+        assert_eq!(model_of(&daemon, &id), "shared", "gone={gone}");
+    }
+}
+
+/// A host that quit for a move later than lightd's limit for waiting on its answer (so the move was given up and then
+/// withdrawn) still does not end the session: the host says `relocated` only after a commit, so lightd reopens it.
+#[test]
+fn a_host_that_quits_for_a_move_after_it_was_given_up_still_reopens_the_session() {
+    let mut daemon = Daemon::start("shared");
+    let env = json!({"PI_CODING_AGENT_SESSION_DIR": daemon.dir.canonicalize().unwrap(), "STUB_LOSE_ANSWER": "9000", "STUB_LOSE_BUSY": "1"});
+    let mut stderr = daemon.child.as_mut().unwrap().stderr.take().unwrap();
+    unsafe { libc::fcntl(stderr.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
+    let (mut conn, id, _) = daemon.create(&[], env, 80, 24);
+    conn.input("remember\r");
+    conn.output_until(b"echo:remember");
+    daemon.reload("dedicated", 5, None);
+    // Re-asks are refused, so the move is back to waiting, and the user's reload back withdraws it.
+    std::thread::sleep(Duration::from_secs(5));
+    daemon.reload("shared", 5, None);
+    // (Re-asks are refused at once, so the withdrawal aborts the move well before the host exits.)
+    grant_of(&mut conn, &id);
+    conn.output_until(br#"history ["remember"]"#);
+    conn.input("again\r");
+    conn.output_until(b"echo:again");
+    let mut log = Vec::new();
+    let _ = stderr.read_to_end(&mut log);
+    let log = String::from_utf8_lossy(&log).into_owned();
+    assert!(log.contains("not relocated: host.model is shared again"), "{log}");
+    assert!(
+        log.contains("relocated: its host quit for a move that had been withdrawn"),
+        "{log}"
+    );
+}
+
+/// A refusal with a reason far over what lightd reads is a refusal, not a lost answer: the pane is not frozen.
+#[test]
+fn an_oversize_refusal_does_not_freeze_the_pane() {
+    let mut daemon = Daemon::start("shared");
+    let env = json!({"PI_CODING_AGENT_SESSION_DIR": daemon.dir.canonicalize().unwrap(), "STUB_BIG_BUSY": "1"});
+    let (mut conn, id, _) = daemon.create(&[], env, 80, 24);
+    conn.input("remember\r");
+    conn.output_until(b"echo:remember");
+    daemon.reload("dedicated", 5, None);
+    std::thread::sleep(Duration::from_millis(2500));
+    conn.input("again\r");
+    conn.output_until(b"echo:again");
+    assert_eq!(model_of(&daemon, &id), "shared");
+}
+
+/// A shard that dies while the idle question is out with it leaves no question asked: the session restarts elsewhere
+/// and its move goes on from there, rather than waiting for an answer that cannot come.
+#[test]
+fn a_shard_dying_while_a_probe_is_out_does_not_strand_the_move() {
+    let mut daemon = Daemon::start("shared");
+    let env =
+        json!({"PI_CODING_AGENT_SESSION_DIR": daemon.dir.canonicalize().unwrap(), "STUB_RELOCATE_DELAY_MS": "30000"});
+    let (mut conn, id, shard) = daemon.create(&[], env, 80, 24);
+    conn.input("remember\r");
+    conn.output_until(b"echo:remember");
+    daemon.reload("dedicated", 5, None);
+    // The question is out (the stub holds its answer); the shard dies under it.
+    std::thread::sleep(Duration::from_millis(1500));
+    unsafe { libc::kill(shard as libc::pid_t, libc::SIGKILL) };
+    let restarted = grant_of(&mut conn, &id);
+    assert_ne!(restarted, shard);
+    conn.output_until(br#"history ["remember"]"#);
+    conn.input("again\r");
+    conn.output_until(b"echo:again");
+    // Still wanted on the dedicated model: the move is asked again of the restarted host (whose answers are slow too,
+    // so it stays where the restart put it), and the session is alive and typing, not stuck in a question.
+    let row = find(&daemon.list(), &id).unwrap().clone();
+    assert_eq!(row["hostPid"].as_u64(), Some(restarted), "{row}");
+}
+
+/// A kill while the new host is still opening the session ends it for good: nothing restores or reopens it again.
+#[test]
+fn a_kill_while_the_new_host_is_opening_ends_the_session() {
+    let mut daemon = Daemon::start("dedicated");
+    let env = json!({"PI_CODING_AGENT_SESSION_DIR": daemon.dir.canonicalize().unwrap(), "STUB_OPEN_DELAY_MS": "4000"});
+    let (mut conn, id, _) = daemon.create(&[], env, 80, 24);
+    conn.input("remember\r");
+    conn.output_until(b"echo:remember");
+    daemon.reload("worker", 5, None);
+    // The new host is up but still opening when the kill comes.
+    grant_of(&mut conn, &id);
+    assert_eq!(daemon.light(&["kill", &id])["op"], "ok");
+    assert_eq!(conn.next_control()["op"], "exit");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(find(&daemon.list(), &id).is_none());
+}
+
+/// A napped session is woken for the question and moves like any other, history intact.
+#[test]
+fn a_napped_session_moves_when_idle() {
+    let mut daemon = quick_nap("shared");
+    let (mut conn, id, _) = daemon.create(&[], sessions_env(&daemon), 80, 24);
+    conn.input("remember\r");
+    conn.output_until(b"echo:remember");
+    napped(&daemon, &id);
+    daemon.reload("dedicated", 5, None);
+    grant_of(&mut conn, &id);
+    conn.output_until(br#"history ["remember"]"#);
+    assert_eq!(model_of(&daemon, &id), "dedicated");
+}
+
+/// Another session cannot take the file of one that is moving: the claim is held through the move.
+#[test]
+fn a_session_file_stays_claimed_while_its_session_moves() {
+    let mut daemon = Daemon::start("shared");
+    let env = json!({"PI_CODING_AGENT_SESSION_DIR": daemon.dir.canonicalize().unwrap(), "STUB_QUIT_DELAY_MS": "2500"});
+    let file = daemon.dir.join("held.jsonl");
+    let (mut conn, id, _) = daemon.create(&["--session", file.to_str().unwrap()], env, 80, 24);
+    conn.input("remember\r");
+    conn.output_until(b"echo:remember");
+    daemon.reload("dedicated", 5, None);
+    std::thread::sleep(Duration::from_millis(1200));
+    let (mut other, _, _) = daemon.create(&[], json!({}), 80, 24);
+    other.input(&format!("claim {}\r", file.display()));
+    other.output_until(b"verdict 1");
+    grant_of(&mut conn, &id);
+    conn.output_until(br#"history ["remember"]"#);
+}
+
+/// A host that cannot do `relocate` (older than lightd) is not asked again, and the session stays where it is.
+#[test]
+fn a_session_on_a_host_without_the_relocate_op_stays_put() {
+    let mut daemon = Daemon::start("shared");
+    let mut log = Log::new(&mut daemon);
+    let env = json!({"PI_CODING_AGENT_SESSION_DIR": daemon.dir.canonicalize().unwrap(), "STUB_NO_RELOCATE": "1"});
+    let (mut conn, id, host) = daemon.create(&[], env, 80, 24);
+    conn.input("remember\r");
+    conn.output_until(b"echo:remember");
+    daemon.reload("worker", 5, None);
+    let text = log.wait_for("not relocated");
+    assert!(text.contains("unknown op relocate"), "{text}");
+    assert_eq!(find(&daemon.list(), &id).unwrap()["hostPid"], host);
+    conn.input("still\r");
+    conn.output_until(b"echo:still");
+}
+
+/// A kill while the old host is quitting for a move ends the session and nothing reopens it.
+#[test]
+fn a_kill_while_the_old_host_quits_for_a_move_ends_the_session() {
+    let mut daemon = Daemon::start("shared");
+    let env = json!({"PI_CODING_AGENT_SESSION_DIR": daemon.dir.canonicalize().unwrap(), "STUB_QUIT_DELAY_MS": "2500"});
+    let (mut conn, id, _) = daemon.create(&[], env, 80, 24);
+    conn.input("remember\r");
+    conn.output_until(b"echo:remember");
+    daemon.reload("dedicated", 5, None);
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(daemon.light(&["kill", &id])["op"], "ok");
+    assert_eq!(conn.next_control()["op"], "exit");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(find(&daemon.list(), &id).is_none());
+}
+
+/// A reload back to the model a session is on withdraws the move that waits for its turn to end.
+#[test]
+fn a_reload_back_withdraws_a_waiting_move() {
+    let mut daemon = Daemon::start("shared");
+    let (mut conn, id, host) = daemon.create(&[], sessions_env(&daemon), 80, 24);
+    conn.input("remember\r");
+    conn.output_until(b"echo:remember");
+    conn.input("working\r");
+    daemon.reload("dedicated", 5, None);
+    daemon.reload("shared", 5, None);
+    conn.input("done\r");
+    std::thread::sleep(Duration::from_millis(2500));
+    let row = find(&daemon.list(), &id).unwrap().clone();
+    assert_eq!(
+        (&row["model"], &row["hostPid"]),
+        (&json!("shared"), &json!(host)),
+        "{row}"
+    );
+}
+
+/// A target that prints and then dies before it is up has not opened the session: it goes back where it was, a
+/// shard (which still holds its other session).
+#[test]
+fn a_target_that_fails_after_printing_returns_the_session_to_its_shard() {
+    let mut daemon = Daemon::start("shared");
+    let (mut conn, id, shard) = daemon.create(&[], sessions_env(&daemon), 80, 24);
+    conn.input("remember\r");
+    conn.output_until(b"echo:remember");
+    let file = transcript_in(&daemon);
+    std::fs::write(format!("{}.crash", file.display()), "").unwrap();
+    daemon.reload("worker", 5, None);
+    grant_of(&mut conn, &id);
+    let restored = grant_of(&mut conn, &id);
+    let output = String::from_utf8_lossy(&conn.output_until(br#"history ["remember"]"#)).into_owned();
+    assert!(output.contains("reopened where it was"), "{output}");
+    assert_eq!(restored, shard);
+    assert_eq!(find(&daemon.list(), &id).unwrap()["model"], "shared");
+    conn.input("again\r");
+    conn.output_until(b"echo:again");
+}
+
+/// Several sessions move one after another, whatever their order, and each keeps its history.
+#[test]
+fn several_sessions_all_move_and_keep_their_history() {
+    let mut daemon = Daemon::start("dedicated");
+    let mut sessions = Vec::new();
+    for n in 0..4 {
+        let dir = daemon.dir.join(format!("s{n}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let env = json!({"PI_CODING_AGENT_SESSION_DIR": dir.canonicalize().unwrap()});
+        let (mut conn, id, _) = daemon.create(&[], env, 80, 24);
+        conn.input(&format!("mark{n}\r"));
+        conn.output_until(format!("echo:mark{n}").as_bytes());
+        sessions.push((conn, id, n));
+    }
+    let reply = daemon.reload("worker", 5, None);
+    assert_eq!(reply["moving"], json!({"dedicated": 4}), "{reply}");
+    for (conn, id, n) in &mut sessions {
+        grant_of(conn, id);
+        conn.output_until(format!("history [\"mark{n}\"]").as_bytes());
+        assert_eq!(model_of(&daemon, id), "worker");
+    }
+}
+
+/// A seeded random mix of turns, typing, kills and reloads over three sessions against the real lightd: whatever
+/// the order, no session is lost or duplicated, and each one that was not killed ends on the last model with
+/// every line it was ever given.
+#[test]
+fn random_turns_kills_and_reloads_never_lose_or_duplicate_a_session() {
+    for seed in [3u64, 11] {
+        let mut state = seed;
+        let mut next = move |n: u64| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) % n
+        };
+        let mut daemon = Daemon::start("shared");
+        let mut sessions = Vec::new();
+        for n in 0..3 {
+            let dir = daemon.dir.join(format!("r{n}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            let env = json!({"PI_CODING_AGENT_SESSION_DIR": dir.canonicalize().unwrap()});
+            let (mut conn, id, _) = daemon.create(&[], env, 80, 24);
+            conn.input("line0\r");
+            conn.output_until(b"echo:line0");
+            sessions.push((conn, id, 1u32, true));
+        }
+        let models = ["worker", "dedicated", "shared"];
+        let mut model = "shared";
+        for step in 0..6 {
+            let pick = next(3) as usize;
+            let (conn, id, lines, alive_) = &mut sessions[pick];
+            if *alive_ {
+                match next(4) {
+                    0 => {
+                        follow_grants(conn);
+                        conn.input("working\r");
+                    }
+                    1 => {
+                        follow_grants(conn);
+                        conn.input("done\r");
+                    }
+                    2 if step > 3 => {
+                        let _ = daemon.light(&["kill", id]);
+                        *alive_ = false;
+                    }
+                    _ => {
+                        follow_grants(conn);
+                        conn.input(&format!("line{lines}\r"));
+                        *lines += 1;
+                    }
+                }
+            }
+            let to = models[next(3) as usize];
+            if to != model {
+                daemon.reload(to, 5, None);
+                model = to;
+            }
+            std::thread::sleep(Duration::from_millis(300 + next(500)));
+        }
+        // Every turn ends, so every relocation can finish.
+        until("sessions settle", || {
+            // A client follows a grant before it types, so each try ends a turn that a move had paused.
+            for (conn, _, _, alive_) in &mut sessions {
+                if *alive_ {
+                    follow_grants(conn);
+                    conn.input("done\r");
+                }
+            }
+            let rows = daemon.list();
+            sessions.iter().all(|(_, id, _, alive_)| {
+                let row = find(&rows, id);
+                if *alive_ {
+                    row.is_some_and(|row| row["model"] == model)
+                } else {
+                    row.is_none()
+                }
+            })
+        });
+        let rows = daemon.list();
+        let count = |id: &str| rows.iter().filter(|row| row["id"] == id).count();
+        for (n, (conn, id, lines, alive_)) in sessions.iter_mut().enumerate() {
+            assert_eq!(count(id), usize::from(*alive_), "seed {seed}: {id}");
+            if *alive_ {
+                conn.input("check\r");
+                loop {
+                    let frame = conn.next();
+                    if frame["op"] == "grant" {
+                        conn.epoch = frame["epoch"].as_u64().unwrap();
+                        conn.input("check\r");
+                    } else if frame["op"] == "output"
+                        && String::from_utf8_lossy(&STANDARD.decode(frame["data"].as_str().unwrap()).unwrap())
+                            .contains("echo:check")
+                    {
+                        break;
+                    }
+                }
+            }
+            // Its file holds every line it was given, once, in order, whatever moved it.
+            let dir = daemon.dir.join(format!("r{n}"));
+            let file = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .find(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+                .unwrap();
+            let text = std::fs::read_to_string(file).unwrap();
+            let mut expected: Vec<String> = (0..*lines).map(|n| format!("line{n}")).collect();
+            if !*alive_ {
+                // A kill may land before its last lines do; what is there is still in order and once.
+                expected.retain(|line| text.contains(&format!("{line}\n")));
+            }
+            let got: Vec<&str> = text.lines().filter(|line| line.starts_with("line")).collect();
+            assert_eq!(got, expected, "seed {seed}: session {n} history");
+        }
+    }
+}
+
+/// Takes the new epoch of any grant that arrived since the client last read, as a real client does before it types:
+/// input under an old epoch is dropped on purpose.
+fn follow_grants(conn: &mut Conn) {
+    conn.stream.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
+    while let Ok(Some(frame)) = wire::read_frame(&mut conn.stream) {
+        if frame["op"] == "grant" {
+            conn.epoch = frame["epoch"].as_u64().unwrap();
+        }
+    }
+    conn.stream.set_read_timeout(None).unwrap();
 }

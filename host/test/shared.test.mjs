@@ -234,6 +234,7 @@ test("shared: kill ends one session without Pi's shutdown", { timeout: 60000 }, 
   assert.deepEqual(await sessionsOf(host), ['b']);
   assert.deepEqual(await host.call({ op: 'status', session: 'a' }), {
     ok: false,
+    gone: true,
     renderer: 'exited',
     activity: 'idle',
     reason: 'unknown session',

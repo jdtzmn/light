@@ -40,12 +40,21 @@ your configuration. (`lightd` doesn't report `host.workerHeapMb` or the `nap.*` 
 ## Reloading
 
 `light reload` reads your configuration as a new session would (the environment, then the user file) and sends the
-`host.*` and `nap.*` values to the running `lightd`. No session ends:
+`host.*` and `nap.*` values to the running `lightd`. No session is cut off:
 
 - New sessions are placed with the new `host.model` and `host.sessionsPerShard`, and new shards start with the new
   `host.workerHeapMb`.
-- Running sessions stay on their hosts, which exit as their sessions end. A new session never joins a host of the old
-  model, and `light ls` shows each session's own host model.
+- A running session on a host of the old model moves to the new one at its next idle point, and nothing is moved that
+  is not idle: no turn, tool, retry or compaction running, no message queued, no overlay open, no unsent text in the editor. `lightd` asks each
+  such session every second, two at a time, and a session that is busy is asked again later. To move it, `lightd`
+  quits the session through Pi, so it saves as it would on exit, and reopens it from its session file on a host of the
+  new model, in the same terminal. You see the screen redraw once and a one-line notice, and your chat history is there
+  as you left it. Extension state that lives only in memory is lost, as with any restart. What you type while it moves
+  is held and sent once the new host is up. The host checks it is idle and quits in one step, after `lightd` has
+  stopped forwarding input, so a turn cannot start in between. If the new host cannot open the session, `lightd` reopens it where it was and says why. If that
+  fails too the session ends with its file intact, so `light` can resume it. Sessions that are not running Pi yet, or
+  have no session file, stay where they are, as do sessions on a host too old to move them (`lightd` logs that). The old host exits when its last session leaves it.
+- A new session never joins a host of the old model, and `light ls` shows each session's own host model.
 - A session whose shard crashes is relaunched with the settings in force now.
 - The `nap.*` settings also apply to running sessions, since napping is `lightd`'s own timer. Turning `nap.enabled`
   off cancels any nap that was due; turning it on or changing the wait starts the wait again from now. A napped session
@@ -53,7 +62,7 @@ your configuration. (`lightd` doesn't report `host.workerHeapMb` or the `nap.*` 
 
 ```console
 $ light reload
-lightd: host.model dedicated → shared (applies to new sessions; 12 sessions stay on dedicated hosts)
+lightd: host.model dedicated → shared (applies to new sessions; 12 running sessions on dedicated hosts move when idle)
 ```
 
 It prints `lightd: settings unchanged` when nothing differs, and `lightd is not running; nothing to reload` (without

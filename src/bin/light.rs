@@ -140,25 +140,34 @@ fn reload_lines(reply: &Value) -> Vec<String> {
     };
     let mut lines = Vec::new();
     if let Some((from, to)) = change("model") {
-        let stay: Vec<String> = reply["left"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter_map(|(model, count)| {
-                let count = count.as_u64()?;
-                Some(format!(
-                    "{count} session{} on {model} hosts",
-                    if count == 1 { " stays" } else { "s stay" }
-                ))
-            })
-            .collect();
-        let stay = if stay.is_empty() {
+        let count = |key: &str, model: &str| reply[key][model].as_u64().unwrap_or(0);
+        let mut notes = Vec::new();
+        for (model, left) in reply["left"].as_object().into_iter().flatten() {
+            let left = left.as_u64().unwrap_or(0);
+            let moving = count("moving", model).min(left);
+            let plural = |n: u64| if n == 1 { "" } else { "s" };
+            if moving > 0 {
+                notes.push(format!(
+                    "{moving} running session{} on {model} hosts move{} when idle",
+                    plural(moving),
+                    if moving == 1 { "s" } else { "" }
+                ));
+            }
+            let stay = left - moving;
+            if stay > 0 {
+                notes.push(format!(
+                    "{stay} session{} on {model} hosts",
+                    if stay == 1 { " stays" } else { "s stay" }
+                ));
+            }
+        }
+        let notes = if notes.is_empty() {
             String::new()
         } else {
-            format!("; {}", stay.join(", "))
+            format!("; {}", notes.join(", "))
         };
         lines.push(format!(
-            "lightd: host.model {from} → {to} (applies to new sessions{stay})"
+            "lightd: host.model {from} → {to} (applies to new sessions{notes})"
         ));
     }
     if let Some((from, to)) = change("sessionsPerHost") {

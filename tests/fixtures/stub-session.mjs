@@ -8,7 +8,13 @@ import path from 'node:path';
 import { parentPort, workerData } from 'node:worker_threads';
 
 let naps = 0;
-const state = { renderer: 'awake', activity: 'idle', redraws: 0, columns: workerData.columns, rows: workerData.rows };
+const state = {
+  renderer: 'starting',
+  activity: 'idle',
+  redraws: 0,
+  columns: workerData.columns,
+  rows: workerData.rows,
+};
 const size = () => `size ${state.columns}x${state.rows}`;
 const say = line => process.stdout.write(`${line}\r\n`);
 process.cwd = () => workerData.cwd;
@@ -29,6 +35,22 @@ const claim = (file, attach, keep = false) =>
     verdicts.set(serial, resolve);
     parentPort.postMessage({ type: 'claim', claim: { serial, file, attach, keep } });
   });
+
+// The answer to lightd's idle probe: `working` makes the session busy until `done`, and a session with no
+// transcript yet has no file to reopen from.
+let received = 0;
+const relocation = request =>
+  state.working
+    ? { idle: false, busy: 'a turn is running' }
+    : !fs.existsSync(transcript)
+      ? { idle: false, busy: 'the session has no file to resume' }
+      : request?.commit && request.sent !== received
+        ? { idle: false, busy: 'input is on its way' }
+        : {
+            idle: true,
+            committed: Boolean(request?.commit),
+            resume: { session: transcript, args: [...args, '--session', transcript] },
+          };
 
 parentPort.on('message', message => {
   if (message.type === 'resize') {
@@ -56,17 +78,40 @@ parentPort.on('message', message => {
     state.renderer = 'awake';
     say('[woke]');
   }
+  const answer =
+    op === 'relocate'
+      ? process.env.STUB_NO_RELOCATE
+        ? { ok: false, reason: 'unknown op relocate' }
+        : relocation(request)
+      : {};
   const reply = () =>
     parentPort.postMessage({
       type: 'reply',
       id: message.id,
-      reply: { ok: true, renderer: state.renderer, activity: state.activity, reason: `stub ${op}`, woke: state.woke },
+      reply: {
+        ok: true,
+        renderer: state.renderer,
+        activity: state.activity,
+        reason: `stub ${op}`,
+        woke: state.woke,
+        ...answer,
+      },
     });
   if (op === 'status' && process.env.STUB_STATUS_DELAY_MS) setTimeout(reply, Number(process.env.STUB_STATUS_DELAY_MS));
   else reply();
-  if (op === 'quit' && !process.env.STUB_IGNORE_QUIT) setImmediate(() => process.exit(0));
+  if (answer.committed) parentPort.postMessage({ type: 'relocated', resume: answer.resume });
+  if ((op === 'quit' && !process.env.STUB_IGNORE_QUIT) || answer.committed)
+    setTimeout(() => process.exit(0), Number(process.env.STUB_QUIT_DELAY_MS ?? 0));
 });
 
+// `FILE.fail` holds how many more opens of FILE end at once, as a host that cannot open a session does.
+const poison = `${transcript}.fail`;
+if (flag !== -1 && fs.existsSync(poison)) {
+  const left = Number(fs.readFileSync(poison, 'utf8') || 1) - 1;
+  if (left > 0) fs.writeFileSync(poison, String(left));
+  else fs.unlinkSync(poison);
+  process.exit(2);
+}
 if (flag !== -1 && (await claim(transcript, true))) process.exit(0);
 // STUB_WARNING=text is a warning, as when Light cannot watch Pi's loads.
 if (process.env.STUB_WARNING) parentPort.postMessage({ type: 'warning', message: process.env.STUB_WARNING });
@@ -75,11 +120,17 @@ if (process.env.STUB_WARNING) parentPort.postMessage({ type: 'warning', message:
 const loads = process.env.STUB_PROGRESS?.split(',') ?? [];
 for (const [i, name] of loads.entries()) parentPort.postMessage({ type: 'progress', index: i + 1, name });
 if (!loads.length) say(`ready ${size()} argv=${JSON.stringify(argv)}`);
+if (process.env.LIGHT_HOST_NOTICE) say(`notice ${process.env.LIGHT_HOST_NOTICE}`);
+if (flag !== -1 && fs.existsSync(`${transcript}.crash`)) {
+  fs.unlinkSync(`${transcript}.crash`);
+  setTimeout(() => process.exit(2), 200);
+} else state.renderer = 'awake';
 if (fs.existsSync(transcript))
   say(`history ${JSON.stringify(fs.readFileSync(transcript, 'utf8').split('\n').filter(Boolean))}`);
 
 let line = '';
 process.stdin.on('data', chunk => {
+  received += Buffer.byteLength(chunk);
   for (const char of chunk.toString('utf8')) {
     if (char !== '\r' && char !== '\n') {
       line += char;
@@ -107,7 +158,9 @@ process.stdin.on('data', chunk => {
         ),
       );
       say(`env ${JSON.stringify({ env, cwd: process.cwd() })}`);
-    } else if (command === 'draw') setTimeout(() => say('[draw]'), Number(arg));
+    } else if (command === 'working') state.working = true;
+    else if (command === 'done') state.working = false;
+    else if (command === 'draw') setTimeout(() => say('[draw]'), Number(arg));
     else if (command === 'selfwake')
       setTimeout(() => {
         if (state.renderer !== 'napped') return;

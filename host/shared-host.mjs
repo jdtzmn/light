@@ -650,6 +650,11 @@ function spawnSession({ session: id, args = [], cwd, env = hostEnv, columns = 80
     warn: message => logEvery(message, `session ${state.id}: ${message}`),
     // Asks to move to its own process, as harm does; for session programs with their own reasons (the broker tests').
     move: message => demote(state, String(message)),
+    // As the controller's commit does, for session programs that answer lightd's relocate themselves.
+    relocated: resume => {
+      state.leaving = state.announced;
+      state.relocated = resume;
+    },
     restart: message => restart(state, 'a session program asked', String(message)),
     // Shown once the session draws: why lightd reopened it here (src/broker.rs, relocate).
     notice: env.LIGHT_HOST_NOTICE,
@@ -726,12 +731,21 @@ function attach(state, socket) {
 
 async function forward(state, op, request = { op }) {
   shardCollector.touch();
-  if (state.cutting) return { ok: false, renderer: 'exited', activity: 'idle', reason: 'it is being cut off' };
+  if (state.cutting)
+    return { ok: false, gone: true, renderer: 'exited', activity: 'idle', reason: 'it is being cut off' };
   try {
     const reply = await als.run(state, () => guarded(() => state.handle.dispatch(op, request)));
-    return state.blocked ? { ...reply, blocked: state.blocked } : reply;
+    // A committed answer is the one that must stay small (lightd takes a too-large one as "did not quit"), so it
+    // is not given more fields after it was measured.
+    return state.blocked && !reply.committed ? { ...reply, blocked: state.blocked } : reply;
   } catch (error) {
-    return { ok: false, renderer: 'exited', activity: 'idle', reason: error.message };
+    return {
+      ok: false,
+      renderer: 'exited',
+      activity: 'idle',
+      reason: error.message,
+      ...(state.relocated && { gone: true }),
+    };
   }
 }
 
@@ -784,7 +798,13 @@ function finish(state, code, reason = state.endReason) {
     // Before the exit report, so lightd knows not to place the next session here by the time it hears of this one.
     retireIfDue();
     state.client?.end();
-    const report = { ok: true, exitCode: code, ...(reason && { reason }), ...(state.leaving && { moved: true }) };
+    const report = {
+      ok: true,
+      exitCode: code,
+      ...(reason && { reason }),
+      ...(state.leaving && { moved: true }),
+      ...(state.relocated && { relocated: state.relocated }),
+    };
     for (const socket of state.waiters) socket.end(`${JSON.stringify(report)}\n`);
     state.resolveDone(code);
   });
@@ -815,7 +835,7 @@ async function handle(request, socket) {
       retiring,
     };
   const state = sessions.get(request.session);
-  if (!state) return { ok: false, renderer: 'exited', activity: 'idle', reason: 'unknown session' };
+  if (!state) return { ok: false, gone: true, renderer: 'exited', activity: 'idle', reason: 'unknown session' };
   if (state.announced && (request.op === 'quit' || request.op === 'kill')) state.leaving = true;
   switch (request.op) {
     case 'attach':

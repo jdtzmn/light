@@ -42,6 +42,12 @@ export function wrapRenderRequests(ui, before) {
   }
 }
 
+// At most `max` code points (never half a surrogate pair, which serde_json would reject), with an ellipsis if cut.
+export function clip(text, max) {
+  const points = Array.from(text);
+  return points.length > max ? `${points.slice(0, max).join('')}…` : text;
+}
+
 export class HostController {
   renderer = 'starting';
   serial = Promise.resolve();
@@ -149,6 +155,7 @@ export class HostController {
     // Pi draws nothing while its renderer is stopped, silently; a request to draw is what asks a napped pane to wake.
     // The mode swaps its renderer when it switches between fullscreen and inline, so watch each as it is mounted.
     this.watchRenderer();
+    this.watchSubmits(mode.session);
     const mount = mode.mountInteractiveTui.bind(mode);
     mode.mountInteractiveTui = (...args) => {
       const result = mount(...args);
@@ -341,10 +348,21 @@ export class HostController {
     watch.stdin.off('pause', watch.resume);
   }
 
+  drawing = false;
+
   watchRenderer() {
     const ui = this.mode.renderer;
     if (!ui || this.watched.has(ui)) return;
     this.watched.add(ui);
+    // From here the terminal answers keys and queries: lightd lifts its hold on a moved session's input and its
+    // replies, so a dialog in session_start can be answered, before init ends.
+    if (typeof ui.start === 'function') {
+      const start = ui.start.bind(ui);
+      ui.start = (...args) => {
+        this.drawing = true;
+        return start(...args);
+      };
+    }
     wrapRenderRequests(ui, () => {
       if (!this.statusOnly) this.wakeFor('render');
       // A dialog opening or closing asks to draw.
@@ -373,6 +391,108 @@ export class HostController {
   busy() {
     const { turn, tools, background } = busyState(this);
     return turn || tools > 0 || background > 0;
+  }
+
+  // Bytes of stdin Pi has read since it started, which lightd compares with what it wrote to decide that nothing it
+  // sent is still on its way (see `relocation`). `count` wraps the stream whose 'data' events Pi's input comes from.
+  inputBytes = 0;
+  count(stdin) {
+    this.stdin = stdin;
+    // At the push, before a stream's decoder (pi-tui sets utf8) turns a character split between reads into one string.
+    const push = stdin.push;
+    stdin.push = function (chunk, ...rest) {
+      if (chunk != null) self.inputBytes += typeof chunk === 'string' ? Buffer.byteLength(chunk) : chunk.length;
+      return push.call(this, chunk, ...rest);
+    };
+    const self = this;
+  }
+
+  // Why the session is not between turns, or undefined when it is. The agent's own work is `busy()`; what is added
+  // is what ending the session would lose or change: a dialog, an extension's editor, a draft, and a tree position
+  // that is only in memory. Moving the session to another host (src/relocate.rs) and demoting it
+  // (host/shared-host.mjs) both wait for this.
+  notBetweenTurns() {
+    const mode = this.mode;
+    const session = mode?.session;
+    if (this.renderer === 'starting' || !session) return 'the session is starting';
+    if (this.quitting) return 'the session is quitting';
+    this.watchSubmits(session);
+    const { activity } = this.status();
+    if (!['idle', 'error'].includes(activity)) return `the session is ${activity}`;
+    if (this.busy()) return 'a turn is running';
+    // Pi's external editor (Ctrl-G) stops its terminal and hands it to $EDITOR, with an empty prompt behind it. (A napped
+    // session has released the terminal itself, and is not in that state.)
+    if (this.renderer === 'awake' && mode.ui.ownsTerminal === false) return 'the terminal is in use by another program';
+    if (mode.ui.hasOverlay() || mode.ui.getFocusedComponent() !== mode.editor) return 'a dialog is open';
+    if (mode.editor !== mode.defaultEditor) return 'an extension has replaced the editor';
+    if (mode.editor.getText() !== '') return 'a draft is unsent';
+    // A prompt on its way to the agent is not yet a turn: an extension command, an input hook, a token refresh, a
+    // message queued until the agent settles.
+    if (
+      session._promptPreflightCount > 0 ||
+      session._isEmittingAgentSettled ||
+      session._deferredSettledActions?.length > 0 ||
+      this.submitting > 0
+    )
+      return 'a message is being sent';
+    // Keys pi-tui has read but not yet delivered: half a bracketed paste, a lone escape waiting for its sequel.
+    const keys = mode.ui.terminal?.stdinBuffer;
+    if (keys && (keys.pasteMode || keys.getBuffer?.().length > 0 || keys.buffer?.length > 0))
+      return 'input is half read';
+    // Pi keeps the branch the user is on only in memory: a reopened session starts at the last entry.
+    const manager = this.mode.sessionManager;
+    if ((manager.getLeafId() ?? null) !== (manager.getEntries().at(-1)?.id ?? null))
+      return 'the tree is on an earlier entry';
+    return undefined;
+  }
+
+  // lightd's `relocate` request (src/relocate.rs, Probe): whether the session can be ended now and opened again from
+  // its file, and with what (`relaunch(file, model, thinkingLevel)` is set by the host). With `commit` and `sent`, the
+  // bytes lightd has written to the session's stdin, it also ends the session in this same step if nothing it sent is
+  // still unread: the check and the quit cannot be separated by a keystroke or an extension's message.
+  relocation(request = {}) {
+    const reply = this.relocationReply(request);
+    // lightd reads 4096 bytes of an answer at most, and a longer reason is no use to anyone.
+    for (const key of ['busy', 'reason']) if (typeof reply[key] === 'string') reply[key] = clip(reply[key], 300);
+    return reply;
+  }
+
+  relocationReply(request) {
+    // A repeated commit (lightd asks again when it heard nothing) is answered the same: the session has already quit.
+    if (request.commit && this.relocated)
+      return { ok: true, idle: true, committed: true, ...this.smallReply(this.relocated) };
+    const busy = this.notBetweenTurns();
+    if (busy) return { ...this.status(), idle: false, busy };
+    const file = this.mode.sessionManager.getSessionFile();
+    if (!file || !this.relaunch) return { ...this.status(), idle: false, busy: 'the session has no file to resume' };
+    const { model, thinkingLevel } = this.mode.session;
+    const resume = { session: file, args: this.relaunch(file, model, thinkingLevel) };
+    if (!request.commit) return { ...this.status(), idle: true, resume, input: this.inputBytes };
+    if (request.sent !== this.inputBytes)
+      return {
+        ok: true,
+        idle: false,
+        busy: 'input is on its way',
+        input: this.inputBytes,
+        // Whether Pi is reading its stdin at all: lightd takes a count that stays behind as final only if so.
+        flowing: this.stdin?.isPaused?.() !== true && this.stdin?.readableFlowing !== false,
+      };
+    // The reply is small, and whether it arrives at all does not matter: the host's exit says how to reopen it too
+    // (`relocated`), and lightd takes that as the answer when the reply is lost, late or too big for its limit.
+    this.relocated = resume;
+    this.onCommit?.(resume);
+    this.emit({ relocated: resume });
+    this.quit();
+    return { ok: true, idle: true, committed: true, ...this.smallReply(resume) };
+  }
+
+  // lightd reads at most 4096 bytes of an answer: a resume that may not fit is left to the host's exit, which carries it.
+  // The whole committed answer is measured, not only the resume. Invariant: lightd treats an answer over its limit as
+  // "did not quit", so a committed answer must never be that large (it leaves the resume out and lightd gets it from
+  // the exit).
+  smallReply(resume) {
+    const reply = { ok: true, idle: true, committed: true, resume };
+    return Buffer.byteLength(`${JSON.stringify(reply)}\n`) < 3500 ? { resume } : {};
   }
 
   // Pi is about to load the extension at file; only the start's loads are progress, not a /reload.
@@ -422,6 +542,7 @@ export class HostController {
     return {
       ok: true,
       renderer: quitting ? 'stopped' : this.renderer,
+      ...(this.drawing ? { drawing: true } : {}),
       activity,
       ...(reason ? { reason } : {}),
       ...(this.woke ? { woke: this.woke } : {}),
@@ -684,6 +805,8 @@ export class HostController {
           if (this.busy() || this.status().activity === 'working') return this.refuse('agent is working');
           return this.nap();
         }
+        case 'relocate':
+          return this.relocation(request);
         case 'wake':
         case 'focus':
           return this.wake(request.woke);

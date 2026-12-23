@@ -41,7 +41,7 @@ To use `dedicated` hosts instead, set `host.model` in `~/.config/light/config.js
 ```
 
 or set `LIGHT_HOST_MODEL=dedicated` in the environment of the `light` that starts `lightd`. A running `lightd` keeps
-its model until it exits or until `light reload`, which applies to new sessions only. `light` warns when the model it
+its model until it exits or until `light reload`, which moves running sessions to the new model when they are idle (see [Reloading](configuration.md#reloading)). `light` warns when the model it
 wants differs from the running `lightd`'s, so after upgrading from a release that ran `dedicated` hosts by default you
 see that warning until the old `lightd` exits after its last session.
 

@@ -406,6 +406,13 @@ fn checked_path(path: &Path, executable: bool) -> io::Result<PathBuf> {
     Ok(path)
 }
 
+/// The session file and the arguments that reopen it.
+#[derive(Clone, Deserialize)]
+pub(super) struct Resume {
+    pub session: String,
+    pub args: Vec<String>,
+}
+
 #[derive(Clone, Deserialize)]
 pub(super) struct Report {
     pub ok: bool,
@@ -413,7 +420,31 @@ pub(super) struct Report {
     pub renderer: String,
     #[serde(default)]
     pub activity: String,
+    /// Pi has started its terminal (before it has finished starting up).
+    #[serde(default)]
+    pub drawing: bool,
     pub reason: Option<String>,
+    /// The answer to a `relocate` probe: the session is at an idle point and `resume` reopens it.
+    #[serde(default)]
+    pub idle: bool,
+    /// With `idle`: the host also quit the session, in the same step, as the request asked.
+    #[serde(default)]
+    pub committed: bool,
+    /// The host process says the session is gone (not that it refused): it may have quit for a move.
+    #[serde(default)]
+    pub gone: bool,
+    /// The bytes of input the host has read (with `busy` "input is on its way", to compare with what lightd sent).
+    #[serde(default)]
+    pub input: Option<u64>,
+    /// Whether Pi is reading its stdin (with "input is on its way"): a count that stays behind while it is not is no
+    /// sign that a byte was eaten.
+    #[serde(default)]
+    pub flowing: bool,
+    /// Why the session is not at an idle point yet.
+    #[serde(default)]
+    pub busy: Option<String>,
+    #[serde(default)]
+    pub resume: Option<Resume>,
     /// Why a napped host woke itself, while it stays awake from that wake: Pi asked to draw (`agent`, `dialog`,
     /// `notice`, `widget` or `render`; the last two with nothing else behind them are the extensions that tick).
     pub woke: Option<String>,
@@ -462,10 +493,12 @@ impl Control {
         request
     }
 
-    pub fn request(&self, op: &str) -> io::Result<Receiver<io::Result<Report>>> {
+    /// A request that carries more than its op: `extra`'s fields.
+    pub fn request_with(&self, op: &str, mut extra: Value) -> io::Result<Receiver<io::Result<Report>>> {
+        extra["op"] = json!(op);
         let (sender, receiver) = mpsc::sync_channel(1);
         self.requests
-            .send((self.body(json!({"op": op})), Some(sender)))
+            .send((self.body(extra), Some(sender)))
             .map_err(|_| io::Error::other("host control stopped"))?;
         Ok(receiver)
     }
@@ -587,6 +620,8 @@ pub(super) struct Events {
     pub activity: Receiver<Update>,
     /// Reasons the host gave for its exit (`{"end": reason}`), before it exits.
     pub ends: Receiver<String>,
+    /// How to reopen the session, said when a relocation's commit made the host quit (`{"relocated": {...}}`).
+    pub relocated: Receiver<Resume>,
     /// Disconnected once the events thread has read everything the host wrote before it exited.
     pub done: Receiver<()>,
     _session: Sender<()>,
@@ -599,6 +634,7 @@ pub(super) fn events(path: PathBuf) -> io::Result<Events> {
     let (updates, fed) = mpsc::channel();
     let (steps, progress) = mpsc::channel();
     let (ends, end_reasons) = mpsc::channel();
+    let (said, relocated) = mpsc::channel();
     let (done, events_done) = mpsc::channel::<()>();
     let (session, ended) = mpsc::channel::<()>();
     thread::Builder::new().name("light-host-events".into()).spawn(move || {
@@ -645,6 +681,9 @@ pub(super) fn events(path: PathBuf) -> io::Result<Events> {
                 // Only a client watching the start wants these.
                 let _ = steps.send(step);
             }
+            if let Some(resume) = resume(&line["relocated"]) {
+                let _ = said.send(resume);
+            }
             if let Some(reason) = line["end"].as_str() {
                 let _ = ends.send(reason.to_owned());
             }
@@ -660,6 +699,7 @@ pub(super) fn events(path: PathBuf) -> io::Result<Events> {
         claims,
         activity: fed,
         ends: end_reasons,
+        relocated,
         done: events_done,
         _session: session,
     })
@@ -728,6 +768,11 @@ pub(super) fn timed_out(error: io::Error) -> io::Error {
     } else {
         error
     }
+}
+
+/// The `resume` a host reports, from the `relocated` of its exit or events line.
+pub(super) fn resume(value: &Value) -> Option<Resume> {
+    serde_json::from_value(value.clone()).ok()
 }
 
 #[cfg(test)]
