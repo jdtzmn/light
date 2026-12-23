@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { createSandbox, eventually } from '../../tests/harness/sandbox.mjs';
 import { has, typeAndSubmit } from './helpers.mjs';
 import { startSharedHost } from './shared-helpers.mjs';
 import { clip, HostController } from '../controller.mjs';
+
+const replaceEditor = fileURLToPath(new URL('./fixtures/replace-editor.mjs', import.meta.url));
 
 // The `relocate` control op (HostController.relocation in host/controller.mjs): lightd asks whether a session is
 // between turns and, if so, how to resume it (src/relocate.rs, Probe).
@@ -128,6 +131,45 @@ test('relocate: a session whose terminal is with an external editor is not an id
     return r.idle === false && r;
   });
   assert.equal(edit.busy, 'the terminal is in use by another program');
+});
+
+// pi-zentui and pi-image-view put an editor of their own in Pi's place: the session is still at an idle point with
+// nothing typed in it, and what is typed there is a draft as it is in Pi's editor.
+test('relocate: a session whose editor an extension replaced is idle with nothing typed in that editor', {
+  timeout: 90000,
+}, async t => {
+  const sandbox = createSandbox();
+  t.after(() => sandbox.dispose());
+  const host = await startSharedHost();
+  t.after(() => host.dispose());
+  const slot = sandbox.session('a');
+  const tty = await host.spawn('a', { ...slot, args: [...slot.args, '--extension', replaceEditor] });
+  t.after(() => tty.dispose());
+  await tty.waitForScreen('editor replaced', screen => has(screen, 'EDITOR-REPLACED'), { ms: 20000 });
+  const idle = await eventually('idle', async () => (await tty.request('relocate')).idle || undefined, { ms: 20000 });
+  assert.equal(idle, true);
+
+  tty.write('draft');
+  await tty.waitForScreen('draft typed', screen => has(screen, 'draft'));
+  assert.equal((await tty.request('relocate')).busy, 'a draft is unsent');
+  tty.write('\x15');
+  assert.equal(await eventually('idle again', async () => (await tty.request('relocate')).idle || undefined), true);
+});
+
+test('relocate: an editor whose text cannot be read is never taken for an empty one', () => {
+  const draft = editor => HostController.prototype.draft(editor);
+  assert.equal(draft({ getText: () => '' }), '');
+  assert.equal(draft({ getText: () => 'typed' }), 'typed');
+  assert.equal(
+    draft({
+      getText() {
+        throw new Error('broken');
+      },
+    }),
+    undefined,
+  );
+  assert.equal(draft({ getText: () => 7 }), undefined);
+  assert.equal(draft({}), undefined);
 });
 
 test('relocate: a long reason is cut by code point, so the reply is valid JSON', () => {
