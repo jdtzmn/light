@@ -6,8 +6,7 @@
 //            earlier wrap's), context what the owner passes to installWraps().
 //   methods(prototype)  the names wrapped, for a patch that wraps several alike (default: the one target names)
 // Keep a wrap thin: what Pi's method should do differently, calling back into its owner through context for the rest.
-import fs from 'node:fs';
-import { parseRef, refFileUrl, refTextAt } from './fingerprint.mjs';
+import { parseRef, verifyRef } from './fingerprint.mjs';
 import { Patch } from './patch.mjs';
 
 export class WrapPatch extends Patch {
@@ -42,9 +41,6 @@ export class WrapPatch extends Patch {
 
   // The target must still be declared where the ref says: Pi's installed source, not a class at runtime.
   verify(dist) {
-    const file = refFileUrl(this.target, dist);
-    if (!fs.existsSync(new URL(file))) return { file, error: 'the file is missing' };
-    const { owner, name } = parseRef(this.target);
-    return { file, error: refTextAt(this.target, file) === undefined ? `${owner} declares no ${name}` : undefined };
+    return verifyRef(this.target, dist);
   }
 }

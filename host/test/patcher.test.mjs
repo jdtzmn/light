@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import {
+  CopyPatch,
   installPatches,
   installWraps,
   Patch,
@@ -159,6 +160,28 @@ test('verifyPatches checks what each patch depends on', () => {
       { ref: 'x.js#gone', declared: 'a1b2c3d4e5f6', found: undefined },
     ]);
     assert.deepEqual(verifyPatches([patch()], url)[0].dependencies, []);
+  } finally {
+    fs.rmSync(dist, { recursive: true, force: true });
+  }
+});
+
+test('a copy of part of a Pi function is reviewed when that function changes, and fails when it is gone', () => {
+  const dist = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'light-pi-patches-')));
+  try {
+    fs.writeFileSync(path.join(dist, 'x.js'), source);
+    const url = `${pathToFileURL(dist).href}/`;
+    const found = fingerprint('function answer() {\n  return 1;\n}');
+    const copy = fields =>
+      new CopyPatch({ name: 'answered', owner: 'host/x.mjs', why: 'a test', target: 'x.js#answer', ...fields });
+    assert.deepEqual(verifyPatches([copy({ fingerprint: found })], url)[0].dependencies, [
+      { ref: 'x.js#answer', declared: found, found },
+    ]);
+    const [changed] = verifyPatches([copy({ fingerprint: 'a1b2c3d4e5f6' })], url);
+    assert.equal(changed.error, undefined);
+    assert.deepEqual(changed.dependencies, [{ ref: 'x.js#answer', declared: 'a1b2c3d4e5f6', found }]);
+    const [gone] = verifyPatches([copy({ target: 'x.js#asked', fingerprint: found })], url);
+    assert.equal(gone.error, 'x.js declares no asked');
+    assert.throws(() => verifyPatches([copy({})], url), /does not declare fingerprint/);
   } finally {
     fs.rmSync(dist, { recursive: true, force: true });
   }
