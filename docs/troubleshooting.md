@@ -17,8 +17,10 @@ the other sessions (a loop inside Light's own code, say), it leaves the session 
 - **A session that keeps freezing its neighbours moves to its own process.** That's one whose extension freezes other
   sessions for 20 session-seconds within a minute, or keeps the host busy for 15 s at once. It moves after its turn,
   or, if it's stuck for 15 s, Light cuts the turn off first. The session resumes from its file in the same terminal
-  with a notice saying why, and `light ls --json` gives it a `moved` field with the same text. A session whose
-  extension hangs for a minute while loading ends instead, since it would hang again wherever it reopened.
+  with a notice saying why, and `light ls --json` gives it a `moved` field with the same text. After 10 minutes idle
+  it moves back to a shared host the same way, and the `moved` field goes; if it freezes its neighbours again, it
+  moves out again. A session whose extension hangs for a minute while loading ends instead, since it would hang again
+  wherever it reopened.
 - **A session left waiting on cut-off work restarts** in another shared host. The host it left takes no new sessions
   and exits after its last one.
 - **A host that holds too much memory retires.** A shared host keeps whatever a closed session's extensions leave

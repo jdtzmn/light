@@ -2712,6 +2712,107 @@ fn shared_session_moves_to_its_own_process_when_its_host_asks() {
     assert!(alive(shard));
 }
 
+/// A moved session in lightd with `idle_ms` as its move-back idle period, with history, in its own process: the
+/// connection, its id, the shard it left and its own host.
+fn moved_session(idle_ms: &str) -> (Daemon, Conn, String, u64, u64) {
+    let daemon = Daemon::start_with("shared", &[("LIGHT_TEST_MOVE_BACK_IDLE_MS", idle_ms)]);
+    let (mut conn, id, shard) = daemon.create(&[], sessions_env(&daemon), 80, 24);
+    conn.input("remember\r");
+    conn.output_until(b"echo:remember");
+    conn.input("move testing\r");
+    let own = grant_of(&mut conn, &id);
+    assert!(own != shard && alive(own));
+    conn.output_until(br#"history ["remember"]"#);
+    (daemon, conn, id, shard, own)
+}
+
+/// A session its shared host moved to its own process goes back to a shared host once it has been idle, with its
+/// history and terminal, says why, and no longer shows as moved; its own process ends.
+#[test]
+fn a_moved_session_moves_back_to_a_shared_host_when_idle() {
+    let (daemon, mut conn, id, _, own) = moved_session("600");
+    let entry = find(&daemon.list(), &id).unwrap().clone();
+    assert_eq!(entry["model"], "dedicated", "{entry}");
+
+    let back = grant_of(&mut conn, &id);
+    assert_ne!(back, own);
+    let output = String::from_utf8_lossy(&conn.output_until(br#"history ["remember"]"#)).into_owned();
+    assert!(
+        output.contains("notice moved to a new host (back to a shared host after"),
+        "{output}"
+    );
+    // It shows as moved until the shared host has it up.
+    until("moved cleared", || {
+        find(&daemon.list(), &id).unwrap().get("moved").is_none()
+    });
+    let entry = find(&daemon.list(), &id).unwrap().clone();
+    assert_eq!(
+        (&entry["model"], &entry["hostPid"]),
+        (&json!("shared"), &json!(back)),
+        "{entry}"
+    );
+    until("its own process ended", || !alive(own));
+    conn.input("again\r");
+    conn.output_until(b"echo:again");
+    // Back in a shard, it stays there.
+    std::thread::sleep(Duration::from_millis(2000));
+    assert_eq!(find(&daemon.list(), &id).unwrap()["hostPid"], back);
+}
+
+/// A moved session someone keeps typing into is not idle, so it stays in its own process; it moves back once quiet.
+#[test]
+fn a_moved_session_in_use_stays_in_its_own_process() {
+    let (daemon, mut conn, id, _, own) = moved_session("1500");
+    for line in 0..12 {
+        conn.input(&format!("line{line}\r"));
+        conn.output_until(format!("echo:line{line}").as_bytes());
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let entry = find(&daemon.list(), &id).unwrap().clone();
+    assert_eq!(
+        (&entry["model"], &entry["hostPid"]),
+        (&json!("dedicated"), &json!(own)),
+        "{entry}"
+    );
+
+    let back = grant_of(&mut conn, &id);
+    assert_ne!(back, own);
+    assert_eq!(model_of(&daemon, &id), "shared");
+}
+
+/// A moved session in a turn stays in its own process until the turn ends.
+#[test]
+fn a_moved_session_in_a_turn_moves_back_only_when_it_ends() {
+    let (daemon, mut conn, id, _, own) = moved_session("300");
+    conn.input("working\r");
+    std::thread::sleep(Duration::from_millis(2500));
+    let entry = find(&daemon.list(), &id).unwrap().clone();
+    assert_eq!(
+        (&entry["model"], &entry["hostPid"]),
+        (&json!("dedicated"), &json!(own)),
+        "{entry}"
+    );
+
+    conn.input("done\r");
+    let back = grant_of(&mut conn, &id);
+    assert_ne!(back, own);
+    conn.output_until(br#"history ["remember"]"#);
+    assert_eq!(model_of(&daemon, &id), "shared");
+}
+
+/// Under the dedicated model every session has its own process, so a moved one has nowhere better to go.
+#[test]
+fn a_moved_session_stays_put_when_lightd_no_longer_shares_hosts() {
+    let (mut daemon, mut conn, id, _, own) = moved_session("300");
+    daemon.reload("dedicated", 5, None);
+    std::thread::sleep(Duration::from_millis(2000));
+    let entry = find(&daemon.list(), &id).unwrap().clone();
+    assert_eq!(&entry["hostPid"], &json!(own), "{entry}");
+    assert!(entry["moved"].is_string(), "{entry}");
+    conn.input("still\r");
+    conn.output_until(b"echo:still");
+}
+
 /// A session its shared host restarts (it lost work it was waiting on) reopens from its session file in another shared
 /// host, which takes it and later sessions; the old host retires, and its other sessions run on in it untouched.
 #[test]

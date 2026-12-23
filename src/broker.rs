@@ -780,6 +780,9 @@ struct Session {
     moving: Option<Move>,
     /// Why it was moved, once it runs in its own process.
     moved: Option<String>,
+    /// When move-back last asked to take it back to a shared host (policy.rs): it asks again no sooner than its idle
+    /// period later, so a move that fails or is withdrawn is not retried at once.
+    moved_back_asked: Option<Instant>,
     /// A move to another host that waits for the session's idle point, or is under way (src/relocate.rs).
     relocation: Option<crate::relocate::Relocation>,
     /// Where the session ran when its relocation began, which a failed one returns it to.
@@ -1058,6 +1061,8 @@ struct Broker {
     exhausted: bool,
     fail_when: Option<PathBuf>,
     nap: NapPolicy,
+    /// How long a session moved to its own process stays idle before it moves back to a shared host (policy.rs).
+    move_back_idle: Duration,
     /// lightd's log when it is lightd's stderr (a daemon `light` started), for capping its size (cap_log).
     log: Option<PathBuf>,
     log_check: Instant,
@@ -1145,6 +1150,8 @@ pub fn run() -> io::Result<()> {
         // Test-only: a lightd that fails on request, to cover how it ends when the event loop returns an error.
         fail_when: std::env::var_os("LIGHT_TEST_FAIL_WHEN_EXISTS").map(PathBuf::from),
         nap: NapPolicy::from_env(),
+        move_back_idle: env_number("LIGHT_TEST_MOVE_BACK_IDLE_MS")
+            .map_or(policy::MOVE_BACK_IDLE, Duration::from_millis),
         log,
         log_check: Instant::now(),
         // Test-only overrides, so a test need not write megabytes or wait half a minute.
@@ -1656,6 +1663,7 @@ impl Broker {
                 auto_nap: AutoNap::new(self.nap, Instant::now()),
                 moving: None,
                 moved: None,
+                moved_back_asked: None,
                 relocation: None,
                 origin: None,
                 input_sent: 0,
@@ -2220,6 +2228,7 @@ impl Broker {
         }
         self.retire();
         self.start_shards();
+        self.move_back();
         self.probe_relocations();
         self.answered();
         for Waiting { slot, claim, until } in std::mem::take(&mut self.waiting) {
