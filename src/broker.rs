@@ -258,6 +258,8 @@ struct AutoNap {
     strays: u32,
     /// Not before this, after the host deferred or refused a nap.
     retry_at: Option<Instant>,
+    /// The session moved to a host that has not spoken yet: what it draws as it opens is not news.
+    awaiting_host: bool,
 }
 
 impl AutoNap {
@@ -268,6 +270,7 @@ impl AutoNap {
             rearmed_at: now,
             strays: 0,
             retry_at: None,
+            awaiting_host: false,
         }
     }
 
@@ -306,6 +309,7 @@ impl AutoNap {
     /// The user typed, or came back to the pane: whatever the host was drawing, it is wanted.
     fn typed(&mut self, now: Instant) {
         self.strays = 0;
+        self.awaiting_host = false;
         self.activity.apply(now, Event::Input);
         self.reset(now);
     }
@@ -314,18 +318,27 @@ impl AutoNap {
     /// for the whole turn, so a silent tool call still counts; the host refuses a nap while the agent is busy besides
     /// (an extension's static working indicator stops that redraw). A redraw that shows nothing new does not count.
     fn output(&mut self, now: Instant, bytes: &[u8]) {
+        if self.awaiting_host {
+            // The new host's first draw is no activity, but a host that never speaks must still be read: bytes keep
+            // the screen classifier in step, and `reported` ends the wait for a host that says nothing.
+            self.activity.screen_only(bytes);
+            return;
+        }
         self.activity.output(now, bytes);
     }
 
     /// The host says what the session is doing: from now on its output is not read, and a turn, a tool or a dialog
     /// keeps it from napping however quiet the terminal.
     fn hosted(&mut self, now: Instant, update: Update) {
+        self.awaiting_host = false;
         self.activity.apply(now, Event::Host(update));
     }
 
     /// A report from the host. One with its state is taken as the latest news; one without, when it was asked for
     /// after a gap, means the host says nothing of the sort, and the session's output is read again.
     fn reported(&mut self, now: Instant, update: Option<Update>) {
+        // An answer from the new host: it feeds the session (and said so in `update`), or it does not.
+        self.awaiting_host = false;
         if update.is_some() || self.activity.needs_resync() {
             self.activity.apply(now, Event::Synced(update));
         }
@@ -339,6 +352,15 @@ impl AutoNap {
     /// The host was replaced; the new one may not say what the session does.
     fn restarted(&mut self, now: Instant) {
         self.activity.apply(now, Event::Restarted);
+        self.rearmed_at = now;
+        self.retry_at = None;
+    }
+
+    /// The session moved to another host: its last activity and error stand until the new host speaks, and what the
+    /// new host draws as it opens is ignored until then.
+    fn moved(&mut self, now: Instant) {
+        self.activity.apply(now, Event::Moved);
+        self.awaiting_host = true;
         self.rearmed_at = now;
         self.retry_at = None;
     }
@@ -361,6 +383,25 @@ mod auto_nap_tests {
         quiet: Duration::from_secs(60),
         retry: Duration::from_secs(5),
     };
+
+    #[test]
+    fn a_moved_session_ignores_the_new_hosts_first_draw_and_keeps_its_error_until_it_speaks() {
+        let start = Instant::now();
+        let second = |n| start + Duration::from_secs(n);
+        let mut auto = AutoNap::new(POLICY, second(0));
+        auto.hosted(second(1), update(1, false));
+        auto.moved(second(10));
+        let quiet_after_move = auto.activity.quiet_for(second(20));
+        auto.output(second(15), b"opening the session\r\n");
+        assert_eq!(
+            auto.activity.quiet_for(second(20)),
+            quiet_after_move,
+            "the first draw is not news"
+        );
+        auto.hosted(second(16), update(1, false));
+        auto.output(second(17), b"x");
+        assert!(!auto.activity.errored());
+    }
 
     #[test]
     fn a_session_naps_once_it_has_been_quiet_for_the_quiet_period() {
@@ -2748,7 +2789,8 @@ impl Broker {
         session.host_model = model;
         session.pty_closed = false;
         // What was typed while a session moved is for the host it moves to.
-        if !session.relocating() {
+        let moving = session.relocating();
+        if !moving {
             session.input.clear();
         }
         session.input_sent = 0;
@@ -2772,8 +2814,13 @@ impl Broker {
             busy: None,
             resume: None,
         };
-        // The new host may be one that does not say what the session does.
-        session.auto_nap.restarted(Instant::now());
+        // The new host may be one that does not say what the session does. A move keeps the session's last activity;
+        // a host that died starts the quiet period over.
+        if moving {
+            session.auto_nap.moved(Instant::now());
+        } else {
+            session.auto_nap.restarted(Instant::now());
+        }
         session.reported = Instant::now();
         let work = session.work.take();
         // A question to the old host died with it, and the new host has not been asked: the move waits again.

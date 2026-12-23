@@ -254,6 +254,8 @@ impl Activity {
                 }
             }
             Event::Input => {
+                // The user is here and sees the pane: an error kept across a move is theirs to deal with.
+                self.moved_errored = false;
                 self.last_input = Some(now);
                 self.stamp(now);
             }
@@ -305,6 +307,11 @@ impl Activity {
     pub fn tick(&mut self, now: Instant) {
         self.expire(now);
         self.latest = self.latest.max(now);
+    }
+
+    /// Pi wrote `bytes` that are to be followed but not counted: a sequence split across calls stays whole.
+    pub fn screen_only(&mut self, bytes: &[u8]) {
+        self.screen.classify(bytes);
     }
 
     /// Whether a host feeds this session, so that output is ignored.
