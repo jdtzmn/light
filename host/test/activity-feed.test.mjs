@@ -66,18 +66,62 @@ test('what counts as a turn includes a prompt on its way to the agent', () => {
   assert.equal(busyState(stub().controller).turn, false);
 });
 
-test('blocked covers a dialog, a replaced editor and focus off the editor, but not a napped pane', () => {
+test('dialog and ui are told apart, a replaced editor is neither, and a napped or waking pane has neither', () => {
   const { controller } = stub();
-  assert.equal(blockedState(controller, 'idle'), false);
-  assert.equal(blockedState(controller, 'blocked'), true);
+  assert.deepEqual(blockedState(controller, 'idle'), { dialog: false, ui: false });
+  assert.deepEqual(blockedState(controller, 'blocked'), { dialog: true, ui: false });
   controller.mode.ui.getFocusedComponent = () => ({});
-  assert.equal(blockedState(controller, 'idle'), true, 'focus is not on the editor');
-  controller.renderer = 'napped';
-  assert.equal(blockedState(controller, 'idle'), false);
-  controller.renderer = 'awake';
+  assert.deepEqual(blockedState(controller, 'idle'), { dialog: false, ui: true }, 'focus is not on the editor');
   controller.mode.ui.getFocusedComponent = () => editor;
-  controller.mode.editor = {};
-  assert.equal(blockedState(controller, 'idle'), true, 'an extension replaced the editor');
+  controller.mode.ui.isOverlayFocused = () => true;
+  assert.equal(blockedState(controller, 'idle').ui, true, 'a focused overlay');
+  controller.mode.ui.isOverlayFocused = () => false;
+  controller.mode.ui.hasOverlay = () => true;
+  assert.equal(blockedState(controller, 'idle').ui, false, 'a HUD overlay that takes no focus does not pin the session');
+  // An extension replaced the editor and focus is on its component: an ordinary session, free to nap.
+  const replaced = { getText: () => '' };
+  controller.mode.editor = replaced;
+  controller.mode.ui.getFocusedComponent = () => replaced;
+  assert.deepEqual(blockedState(controller, 'idle'), { dialog: false, ui: false });
+  // Napped, or waking before the terminal is taken back: no terminal is not "another program's".
+  controller.mode.ui.ownsTerminal = false;
+  controller.settling = true;
+  assert.equal(blockedState(controller, 'idle').ui, false, 'waking');
+  controller.settling = false;
+  controller.renderer = 'napped';
+  assert.equal(blockedState(controller, 'idle').ui, false, 'napped');
+});
+
+test('waking a napped pane never reports the terminal as taken', () => {
+  const { controller, sent } = stub();
+  const feed = new ActivityFeed(controller);
+  controller.renderer = 'awake';
+  controller.settling = true;
+  controller.mode.ui.ownsTerminal = false;
+  // Each widget's frame request during rebuild() asks the feed.
+  feed.sync();
+  feed.sync();
+  controller.mode.ui.ownsTerminal = true;
+  controller.settling = false;
+  feed.sync();
+  assert.ok(sent.every(snapshot => !snapshot.ui && !snapshot.dialog), JSON.stringify(sent));
+});
+
+test('a dialog over an errored session is not a new error when it closes', () => {
+  const { controller, sent } = stub();
+  const feed = new ActivityFeed(controller);
+  controller.status = 'error';
+  feed.sync();
+  controller.status = 'blocked';
+  feed.sync();
+  controller.status = 'error';
+  feed.sync();
+  assert.equal(sent.at(-1).errors, 1);
+  controller.status = 'idle';
+  feed.sync();
+  controller.status = 'error';
+  feed.sync();
+  assert.equal(sent.at(-1).errors, 2);
 });
 
 test('errored follows the session status, and a rise in errors is counted once per entry', () => {

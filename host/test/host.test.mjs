@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { connect } from 'node:net';
+import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { createSandbox, eventually } from '../../tests/harness/sandbox.mjs';
 import { connected, has, launch, terminal, typeAndSubmit } from './helpers.mjs';
@@ -164,7 +166,7 @@ test('the activity feed numbers its snapshots and reports a turn and a running t
   const slot = sandbox.session('feed');
   const live = await started(t, slot);
   const idle = (await live.request('status')).feed;
-  assert.deepEqual([idle.v, idle.turn, idle.tools, idle.blocked, idle.errored], [1, false, 0, false, false]);
+  assert.deepEqual([idle.v, idle.turn, idle.tools, idle.dialog, idle.ui, idle.errored], [1, false, 0, false, false, false]);
   await typeAndSubmit(live.tty, 'fixture park F1');
   const working = await feedOf(live, feed => feed.turn);
   assert.equal(working.epoch, idle.epoch);
@@ -181,6 +183,24 @@ test('the activity feed numbers its snapshots and reports a turn and a running t
   await feedOf(live, feed => !feed.turn && feed.tools === 0);
 });
 
+test('a held turn ended by /new leaves the feed idle, with nothing submitting and no error', { timeout: 30000 }, async t => {
+  const sandbox = createSandbox();
+  t.after(() => sandbox.dispose());
+  const slot = sandbox.session('feednew');
+  const live = await started(t, slot);
+  await typeAndSubmit(live.tty, 'fixture park N1');
+  await feedOf(live, feed => feed.turn);
+  await typeAndSubmit(live.tty, '/new');
+  const after = await feedOf(live, feed => !feed.turn && feed.tools === 0);
+  const status = await live.request('status');
+  assert.deepEqual([after.turn, after.tools, after.dialog, after.ui, after.errored], [false, 0, false, false, false]);
+  assert.equal(status.activity, 'idle');
+  // And it stays so: a leftover submit or tool count would show up as a heartbeat.
+  await new Promise(resolve => setTimeout(resolve, 500));
+  const later = (await live.request('status')).feed;
+  assert.deepEqual([later.turn, later.tools, later.errored], [false, 0, false]);
+});
+
 test('the feed says blocked while a dialog is open', { timeout: 30000 }, async t => {
   const sandbox = createSandbox();
   t.after(() => sandbox.dispose());
@@ -188,7 +208,7 @@ test('the feed says blocked while a dialog is open', { timeout: 30000 }, async t
   const live = await started(t, slot);
   slot.trigger('dialog');
   await live.tty.waitForScreen('dialog', screen => has(screen, 'FIXTURE-QUESTION'));
-  await feedOf(live, feed => feed.blocked);
+  await feedOf(live, feed => feed.dialog);
 });
 
 test('a slow extension command counts as a turn, and an error notice is not an error', { timeout: 30000 }, async t => {
@@ -205,6 +225,30 @@ test('a slow extension command counts as a turn, and an error notice is not an e
   assert.deepEqual([during.errors, during.errored], [0, false]);
   slot.release('SLOW');
   await feedOf(live, feed => !feed.turn);
+});
+
+test('waking a napped session with a widget never reports a dialog or the terminal taken', { timeout: 30000 }, async t => {
+  const sandbox = createSandbox();
+  t.after(() => sandbox.dispose());
+  const slot = sandbox.session('wakefeed', { dialog: 'answer' });
+  const live = await started(t, slot);
+  const heard = [];
+  const socket = connect(live.socket);
+  t.after(() => socket.destroy());
+  socket.on('connect', () => socket.write(`${JSON.stringify({ op: 'events' })}\n`));
+  createInterface({ input: socket }).on('line', line => heard.push(JSON.parse(line)));
+  await eventually('listening', () => heard.some(line => line.activity) || undefined);
+  for (let round = 0; round < 3; round++) {
+    assert.equal((await live.request('nap')).renderer, 'napped');
+    heard.length = 0;
+    assert.equal((await live.request('wake')).renderer, 'awake');
+    await new Promise(resolve => setTimeout(resolve, 300));
+    const snapshots = heard.filter(line => line.activity).map(line => line.activity);
+    assert.ok(
+      snapshots.every(snapshot => !snapshot.dialog && !snapshot.ui),
+      `wake ${round}: ${JSON.stringify(snapshots)}`,
+    );
+  }
 });
 
 test('a dialog raised while napped wakes the host and is shown at once', { timeout: 30000 }, async t => {
