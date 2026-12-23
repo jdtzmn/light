@@ -408,9 +408,9 @@ export class HostController {
   }
 
   // Why the session is not between turns, or undefined when it is. The agent's own work is `busy()`; what is added
-  // is what ending the session would lose or change: a dialog, an extension's editor, a draft, and a tree position
-  // that is only in memory. Moving the session to another host (src/relocate.rs) and demoting it
-  // (host/shared-host.mjs) both wait for this.
+  // is what ending the session would lose or change: a dialog, a draft, and a tree position that is only in memory.
+  // An editor an extension put in Pi's place (setEditorComponent) is not one of them: see `draft`. Moving the session
+  // to another host (src/relocate.rs) and demoting it (host/shared-host.mjs) both wait for this.
   notBetweenTurns() {
     const mode = this.mode;
     const session = mode?.session;
@@ -424,8 +424,9 @@ export class HostController {
     // session has released the terminal itself, and is not in that state.)
     if (this.renderer === 'awake' && mode.ui.ownsTerminal === false) return 'the terminal is in use by another program';
     if (mode.ui.hasOverlay() || mode.ui.getFocusedComponent() !== mode.editor) return 'a dialog is open';
-    if (mode.editor !== mode.defaultEditor) return 'an extension has replaced the editor';
-    if (mode.editor.getText() !== '') return 'a draft is unsent';
+    const draft = this.draft(mode.editor);
+    if (draft === undefined) return "the editor an extension put in Pi's place does not say what is typed";
+    if (draft !== '') return 'a draft is unsent';
     // Keys pi-tui has read but not yet delivered: half a bracketed paste, a lone escape waiting for its sequel.
     const keys = mode.ui.terminal?.stdinBuffer;
     if (keys && (keys.pasteMode || keys.getBuffer?.().length > 0 || keys.buffer?.length > 0))
@@ -435,6 +436,20 @@ export class HostController {
     if ((manager.getLeafId() ?? null) !== (manager.getEntries().at(-1)?.id ?? null))
       return 'the tree is on an earlier entry';
     return undefined;
+  }
+
+  // What is typed in the editor, or undefined if the editor cannot say. An extension's editor (pi-zentui's,
+  // pi-image-view's) is Pi's EditorComponent: Pi reads what the user typed through its getText(), as it reads its own
+  // editor's, and carries only that text across when one replaces another (setCustomEditorComponent). So when it is
+  // empty, ending the session loses nothing the user typed; the extension puts its editor in again when the session
+  // reopens. A getText that throws or answers something other than text is never taken for an empty editor.
+  draft(editor) {
+    try {
+      const text = editor?.getText?.();
+      return typeof text === 'string' ? text : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   // lightd's `relocate` request (src/relocate.rs, Probe): whether the session can be ended now and opened again from
