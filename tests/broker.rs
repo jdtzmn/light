@@ -4991,3 +4991,25 @@ all_hosts!(
     an_idle_session_hibernates_and_the_first_key_resumes_it,
     kill_ends_a_hibernated_session,
 );
+
+/// A resume that fails leaves the session hibernated, saying why, and the next key tries again.
+#[test]
+fn a_resume_that_fails_says_why_and_a_key_tries_again() {
+    let daemon = quick_hibernate("shared");
+    let cwd = daemon.dir.join("project");
+    fs::create_dir(&cwd).unwrap();
+    let (mut conn, id, _) = daemon.create_in(&cwd, &[], sessions_env(&daemon), 80, 24);
+    conn.input("remember\r");
+    conn.output_until(b"echo:remember");
+    conn.output_until(b"press any key to resume");
+    hibernated(&daemon, &id);
+    let moved = daemon.dir.join("project-moved");
+    fs::rename(&cwd, &moved).unwrap();
+    conn.input("x");
+    conn.output_until(b"is gone. Press any key to try again");
+    assert_eq!(renderer(&daemon, &id), "hibernated");
+    fs::rename(&moved, &cwd).unwrap();
+    conn.input("x");
+    grant_of(&mut conn, &id);
+    conn.output_until(br#"history ["remember"]"#);
+}

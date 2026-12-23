@@ -235,6 +235,16 @@ impl Broker {
             hibernate::slept(hibernated.since.elapsed())
         );
         let resume = hibernated.resume.clone();
+        // A host would start in a folder that is gone and never draw (a worktree removed while it slept); it can be
+        // put back and the session resumed by another key.
+        if !session.launch.cwd.is_dir() {
+            eprintln!(
+                "lightd: {} has no folder {}",
+                session.label(),
+                session.launch.cwd.display()
+            );
+            return self.fail_resume(slot, "its folder is gone");
+        }
         // Still hibernated while its host starts, so the host it hibernated from is not taken for the one it leaves.
         match self.open(slot, &target, &resume, notice, false) {
             Ok(()) => {
