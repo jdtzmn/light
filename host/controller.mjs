@@ -1,5 +1,5 @@
 import { createServer } from 'node:net';
-import { rmSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
 import { ActivityFeed, busyState, settled } from './activity-feed.mjs';
 import { Collector } from './idle-collect.mjs';
@@ -46,6 +46,28 @@ export function wrapRenderRequests(ui, before) {
   }
 }
 
+// pi-tui's mark for where the cursor goes (tui.js CURSOR_MARKER), which a line keeps until it is drawn.
+const CURSOR_MARKER = '\x1b_pi:c\x07';
+// The sequences pi-tui draws an image row with (terminal-image.js, whose isImageLine pi-tui does not export).
+const IMAGE_PREFIXES = ['\x1b_G', '\x1b]1337;File='];
+
+// The rows a renderer last drew to the screen, top to bottom: what a hibernated pane shows, dimmed, until a key
+// reopens it (src/broker/hibernation.rs). Images are left out, as lightd draws the rows as text.
+export function screenLines(renderer) {
+  let lines = [];
+  if (typeof renderer?.getScreenLines === 'function') lines = renderer.getScreenLines();
+  else if (Array.isArray(renderer?.previousLines)) {
+    const top = renderer.previousViewportTop ?? 0;
+    const height = renderer.previousHeight > 0 ? renderer.previousHeight : renderer.terminal?.rows ?? 24;
+    lines = renderer.previousLines.slice(top, top + height);
+  }
+  return lines.map(line =>
+    typeof line !== 'string' || IMAGE_PREFIXES.some(prefix => line.includes(prefix))
+      ? ''
+      : line.replaceAll(CURSOR_MARKER, ''),
+  );
+}
+
 // At most `max` code points (never half a surrogate pair, which serde_json would reject), with an ellipsis if cut.
 export function clip(text, max) {
   const points = Array.from(text);
@@ -81,6 +103,11 @@ export class HostController {
 
   // Broker notices for whoever is looking, held while the view is not drawn.
   notices = [];
+  // The file a hibernated session's last host saved its unsent draft to (src/broker/hibernation.rs), set by the host
+  // from LIGHT_DRAFT_FILE: the draft goes into the editor before Pi reads any key, and the file once Pi is ready.
+  draftFile = undefined;
+  // The frame on screen when the session napped, which releasing the view forgets: what it shows if it hibernates.
+  napFrame = undefined;
 
   // Tells lightd about a problem with Pi's terminal handling, once per lightd; the shared host logs it itself.
   warn = text => {
@@ -166,6 +193,7 @@ export class HostController {
   attach(mode) {
     if (this.mode) return;
     this.mode = mode;
+    this.restoreDraft(mode);
     // Pi draws nothing while its renderer is stopped, silently; a request to draw is what asks a napped pane to wake.
     // The mode swaps its renderer when it switches between fullscreen and inline, so watch each as it is mounted.
     this.watchRenderer();
@@ -425,7 +453,8 @@ export class HostController {
   // is what ending the session would lose or change: a dialog, an extension's editor, a draft, and a tree position
   // that is only in memory. Moving the session to another host (src/relocate.rs) and demoting it
   // (host/shared-host.mjs) both wait for this.
-  notBetweenTurns() {
+  // `draftKept`: whoever ends the session saves the draft (hibernation), so an unsent one does not hold it.
+  notBetweenTurns({ draftKept = false } = {}) {
     const mode = this.mode;
     const session = mode?.session;
     if (this.renderer === 'starting' || !session) return 'the session is starting';
@@ -439,7 +468,7 @@ export class HostController {
     if (this.renderer === 'awake' && mode.ui.ownsTerminal === false) return 'the terminal is in use by another program';
     if (mode.ui.hasOverlay() || mode.ui.getFocusedComponent() !== mode.editor) return 'a dialog is open';
     if (mode.editor !== mode.defaultEditor) return 'an extension has replaced the editor';
-    if (mode.editor.getText() !== '') return 'a draft is unsent';
+    if (!draftKept && mode.editor.getText() !== '') return 'a draft is unsent';
     // Keys pi-tui has read but not yet delivered: half a bracketed paste, a lone escape waiting for its sequel.
     const keys = mode.ui.terminal?.stdinBuffer;
     if (keys && (keys.pasteMode || keys.getBuffer?.().length > 0 || keys.buffer?.length > 0))
@@ -469,7 +498,10 @@ export class HostController {
     // pi-background-tasks' tasks run in this process, and ending it would kill them. Only lightd's moves wait for them:
     // the shared host's demote of a stalling session (`boundary()`) does not, or one dev server could leave its shard
     // stalling for good.
-    const busy = this.notBetweenTurns() ?? (busyState(this).tasks > 0 ? 'background tasks are running' : undefined);
+    // A session that hibernates (`hibernate`, the file lightd reads back) takes its draft along.
+    const draftKept = typeof request.hibernate === 'string';
+    const busy =
+      this.notBetweenTurns({ draftKept }) ?? (busyState(this).tasks > 0 ? 'background tasks are running' : undefined);
     if (busy) return { ...this.status(), idle: false, busy };
     const file = this.mode.sessionManager.getSessionFile();
     if (!file || !this.relaunch) return { ...this.status(), idle: false, busy: 'the session has no file to resume' };
@@ -487,11 +519,60 @@ export class HostController {
       };
     // The reply is small, and whether it arrives at all does not matter: the host's exit says how to reopen it too
     // (`relocated`), and lightd takes that as the answer when the reply is lost, late or too big for its limit.
+    if (draftKept) {
+      const failed = this.saveForHibernation(request.hibernate);
+      if (failed) return { ...this.status(), idle: false, busy: failed };
+    }
     this.relocated = resume;
     this.onCommit?.(resume);
     this.emit({ relocated: resume });
     this.quit();
     return { ok: true, idle: true, committed: true, ...this.smallReply(resume) };
+  }
+
+  // Writes what lightd keeps of a session that hibernates (src/broker/hibernation.rs): the unsent draft, with pastes
+  // expanded (the markers mean nothing to the next host), and the frame on screen. Says why if it could not.
+  saveForHibernation(file) {
+    const { editor, renderer } = this.mode;
+    const draft = editor.getExpandedText?.() ?? editor.getText();
+    const frame = this.renderer === 'napped' ? (this.napFrame ?? []) : screenLines(renderer);
+    try {
+      writeFileSync(file, JSON.stringify({ draft, frame }), { mode: 0o600 });
+      return undefined;
+    } catch (error) {
+      return `could not save the draft: ${error.message}`;
+    }
+  }
+
+  // Puts the draft a hibernated session left (`draftFile`) into the editor, as Pi starts and before it reads a key: an
+  // extension that replaces the editor later takes the text along (Pi's setCustomEditorComponent). Text typed first
+  // stays, after the draft. The file goes in ready(), once the draft is in the session's editor.
+  restoreDraft(mode) {
+    if (!this.draftFile || this.draftPlaced) return;
+    const editor = mode.editor ?? mode.defaultEditor;
+    if (!editor) return;
+    this.draftPlaced = true;
+    let draft = '';
+    try {
+      draft = JSON.parse(readFileSync(this.draftFile, 'utf8')).draft ?? '';
+    } catch (error) {
+      this.warn(`hibernation: could not read the saved draft: ${error.message}`);
+      // Kept: it may be all that is left of the draft.
+      this.draftFile = undefined;
+      return;
+    }
+    if (!draft) return;
+    const typed = editor.getExpandedText?.() ?? editor.getText();
+    editor.setText(`${draft}${typed}`);
+  }
+
+  forgetDraft(mode) {
+    if (!this.draftFile) return;
+    // Pi had no editor at attach: put the draft in now.
+    this.restoreDraft(mode);
+    if (!this.draftPlaced || !this.draftFile) return;
+    rmSync(this.draftFile, { force: true });
+    this.draftFile = undefined;
   }
 
   // lightd reads at most 4096 bytes of an answer: a resume that may not fit is left to the host's exit, which carries it.
@@ -516,6 +597,7 @@ export class HostController {
       this.renderer = 'awake';
       this.feed.sync();
     }
+    if (mode === this.mode) this.forgetDraft(mode);
     if (mode === this.mode && !trackingEvents(mode.session?.extensionRunner)) this.warn(QUIT_UNNAMED);
     this.showNotices();
   }
@@ -577,6 +659,8 @@ export class HostController {
     this.watchResize();
     this.discardInput();
     this.hideWidgets();
+    // Releasing the view forgets the frame; a session that hibernates from a nap shows it.
+    this.napFrame = screenLines(mode.renderer);
     this.releaseView();
     // Collect once the current render and event stacks have unwound, so the old view is unreachable.
     this.cancelCollect = this.collector.request();
@@ -680,6 +764,7 @@ export class HostController {
     this.restoreOutput();
     this.holdingScreen = false;
     this.renderer = 'awake';
+    this.napFrame = undefined;
     this.showWidgets();
     this.startTerminal();
     // What Pi showed while napped, after the transcript it belongs below.

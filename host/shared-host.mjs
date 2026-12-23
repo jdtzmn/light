@@ -663,8 +663,11 @@ function spawnSession({ session: id, args = [], cwd, env = hostEnv, columns = 80
     restart: message => restart(state, 'a session program asked', String(message)),
     // Shown once the session draws: why lightd reopened it here (src/broker.rs, relocate).
     notice: env.LIGHT_HOST_NOTICE,
+    // The draft a hibernated session left (src/broker/hibernation.rs), for its editor; the file goes once it is there.
+    draft: env.LIGHT_DRAFT_FILE,
   };
   delete env.LIGHT_HOST_NOTICE;
+  delete env.LIGHT_DRAFT_FILE;
   state.resolveDone = resolveDone;
   sessions.set(id, state);
   defunct.start();

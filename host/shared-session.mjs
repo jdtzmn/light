@@ -78,6 +78,7 @@ export default async function setup(als) {
       state.endReason = reason;
     };
     if (state.notice) state.controller.notices.push(state.notice);
+    state.controller.draftFile = state.draft || undefined;
     live.add(state);
     setupCli();
     // main() returns only for one-shot modes (print, --help); interactive sessions leave via process.exit.

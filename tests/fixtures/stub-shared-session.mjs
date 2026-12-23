@@ -54,6 +54,10 @@ export default function setup() {
       state.renderer = 'awake';
       if (!loads.length) say(`ready ${size()} argv=${JSON.stringify(argv)}`);
       if (session.notice) say(`notice ${session.notice}`);
+      if (session.draft && fs.existsSync(session.draft)) {
+        say(`draft ${JSON.parse(fs.readFileSync(session.draft, 'utf8')).draft}`);
+        fs.unlinkSync(session.draft);
+      }
       if (fs.existsSync(transcript))
         say(`history ${JSON.stringify(fs.readFileSync(transcript, 'utf8').split('\n').filter(Boolean))}`);
     };
@@ -68,6 +72,7 @@ export default function setup() {
           continue;
         }
         const [command, arg, reason] = line.split(' ');
+        const entered = line;
         line = '';
         if (command === 'exit') {
           if (process.env.STUB_END_REASON) session.endReason = process.env.STUB_END_REASON;
@@ -114,6 +119,7 @@ export default function setup() {
           process.exit(Number(arg));
         } else if (command === 'restart') session.restart(`light restarted this session: ${arg}`);
         else if (command === 'working') state.working = true;
+        else if (command === 'draft') state.draft = entered.slice('draft '.length);
         else if (command === 'done') state.working = false;
         else if (command === 'restart-exit') {
           session.restart('light restarted this session: leaving');
@@ -200,6 +206,12 @@ export default function setup() {
               : relocation(request)
             : {};
         if (answer.committed && process.env.STUB_BIG_RESUME) answer.resume.args.push('x'.repeat(5000));
+        if (answer.committed && request.hibernate)
+          fs.writeFileSync(
+            request.hibernate,
+            JSON.stringify({ draft: state.draft ?? '', frame: ['stub frame', `saved ${state.draft ?? ''}`] }),
+            { mode: 0o600 },
+          );
         if (answer.committed) session.relocated?.(answer.resume);
         // STUB_LOSE_ANSWER: the host commits and exits, and its answer never arrives.
         if (answer.committed && process.env.STUB_LOSE_ANSWER) {

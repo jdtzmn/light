@@ -7,6 +7,9 @@
 // STUB_DEFER_NAPS=N refuses the first N `nap` requests, as a dialog or editor holds the terminal; input `tick N` writes
 // a line every 100 ms, N times, then `tick done`; input `selfwake MS REASON` wakes the napped renderer by itself after
 // MS ms and reports REASON as why, as Pi's host does when something it draws wakes it. STUB_WARNING=text is a warning on every `events` request. STUB_IGNORE_QUIT=1 acknowledges `quit` and keeps running.
+// Input `draft TEXT` leaves TEXT as an unsent draft: a `relocate` probe with `hibernate: FILE` saves it to FILE with the
+// last frame (`["stub frame", "draft TEXT"]`), as Pi's host does, and a host started with LIGHT_DRAFT_FILE says
+// `draft TEXT` when ready and deletes the file.
 // Input `draw MS` writes `[draw]` after MS ms, napped or not, as Pi's output does; STUB_STATUS_DELAY_MS=N holds each `status` reply for N ms.
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -96,6 +99,12 @@ const server = net.createServer(socket => {
           ? { ok: false, reason: 'unknown op relocate' }
           : relocation(message)
         : {};
+    if (answer.committed && message.hibernate)
+      fs.writeFileSync(
+        message.hibernate,
+        JSON.stringify({ draft: state.draft ?? '', frame: ['stub frame', `saved ${state.draft ?? ''}`] }),
+        { mode: 0o600 },
+      );
     const reply = `${JSON.stringify({ ok: true, renderer: state.renderer, activity: state.activity, reason: `stub ${op}`, woke: state.woke, ...answer })}\n`;
     const leaving = (op === 'quit' && !process.env.STUB_IGNORE_QUIT) || answer.committed;
     if (op === 'status' && process.env.STUB_STATUS_DELAY_MS) {
@@ -114,6 +123,11 @@ const announce = () => {
   announced = true;
   say(`ready ${size()} argv=${JSON.stringify(argv)}`);
   if (process.env.LIGHT_HOST_NOTICE) say(`notice ${process.env.LIGHT_HOST_NOTICE}`);
+  const draft = process.env.LIGHT_DRAFT_FILE;
+  if (draft && fs.existsSync(draft)) {
+    say(`draft ${JSON.parse(fs.readFileSync(draft, 'utf8')).draft}`);
+    fs.unlinkSync(draft);
+  }
   if (fs.existsSync(transcript))
     say(`history ${JSON.stringify(fs.readFileSync(transcript, 'utf8').split('\n').filter(Boolean))}`);
 };
@@ -151,6 +165,7 @@ process.stdin.on('data', chunk => {
       continue;
     }
     const [command, arg, reason] = line.split(' ');
+    const entered = line;
     line = '';
     if (command === 'exit') {
       const code = Number(arg);
@@ -196,6 +211,7 @@ process.stdin.on('data', chunk => {
         say(`verdict ${owner ? (owner.number ?? 'unnamed') : 'none'}`),
       );
     else if (command === 'working') state.working = true;
+    else if (command === 'draft') state.draft = entered.slice('draft '.length);
     else if (command === 'done') state.working = false;
     else {
       const text = `${command}${arg === undefined ? '' : ` ${arg}`}`;

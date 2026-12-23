@@ -1,3 +1,4 @@
+mod hibernation;
 mod host;
 mod policy;
 mod private;
@@ -214,16 +215,6 @@ impl NapPolicy {
     /// `LIGHT_NAP_IDLE_MS` (which `light` sets from the config files), and `LIGHT_NAP_RETRY_MS` so tests need not wait
     /// for a retry.
     fn from_env() -> Self {
-        let ms = |key, default: Duration| match std::env::var(key) {
-            Ok(value) => match value.parse() {
-                Ok(millis) if millis > 0 => Duration::from_millis(millis),
-                _ => {
-                    eprintln!("lightd: ignoring {key}={value:?}: expected a positive number of milliseconds");
-                    default
-                }
-            },
-            Err(_) => default,
-        };
         let enabled = match std::env::var("LIGHT_NAP_ENABLED") {
             Ok(value) => config::parse_flag(&value).unwrap_or_else(|| {
                 eprintln!("lightd: ignoring LIGHT_NAP_ENABLED={value:?}: expected true or false");
@@ -233,8 +224,8 @@ impl NapPolicy {
         };
         Self {
             enabled,
-            quiet: ms("LIGHT_NAP_IDLE_MS", Duration::from_millis(config::NAP_AFTER_IDLE_MS)),
-            retry: ms("LIGHT_NAP_RETRY_MS", Duration::from_secs(5)),
+            quiet: env_ms("LIGHT_NAP_IDLE_MS", Duration::from_millis(config::NAP_AFTER_IDLE_MS)),
+            retry: env_ms("LIGHT_NAP_RETRY_MS", Duration::from_secs(5)),
         }
     }
 }
@@ -792,6 +783,10 @@ struct Session {
     opening_asked: Option<Instant>,
     /// Why lightd ended the session, as lightd.log says; unset when the host or Pi ended it.
     cause: Option<String>,
+    /// Ended for being idle, until a key reopens it (src/broker/hibernation.rs).
+    hibernated: Option<hibernation::Hibernated>,
+    /// Reopened from hibernation, until its new host draws.
+    waking: Option<hibernation::Hibernated>,
 }
 
 impl Session {
@@ -844,7 +839,7 @@ impl Session {
     fn info(&self, op: &str) -> Value {
         let mut value = json!({"op":op,"id":self.id,"number":self.number,"name":self.name,
             "cwd":self.launch.cwd,"model":self.host_model.name(),"age":self.started.elapsed().as_secs(),
-            "renderer":self.report.renderer,"activity":self.report.activity,"hostPid":self.pid()});
+            "renderer":self.report.renderer,"activity":self.report.activity,"hostPid":self.host_pid()});
         if let Some(reason) = &self.report.reason {
             value["reason"] = json!(reason);
         }
@@ -898,7 +893,6 @@ impl Session {
         matches!(self.term, Term::Starting { .. })
     }
 
-    /// Quit the session through Pi, as `/quit` does, unless it is already closing.
     /// Quit the session through Pi, as `/quit` does, unless it is already closing; `why` is what
     /// lightd.log says ended it.
     fn end(&mut self, why: &str) {
@@ -952,6 +946,11 @@ impl Session {
         }
     }
 
+    /// The host's pid, for `light ls` and grants; none while hibernated.
+    fn host_pid(&self) -> Option<u32> {
+        (!self.hostless()).then(|| self.pid())
+    }
+
     fn pid(&self) -> u32 {
         match &self.term {
             Term::Pty { pty, .. } => pty.pid(),
@@ -978,6 +977,9 @@ impl Session {
 
     fn resize(&mut self, size: Size) -> io::Result<()> {
         self.launch.size = size;
+        if self.hostless() {
+            return Ok(());
+        }
         match &self.term {
             Term::Pty { pty, .. } => pty.resize(size),
             Term::Shard { .. } => {
@@ -1025,6 +1027,9 @@ impl Session {
     }
 
     fn shard(&self) -> Option<ShardId> {
+        if self.hostless() {
+            return None;
+        }
         match self.term {
             Term::Shard { shard, .. } | Term::Starting { shard, .. } => Some(shard),
             Term::Pty { .. } => None,
@@ -1058,6 +1063,8 @@ struct Broker {
     exhausted: bool,
     fail_when: Option<PathBuf>,
     nap: NapPolicy,
+    /// How long a session is idle before it hibernates (src/broker/policy.rs).
+    hibernate: crate::hibernate::Thresholds,
     /// lightd's log when it is lightd's stderr (a daemon `light` started), for capping its size (cap_log).
     log: Option<PathBuf>,
     log_check: Instant,
@@ -1145,6 +1152,7 @@ pub fn run() -> io::Result<()> {
         // Test-only: a lightd that fails on request, to cover how it ends when the event loop returns an error.
         fail_when: std::env::var_os("LIGHT_TEST_FAIL_WHEN_EXISTS").map(PathBuf::from),
         nap: NapPolicy::from_env(),
+        hibernate: hibernate_thresholds(),
         log,
         log_check: Instant::now(),
         // Test-only overrides, so a test need not write megabytes or wait half a minute.
@@ -1662,6 +1670,8 @@ impl Broker {
                 input_lag: None,
                 opening_asked: None,
                 cause: None,
+                hibernated: None,
+                waking: None,
             },
         );
         let epoch = self.grant(client, slot);
@@ -1923,6 +1933,7 @@ impl Broker {
                     let sent = (size.cols, size.rows);
                     session.term = Term::Shard { shard, pid, remote };
                     session.launch.env.remove(NOTICE);
+                    session.launch.env.remove(hibernation::DRAFT);
                     if sent != (session.launch.size.cols, session.launch.size.rows) {
                         let _ = session.resize(session.launch.size);
                     }
@@ -1975,7 +1986,7 @@ impl Broker {
         let session = self.sessions.get_mut(&slot).unwrap();
         session.writer = Some(Writer { client, epoch });
         self.clients.get_mut(&client).unwrap().attachment = Some((slot, epoch));
-        let reply = json!({"op":"grant","id":session.id,"epoch":epoch,"hostPid":session.pid()});
+        let reply = json!({"op":"grant","id":session.id,"epoch":epoch,"hostPid":session.host_pid()});
         self.send(client, reply);
         epoch
     }
@@ -2006,6 +2017,9 @@ impl Broker {
             _ => return Err("stale attachment epoch".into()),
         }
         let session = self.sessions.get_mut(&slot).unwrap();
+        if session.hibernated() && session.quit.is_none() {
+            return self.hibernated_terminal(slot, op, frame);
+        }
         // A session on its way to another host stays open for its pane: what is typed waits for the new host.
         if (session.pty_closed || session.quit.is_some()) && !session.relocating() {
             return Err("session is closing".into());
@@ -2077,7 +2091,7 @@ impl Broker {
         {
             return Err("stale attachment epoch".into());
         }
-        if op == "status" && session.starting() {
+        if op == "status" && (session.starting() || session.hibernated()) {
             let info = session.info("ok");
             self.send(client, info);
             return Ok(());
@@ -2171,6 +2185,10 @@ impl Broker {
             };
             // Pi has drawn: whatever was starting is done.
             session.progress = None;
+            if session.waking.is_some() {
+                self.woke(slot);
+            }
+            let session = self.sessions.get_mut(&slot).unwrap();
             session.auto_nap.output(Instant::now(), &buffer[..read]);
             session.woke_check |= session.napping();
             if let Some(writer) = session.writer {
@@ -2221,6 +2239,7 @@ impl Broker {
         self.retire();
         self.start_shards();
         self.probe_relocations();
+        self.hibernate_idle();
         self.answered();
         for Waiting { slot, claim, until } in std::mem::take(&mut self.waiting) {
             if self.sessions.contains_key(&slot) {
@@ -2233,6 +2252,10 @@ impl Broker {
                 self.claim(slot, claim, true, None);
             }
             let session = self.sessions.get_mut(&slot).unwrap();
+            if session.hibernated() {
+                self.tend_hibernated(slot);
+                continue;
+            }
             for update in session.activity() {
                 session.auto_nap.hosted(Instant::now(), update);
             }
@@ -2251,7 +2274,6 @@ impl Broker {
                 {
                     shard.retire();
                 }
-                // Only an open session with a file to reopen from moves; a closing one ends anyway.
                 // Only an open session with a file to reopen from moves; a closing one ends anyway.
                 if session.quit.is_none() && remote.resumable().is_some() {
                     session.moving = Some(to);
@@ -2480,7 +2502,8 @@ impl Broker {
                     // A dedicated host whose terminal closed writes no more, though its files go only later this tick.
                     && !(session.pty_closed
                         && matches!(session.term, Term::Pty { .. })
-                        && session.relocation.is_none())
+                        && session.relocation.is_none()
+                        && !session.hibernated())
                     && session.files.iter().any(|held| held.file == file)
             })
             .map(|(_, session)| (session.number, session.id.clone()))
@@ -2574,7 +2597,7 @@ impl Broker {
         let id = frame["id"].as_str().ok_or("expected a session id")?;
         let slot = self.local(id).ok_or("that session has ended")?;
         let session = &self.sessions[&slot];
-        if session.quit.is_some() || session.moving.is_some() || session.pty_closed {
+        if session.quit.is_some() || session.moving.is_some() || (session.pty_closed && !session.hibernated()) {
             return Err("that session is closing".into());
         }
         let size = size(frame)?;
@@ -2655,7 +2678,7 @@ impl Broker {
 
     fn finish(&mut self, slot: SessionId, code: i32) {
         // A session on its way to another host does not end with the host it leaves.
-        if self.relocation_ended(slot, code) {
+        if self.relocation_ended(slot, code) || self.resume_ended(slot, code) {
             return;
         }
         // One that ended by itself while its move was pending stays ended.
@@ -2663,6 +2686,8 @@ impl Broker {
             return;
         }
         let mut session = self.sessions.remove(&slot).unwrap();
+        // The draft a hibernated session saved goes with it.
+        let _ = fs::remove_file(self.hibernation_file(slot));
         let host = session.host_reason();
         let caused = session.cause.is_some();
         let mut reason = match (session.cause.take(), host) {
@@ -2708,12 +2733,15 @@ impl Broker {
                 json!({"op":"ok","id":session.id,"forced":quit.forced,"code":code}),
             );
         }
+        // A hibernated session's host is gone, and its share with it.
+        let hostless = session.hostless();
         match session.term {
             Term::Pty { pty, control, .. } => {
                 drop(pty);
                 let _ = fs::remove_file(control);
             }
-            Term::Shard { shard, .. } | Term::Starting { shard, .. } => self.vacate(shard),
+            Term::Shard { shard, .. } | Term::Starting { shard, .. } if !hostless => self.vacate(shard),
+            Term::Shard { .. } | Term::Starting { .. } => {}
         }
     }
 
@@ -3001,6 +3029,29 @@ fn name(argv: &[String]) -> Option<String> {
         }
     }
     name
+}
+
+/// A duration in milliseconds from the environment, or `default` when unset or not a positive number.
+fn env_ms(key: &str, default: Duration) -> Duration {
+    match std::env::var(key) {
+        Ok(value) => match value.parse() {
+            Ok(millis) if millis > 0 => Duration::from_millis(millis),
+            _ => {
+                eprintln!("lightd: ignoring {key}={value:?}: expected a positive number of milliseconds");
+                default
+            }
+        },
+        Err(_) => default,
+    }
+}
+
+/// When sessions hibernate: after `crate::hibernate`'s idle times, which `LIGHT_HIBERNATE_IDLE_MS` and
+/// `LIGHT_HIBERNATE_ERRORED_MS` override so tests need not wait hours.
+fn hibernate_thresholds() -> crate::hibernate::Thresholds {
+    crate::hibernate::Thresholds {
+        idle: env_ms("LIGHT_HIBERNATE_IDLE_MS", crate::hibernate::IDLE),
+        errored: env_ms("LIGHT_HIBERNATE_ERRORED_MS", crate::hibernate::ERRORED),
+    }
 }
 
 fn size(frame: &Value) -> Result<Size, String> {
