@@ -80,9 +80,9 @@ impl Broker {
 
     /// Asks for a session moved to its own process to go back to a shared host once it has been idle for
     /// `move_back_idle` (longer for repeats, `move_back_after`), and withdraws a waiting ask when it is busy again: it
-    /// moves at a quiet point, not as a turn ends. Only when lightd shares hosts: under the dedicated model every session
-    /// has a process of its own, so an ask made before a reload to it is withdrawn. (One already put to the host is
-    /// answered first; a yes then reopens the session in a process of its own again.)
+    /// moves at a quiet point, not as a turn ends. Only when lightd shares hosts: under the dedicated model every
+    /// session has a process of its own, so an ask made before a reload to it is withdrawn. (One already put to the
+    /// host is answered first; a yes then reopens the session in a process of its own again.)
     pub(super) fn move_back(&mut self) {
         if self.stopping {
             return;

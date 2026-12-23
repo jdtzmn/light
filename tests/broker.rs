@@ -2774,7 +2774,9 @@ fn a_session_moved_out_again_waits_longer_to_move_back() {
     let again = grant_of(&mut conn, &id);
     conn.output_until(br#"history ["remember"]"#);
     assert_eq!(model_of(&daemon, &id), "dedicated");
-    // Past one idle period, short of two.
+    // Past one idle period from the last input, short of two.
+    conn.input("ping\r");
+    conn.output_until(b"echo:ping");
     std::thread::sleep(Duration::from_millis(3000));
     assert_eq!(find(&daemon.list(), &id).unwrap()["hostPid"], again);
     let last = grant_of(&mut conn, &id);

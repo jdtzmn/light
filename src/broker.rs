@@ -2794,7 +2794,11 @@ impl Broker {
                     let repeat = session
                         .moved_back_asked
                         .is_some_and(|at| at.elapsed() < policy::MOVE_BACK_STREAK);
-                    session.moved_streak = if repeat { session.moved_streak + 1 } else { 1 };
+                    session.moved_streak = if repeat {
+                        session.moved_streak.saturating_add(1)
+                    } else {
+                        1
+                    };
                 }
                 session.moved = (!restart).then_some(message);
                 self.rehost(slot, control, term, model);
