@@ -8,7 +8,7 @@
 // process.cwd/chdir/exit/kill and children (session-shims.mjs), fs.writeSync(1|2), tty.isatty, and
 // process listeners. Code that runs outside any store (the host itself) sees the real ones.
 import { started } from './start-progress.mjs';
-import { AsyncLocalStorage } from 'node:async_hooks';
+import { AsyncLocalStorage, executionAsyncResource } from 'node:async_hooks';
 import fs, { rmSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { createServer } from 'node:net';
@@ -530,6 +530,11 @@ function cut({ target, frames, samples, stalled }) {
       const hooks = [...asyncHooks];
       for (const [hook] of hooks) hook.disable();
       // Node rebalances its async id stack only on a handled uncaught exception; SessionExit is one every handler drops.
+      // From Node 26.15.1 a callback run while no hook is enabled skips the stack, and puts back as it ends the ids it
+      // found, here the stuck task's: that undoes the rebalance done inside it, and the next hook enabled aborts the
+      // host (`execution_async_id() == 0` in InternalCallbackScope::Close). Once executionAsyncResource() has been
+      // called, every callback uses the stack again, as all did before 26.15.1, and the rebalance holds.
+      executionAsyncResource();
       setImmediate(() => {
         throw new SessionExit();
       });
