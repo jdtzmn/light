@@ -572,8 +572,8 @@ pub(super) fn step(line: &Value) -> Option<Step> {
     Some((progress["index"].as_u64()?, name))
 }
 
-/// A host's account of what its session is doing, `{"activity":{v, epoch, seq, turn, tools, background, dialog, ui,
-/// errors, errored}}`, pushed as it changes and answered in a `status` report's `feed`. Only version 1 is understood: a
+/// A host's account of what its session is doing, `{"activity":{v, epoch, seq, turn, tools, background, tasks, dialog,
+/// ui, errors, errored}}`, pushed as it changes and answered in a `status` report's `feed`. Only version 1 is understood: a
 /// host that sends another is read as one that sends none, and its session's output is classified instead.
 pub(super) fn feed(value: &Value) -> Option<Update> {
     let count = |key: &str| u32::try_from(value[key].as_u64()?).ok();
@@ -585,6 +585,8 @@ pub(super) fn feed(value: &Value) -> Option<Update> {
             turn: value["turn"].as_bool()?,
             tools: count("tools")?,
             background: count("background")?,
+            // Optional, for a host from before it was sent.
+            tasks: value.get("tasks").map_or(Some(0), |_| count("tasks"))?,
             dialog: value["dialog"].as_bool()?,
             ui: value["ui"].as_bool()?,
             errors: count("errors")?,
@@ -778,6 +780,29 @@ pub(super) fn resume(value: &Value) -> Option<Resume> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_feed_reads_tasks_and_takes_a_host_without_them_for_none() {
+        let line = json!({"v":1, "epoch":3, "seq":4, "turn":false, "tools":0, "background":0, "tasks":2,
+            "dialog":false, "ui":true, "errors":1, "errored":true});
+        let update = feed(&line).unwrap();
+        assert_eq!((update.epoch, update.seq), (3, 4));
+        assert_eq!(
+            update.state,
+            State {
+                tasks: 2,
+                ui: true,
+                errors: 1,
+                errored: true,
+                ..State::default()
+            }
+        );
+        let mut older = line.clone();
+        older.as_object_mut().unwrap().remove("tasks");
+        assert_eq!(feed(&older).unwrap().state.tasks, 0);
+        older["tasks"] = json!("two");
+        assert_eq!(feed(&older), None, "a word it cannot read is no feed");
+    }
 
     #[test]
     fn a_host_that_does_not_answer_in_time_times_out() {
