@@ -15,17 +15,31 @@
 // explanation. Those three are replaced, so they no longer print as [native code]. Deleting a layered property fails
 // (and throws in strict code), and freezing its object no longer stops writes to it.
 //
+// A key a session adds to a layered prototype by assignment or with a value descriptor (a "patched" marker, as
+// pi-tidy's proto.__toolboxFramed, or an override of an inherited method like toString) gets a layer too, from the
+// set trap of a proxy Light puts above the top layered prototype of each chain that has methods (see rootOver). So
+// Object.getPrototypeOf(SomePiClass.prototype) is that proxy, not Object.prototype; instanceof, isPrototypeOf and
+// what the chain inherits are unchanged, and patching through the proxy patches the prototype under it.
+//
 // Cost: reading a layered property nobody wrote is one closure call (~5 ns). Once a session writes it, every read of
 // it, in any session, also looks the session up (AsyncLocalStorage.getStore, ~30 ns) until all its writers close, so
-// an extension wrapping a method Pi calls per frame or per keystroke (Editor.render) adds that to each call.
-// Known gaps, which stay process-wide: new keys added to a shared object (by assignment or Object.defineProperty),
-// what is put inside shared collections (exported Maps, Sets and arrays) and in the own fields of exported instances,
-// and classes and objects a module keeps private. A closed session they keep reachable is caught by the close
-// sentinel (host/close-sentinel.mjs), which retires the host. A CommonJS module that returns at its top level is
-// never layered, and one that replaces module.exports later has its new exports unlayered. Which layer code sees
-// follows the async context it runs in: an EventEmitter calls its listeners in the emitter's context, so a listener a
-// session put on an emitter another session created sees the creator's layer, and a module first loaded under a
-// session writes into that session's layer at load.
+// an extension wrapping a method Pi calls per frame or per keystroke (Editor.render) adds that to each call. Below a
+// root, a method or field the chain has below the root costs as before, but anything that reaches the root goes
+// through the proxy: what Object.prototype or EventEmitter.prototype gives (emit ~9 -> ~24 ns, hasOwnProperty ~6 ->
+// ~21 ns, `${obj}` ~20 -> ~100 ns), a missing name (~4 -> ~19 ns, `in` ~4 -> ~66 ns), an instanceof that fails
+// (~3 -> ~39 ns), an instance's first assignment of a field its class does not declare (~4 -> ~93 ns), and so
+// constructing an EventEmitter subclass (~23 -> ~500 ns).
+// Known gaps, which stay process-wide: new keys added to classes' statics and to shared plain objects, new keys
+// defined with an accessor descriptor (they are not layered), what is put inside shared collections (exported Maps,
+// Sets and arrays) and in the own fields of exported instances, and classes and objects a module keeps private. A
+// closed session they keep reachable is caught by the close sentinel (host/close-sentinel.mjs), which retires the
+// host. A key a session added is an accessor every session has, for the life of the host: `key in proto` and
+// Object.hasOwn(proto, key) are true in all sessions once one adds it (a guard written that way still skips), it
+// can't be deleted, and an extension adding a new key per call (a counter in the name) adds an accessor each time. A
+// CommonJS module that returns at its top level is never layered, and one that replaces module.exports later has its
+// new exports unlayered. Which layer code sees follows the async context it runs in: an EventEmitter calls its
+// listeners in the emitter's context, so a listener a session put on an emitter another session created sees the
+// creator's layer, and a module first loaded under a session writes into that session's layer at load.
 import fs from 'node:fs';
 import { registerHooks } from 'node:module';
 import path from 'node:path';
@@ -114,6 +128,104 @@ function layerProperty(holder, key, { value, enumerable }, label) {
   stats.properties++;
 }
 
+// Roots: Light puts one at the top of each chain of layered prototypes, just under the first prototype it does not
+// layer (Object.prototype, Error.prototype, EventEmitter.prototype). Assigning a key no object below it has reaches
+// its set trap, which gives the key a layer when a session assigns it to a layered prototype: an "already patched"
+// marker (pi-tidy's proto.__toolboxFramed) then stays in the session that set it, as the method it guards does.
+const roots = new Map(); // unlayered prototype -> the root over it
+const under = new Map(); // root -> the layered prototypes it holds up
+function rootOver(parent) {
+  let root = roots.get(parent);
+  if (root) return root;
+  // A proxy of an empty object over `parent`: the chain still reaches `parent` (instanceof Error holds, which a proxy
+  // of `parent` itself would break), and only an assignment no object below it can take calls the trap. Code that
+  // reaches the root as Object.getPrototypeOf(Top.prototype), to patch the base (`base.m = wrap(base.m)`), writes,
+  // defines, deletes and lists on `parent` through it. A proxy can't report a non-configurable property its target
+  // lacks, so one of those is defined on the root itself, and not listed from `parent`.
+  const target = Object.create(parent);
+  root = new Proxy(target, {
+    set(target, key, value, receiver) {
+      if (receiver === root) return Reflect.set(parent, key, value, parent);
+      if (
+        seen.has(receiver) &&
+        under.has(rootOf(receiver)) &&
+        plainSlot(target, key) &&
+        Object.isExtensible(receiver)
+      ) {
+        const session = keyOf();
+        if (session !== undefined) return !addKey(receiver, key, true, session) || Reflect.set(receiver, key, value);
+      }
+      // An instance, an unlayered subclass, a write outside any session, or a setter or read-only name above: stock.
+      return Reflect.set(target, key, value, receiver);
+    },
+    defineProperty: (target, key, desc) =>
+      desc.configurable === false || Object.hasOwn(target, key)
+        ? Reflect.defineProperty(target, key, desc)
+        : Reflect.defineProperty(parent, key, desc),
+    deleteProperty: (target, key) =>
+      Object.hasOwn(target, key) ? Reflect.deleteProperty(target, key) : Reflect.deleteProperty(parent, key),
+    getOwnPropertyDescriptor(target, key) {
+      const desc = Reflect.getOwnPropertyDescriptor(target, key) ?? Reflect.getOwnPropertyDescriptor(parent, key);
+      return desc?.configurable || Object.hasOwn(target, key) ? desc : undefined;
+    },
+    ownKeys: target => [...new Set([...Reflect.ownKeys(target), ...Reflect.ownKeys(parent)])],
+  });
+  roots.set(parent, root);
+  under.set(root, new Set());
+  return root;
+}
+// Gives `key`, new on `proto` (a layered prototype), a layer, unless `session` is closed: nothing would read it.
+function addKey(proto, key, enumerable, session) {
+  if (closed.has(session)) {
+    stats.droppedWrites++;
+    return false;
+  }
+  layerProperty(proto, key, { value: INHERIT, enumerable }, seen.get(proto));
+  return true;
+}
+// The first prototype above `object` that is not layered: a root, if `object` is a layered prototype.
+function rootOf(object) {
+  let proto = Object.getPrototypeOf(object);
+  while (proto && seen.has(proto)) proto = Object.getPrototypeOf(proto);
+  return proto;
+}
+// Whether assigning `key` would define a data property below `from`: what `from` has or inherits by that name, if
+// anything, is a writable data property (Object.prototype.toString, EventEmitter.prototype.emit), not a setter
+// (__proto__) or read-only.
+function plainSlot(from, key) {
+  for (let proto = from; proto; proto = Object.getPrototypeOf(proto)) {
+    const desc = Reflect.getOwnPropertyDescriptor(proto, key);
+    if (desc) return 'value' in desc && desc.writable;
+  }
+  return true;
+}
+const hasMethods = proto => Reflect.ownKeys(proto).some(key => key !== 'constructor');
+// Puts a root over the chain `proto` (a layered prototype) is in, and takes out the root over `proto` if there was one
+// (a subclass layered before its base). A prototype with nothing of its own (a plain function's, or a generator's)
+// gets none: its chain is left as it was.
+function root(proto) {
+  const stale = roots.get(proto);
+  if (stale) {
+    for (const child of under.get(stale)) if (Object.getPrototypeOf(child) === stale) setPrototype(child, proto);
+    roots.delete(proto);
+    under.delete(stale);
+  } else if (!hasMethods(proto)) return;
+  let top = proto;
+  while (seen.has(Object.getPrototypeOf(top))) top = Object.getPrototypeOf(top);
+  const parent = Object.getPrototypeOf(top);
+  if (parent === null || under.has(parent) || !Object.isExtensible(top)) return;
+  const over = rootOver(parent);
+  if (setPrototype(top, over)) under.get(over).add(top);
+}
+// Object.setPrototypeOf that reports a refusal (a non-extensible object, a proxy) instead of throwing.
+function setPrototype(object, proto) {
+  try {
+    return Reflect.setPrototypeOf(object, proto);
+  } catch {
+    return false;
+  }
+}
+
 const plain = value => {
   if (value === null || typeof value !== 'object') return false;
   const proto = Object.getPrototypeOf(value);
@@ -156,6 +268,7 @@ function layerValue(value, label) {
       if (desc && 'value' in desc && desc.writable && desc.configurable)
         layerProperty(proto, key, desc, `${label}.prototype`);
     }
+    root(proto);
   }
 }
 
@@ -193,11 +306,20 @@ function assigns(object, key, descriptor) {
   key = propertyKey(key);
   if (layeredKey(object, key)) return true;
   if (!seen.has(object) || Object.hasOwn(object, key)) return false;
-  for (let proto = Object.getPrototypeOf(object); proto; proto = Object.getPrototypeOf(proto)) {
+  let proto = Object.getPrototypeOf(object);
+  for (; proto && seen.has(proto); proto = Object.getPrototypeOf(proto)) {
     if (layeredKey(proto, key)) return true;
     if (Object.hasOwn(proto, key)) return false;
   }
-  return false;
+  // A new key on a layered prototype (or an override of a method above it, like toString), defined under a session:
+  // it gets a layer, as an assignment would.
+  return under.has(proto) && keyOf() !== undefined && plainSlot(proto, key) && Object.isExtensible(object) && 'new';
+}
+// Defines what assigns() said is a session's write: a new key gets a layer first, enumerable if the descriptor says so.
+// False if the value was refused.
+function put(object, key, descriptor, how) {
+  if (how === 'new' && !addKey(object, propertyKey(key), !!descriptor.enumerable, keyOf())) return true;
+  return Reflect.set(object, key, descriptor.value);
 }
 
 // The TypeError redefining a layered property throws, explained; any other error as it was.
@@ -248,8 +370,9 @@ export function install(shared, sessionKey) {
   // Only layered properties differ from stock: a value is assigned, and a definition that fails on one throws an
   // explanation (Reflect.defineProperty returns false, as it would).
   Object.defineProperty = function defineProperty(object, key, descriptor) {
-    if (assigns(object, key, descriptor)) {
-      if (!Reflect.set(object, key, descriptor.value)) throw new TypeError(`Cannot redefine property: ${String(key)}`);
+    const how = assigns(object, key, descriptor);
+    if (how) {
+      if (!put(object, key, descriptor, how)) throw new TypeError(`Cannot redefine property: ${String(key)}`);
       return object;
     }
     try {
@@ -272,7 +395,7 @@ export function install(shared, sessionKey) {
     return object;
   };
   Reflect.defineProperty = function defineProperty(object, key, descriptor) {
-    if (!assigns(object, key, descriptor)) return reflectDefine(object, key, descriptor);
-    return Reflect.set(object, key, descriptor.value);
+    const how = assigns(object, key, descriptor);
+    return how ? put(object, key, descriptor, how) : reflectDefine(object, key, descriptor);
   };
 }
