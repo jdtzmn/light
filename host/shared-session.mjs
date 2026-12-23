@@ -61,7 +61,14 @@ export default async function setup(als) {
 
   return state => {
     state.controller = new HostController();
+    state.controller.relaunch = (file, model, level) => relaunchArgs(parseArgs, state.args, file, model, level);
     state.controller.collector = shardCollector;
+    state.controller.count(state.stdin);
+    // A relocation's quit is lightd's, as a `quit` request is: the host leaves for it, not by itself.
+    state.controller.onCommit = resume => {
+      state.leaving = state.announced;
+      state.relocated = resume;
+    };
     if (state.claim && checked) state.controller.claims = new SessionClaims(state.claim, state.controller);
     state.controller.progress = state.progress;
     state.controller.activity = state.activity;
@@ -96,19 +103,7 @@ export default async function setup(als) {
       }),
       // Whether the session is between turns, with nothing to lose by moving it: no run, compaction or dialog,
       // no queued message, and nothing typed.
-      boundary() {
-        const { mode } = state.controller;
-        const session = mode?.session;
-        return (
-          state.controller.renderer !== 'starting' &&
-          ['idle', 'error'].includes(state.controller.status().activity) &&
-          !session.isStreaming &&
-          !session.isCompacting &&
-          session.pendingMessageCount === 0 &&
-          mode.editor === mode.defaultEditor &&
-          mode.editor.getText() === ''
-        );
-      },
+      boundary: () => state.controller.notBetweenTurns() === undefined,
       // Forced end: stop the terminal and the agent without Pi's shutdown (no session_shutdown).
       kill() {
         const mode = state.controller.mode;

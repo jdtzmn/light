@@ -8,8 +8,9 @@ import path from 'node:path';
 
 export default function setup() {
   return session => {
-    const state = { renderer: 'awake', activity: 'idle', redraws: 0 };
+    const state = { renderer: 'starting', activity: 'idle', redraws: 0 };
     let naps = 0;
+    let received = 0;
     const size = () => `size ${process.stdout.columns}x${process.stdout.rows}`;
     const say = line => process.stdout.write(`${line}\r\n`);
 
@@ -23,6 +24,14 @@ export default function setup() {
         : argv[flag + 1];
     const args = flag === -1 ? argv : argv.filter((_, index) => index !== flag && index !== flag + 1);
     session.report(transcript, [...args, '--session', transcript]);
+    // `FILE.fail` holds how many more opens of FILE end at once, as a host that cannot open a session does.
+    const poison = `${transcript}.fail`;
+    if (flag !== -1 && fs.existsSync(poison)) {
+      const left = Number(fs.readFileSync(poison, 'utf8') || 1) - 1;
+      if (left > 0) fs.writeFileSync(poison, String(left));
+      else fs.unlinkSync(poison);
+      process.exit(2);
+    }
     process.stdout.on('resize', () => say(size()));
 
     const verdicts = new Map();
@@ -38,6 +47,11 @@ export default function setup() {
       // reports one more, silently.
       const loads = process.env.STUB_PROGRESS?.split(',') ?? [];
       for (const [i, name] of loads.entries()) session.progress({ index: i + 1, name });
+      if (flag !== -1 && fs.existsSync(`${transcript}.crash`)) {
+        fs.unlinkSync(`${transcript}.crash`);
+        return setTimeout(() => process.exit(2), 200);
+      }
+      state.renderer = 'awake';
       if (!loads.length) say(`ready ${size()} argv=${JSON.stringify(argv)}`);
       if (session.notice) say(`notice ${session.notice}`);
       if (fs.existsSync(transcript))
@@ -47,6 +61,7 @@ export default function setup() {
 
     let line = '';
     process.stdin.on('data', chunk => {
+      received += Buffer.byteLength(chunk);
       for (const char of chunk.toString('utf8')) {
         if (char !== '\r' && char !== '\n') {
           line += char;
@@ -98,6 +113,8 @@ export default function setup() {
           session.move('light moved this session to its own process: leaving');
           process.exit(Number(arg));
         } else if (command === 'restart') session.restart(`light restarted this session: ${arg}`);
+        else if (command === 'working') state.working = true;
+        else if (command === 'done') state.working = false;
         else if (command === 'restart-exit') {
           session.restart('light restarted this session: leaving');
           process.exit(Number(arg));
@@ -115,6 +132,22 @@ export default function setup() {
       }
     });
 
+    // The answer to lightd's idle probe: `working` makes the session busy until `done`, and a session with no
+    // transcript yet has no file to reopen from.
+    const relocation = request =>
+      state.working
+        ? { idle: false, busy: 'a turn is running' }
+        : !fs.existsSync(transcript)
+          ? { idle: false, busy: 'the session has no file to resume' }
+          : request?.commit && request.sent !== received
+            ? { idle: false, busy: 'input is on its way' }
+            : {
+                idle: true,
+                committed: Boolean(request?.commit),
+                resume: { session: transcript, args: [...args, '--session', transcript] },
+              };
+
+    let lost = false;
     return {
       dispatch(op, request) {
         if (op === 'claimed') verdicts.get(request.serial)?.(request.owner);
@@ -153,7 +186,29 @@ export default function setup() {
           fs.writeFileSync(process.env.STUB_HANG_ON_QUIT, '');
           Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
         }
-        if (op === 'quit' && !process.env.STUB_IGNORE_QUIT) setImmediate(() => process.exit(0));
+        // STUB_LOSE_GONE: after the lost answer, the host process says the session is gone, as a real one does.
+        if (op === 'relocate' && lost && process.env.STUB_LOSE_GONE)
+          return { ok: false, gone: true, renderer: 'exited', reason: 'unknown session' };
+        // STUB_LOSE_BUSY: after the lost answer, re-asks are refused as busy (a host that lies about having quit).
+        if (op === 'relocate' && lost && process.env.STUB_LOSE_BUSY) return { ok: false, reason: 'a turn is running' };
+        // STUB_BIG_BUSY: a refusal whose reason is far over what lightd reads.
+        if (op === 'relocate' && process.env.STUB_BIG_BUSY) return { ok: false, reason: 'x'.repeat(9000) };
+        const answer =
+          op === 'relocate'
+            ? process.env.STUB_NO_RELOCATE
+              ? { ok: false, reason: 'unknown op relocate' }
+              : relocation(request)
+            : {};
+        if (answer.committed && process.env.STUB_BIG_RESUME) answer.resume.args.push('x'.repeat(5000));
+        if (answer.committed) session.relocated?.(answer.resume);
+        // STUB_LOSE_ANSWER: the host commits and exits, and its answer never arrives.
+        if (answer.committed && process.env.STUB_LOSE_ANSWER) {
+          lost = true;
+          setTimeout(() => process.exit(0), Math.max(Number(process.env.STUB_LOSE_ANSWER), 100) || 100);
+          return new Promise(() => {});
+        }
+        if ((op === 'quit' && !process.env.STUB_IGNORE_QUIT) || answer.committed)
+          setTimeout(() => process.exit(0), Number(process.env.STUB_QUIT_DELAY_MS ?? 0));
         else if (op === 'quit') say('quit ignored');
         const reply = {
           ok: true,
@@ -161,7 +216,11 @@ export default function setup() {
           activity: state.activity,
           reason: `stub ${op}`,
           woke: state.woke,
+          ...answer,
         };
+        // STUB_RELOCATE_DELAY_MS holds a `relocate` reply that is not a commit for that long.
+        if (op === 'relocate' && process.env.STUB_RELOCATE_DELAY_MS && !answer.committed)
+          return new Promise(resolve => setTimeout(resolve, Number(process.env.STUB_RELOCATE_DELAY_MS), reply));
         if (op === 'status' && process.env.STUB_STATUS_DELAY_MS)
           return new Promise(resolve => setTimeout(resolve, Number(process.env.STUB_STATUS_DELAY_MS), reply));
         return reply;

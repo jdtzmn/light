@@ -1,6 +1,8 @@
 mod host;
+mod policy;
 mod private;
 mod pty;
+mod relocation;
 mod reserve;
 mod shard;
 
@@ -256,6 +258,8 @@ struct AutoNap {
     strays: u32,
     /// Not before this, after the host deferred or refused a nap.
     retry_at: Option<Instant>,
+    /// The session moved to a host that has not spoken yet: what it draws as it opens is not news.
+    awaiting_host: bool,
 }
 
 impl AutoNap {
@@ -266,6 +270,7 @@ impl AutoNap {
             rearmed_at: now,
             strays: 0,
             retry_at: None,
+            awaiting_host: false,
         }
     }
 
@@ -304,6 +309,7 @@ impl AutoNap {
     /// The user typed, or came back to the pane: whatever the host was drawing, it is wanted.
     fn typed(&mut self, now: Instant) {
         self.strays = 0;
+        self.awaiting_host = false;
         self.activity.apply(now, Event::Input);
         self.reset(now);
     }
@@ -312,18 +318,30 @@ impl AutoNap {
     /// for the whole turn, so a silent tool call still counts; the host refuses a nap while the agent is busy besides
     /// (an extension's static working indicator stops that redraw). A redraw that shows nothing new does not count.
     fn output(&mut self, now: Instant, bytes: &[u8]) {
+        if self.awaiting_host {
+            // The new host's first draw is no activity, but a host that never speaks must still be read: bytes keep
+            // the screen classifier in step, and `reported` ends the wait for a host that says nothing.
+            self.activity.screen_only(bytes);
+            return;
+        }
         self.activity.output(now, bytes);
     }
 
     /// The host says what the session is doing: from now on its output is not read, and a turn, a tool or a dialog
     /// keeps it from napping however quiet the terminal.
     fn hosted(&mut self, now: Instant, update: Update) {
+        self.awaiting_host = false;
         self.activity.apply(now, Event::Host(update));
     }
 
     /// A report from the host. One with its state is taken as the latest news; one without, when it was asked for
     /// after a gap, means the host says nothing of the sort, and the session's output is read again.
-    fn reported(&mut self, now: Instant, update: Option<Update>) {
+    fn reported(&mut self, now: Instant, update: Option<Update>, starting: bool) {
+        // An answer from the new host: it feeds the session (and said so in `update`), or it is up and does not. One
+        // from a host still opening (relocation polls it) says nothing yet.
+        if update.is_some() || !starting {
+            self.awaiting_host = false;
+        }
         if update.is_some() || self.activity.needs_resync() {
             self.activity.apply(now, Event::Synced(update));
         }
@@ -337,6 +355,15 @@ impl AutoNap {
     /// The host was replaced; the new one may not say what the session does.
     fn restarted(&mut self, now: Instant) {
         self.activity.apply(now, Event::Restarted);
+        self.rearmed_at = now;
+        self.retry_at = None;
+    }
+
+    /// The session moved to another host: its last activity and error stand until the new host speaks, and what the
+    /// new host draws as it opens is ignored until then.
+    fn moved(&mut self, now: Instant) {
+        self.activity.apply(now, Event::Moved);
+        self.awaiting_host = true;
         self.rearmed_at = now;
         self.retry_at = None;
     }
@@ -359,6 +386,37 @@ mod auto_nap_tests {
         quiet: Duration::from_secs(60),
         retry: Duration::from_secs(5),
     };
+
+    #[test]
+    fn a_moved_session_keeps_waiting_through_replies_from_a_host_that_is_still_starting() {
+        let start = Instant::now();
+        let second = |n| start + Duration::from_secs(n);
+        let mut auto = AutoNap::new(POLICY, second(0));
+        auto.moved(second(10));
+        let quiet = auto.activity.quiet_for(second(30));
+        auto.reported(second(11), None, true);
+        auto.output(second(12), b"opening the session\r\n");
+        assert_eq!(auto.activity.quiet_for(second(30)), quiet);
+    }
+
+    #[test]
+    fn a_moved_session_ignores_the_new_hosts_first_draw_and_keeps_its_error_until_it_speaks() {
+        let start = Instant::now();
+        let second = |n| start + Duration::from_secs(n);
+        let mut auto = AutoNap::new(POLICY, second(0));
+        auto.hosted(second(1), update(1, false));
+        auto.moved(second(10));
+        let quiet_after_move = auto.activity.quiet_for(second(20));
+        auto.output(second(15), b"opening the session\r\n");
+        assert_eq!(
+            auto.activity.quiet_for(second(20)),
+            quiet_after_move,
+            "the first draw is not news"
+        );
+        auto.hosted(second(16), update(1, false));
+        auto.output(second(17), b"x");
+        assert!(!auto.activity.errored());
+    }
 
     #[test]
     fn a_session_naps_once_it_has_been_quiet_for_the_quiet_period() {
@@ -430,7 +488,7 @@ mod auto_nap_tests {
         auto.hosted(second(2), update(3, false));
         assert!(auto.needs_resync(), "update 2 was lost");
         // The host answers the status with nothing: it never fed, so its output is read again.
-        auto.reported(second(3), None);
+        auto.reported(second(3), None, false);
         assert!(!auto.needs_resync());
         auto.output(second(10), b"text");
         assert_eq!(auto.due(), Some(second(10) + POLICY.quiet));
@@ -613,6 +671,10 @@ enum Action {
     Control,
     Nap,
     Quit,
+    /// Asks the host whether the session is at an idle point and, if so, quits it there (relocation).
+    Probe,
+    /// Asks a reopened host whether Pi has the session open yet (relocation).
+    Open,
 }
 
 /// A claim waiting on the lightds beside this one to say which of their sessions has its file.
@@ -718,6 +780,16 @@ struct Session {
     moving: Option<Move>,
     /// Why it was moved, once it runs in its own process.
     moved: Option<String>,
+    /// A move to another host that waits for the session's idle point, or is under way (src/relocate.rs).
+    relocation: Option<crate::relocate::Relocation>,
+    /// Where the session ran when its relocation began, which a failed one returns it to.
+    origin: Option<relocation::Origin>,
+    /// Bytes written to the host's stdin since it started, which a relocation's commit checks against what Pi has read.
+    input_sent: u64,
+    /// What the host last said it had read when that was less than lightd sent, and in how many answers running.
+    input_lag: Option<(u64, u32)>,
+    /// When the reopened host was last asked whether it is up.
+    opening_asked: Option<Instant>,
     /// Why lightd ended the session, as lightd.log says; unset when the host or Pi ended it.
     cause: Option<String>,
 }
@@ -733,7 +805,7 @@ impl Session {
     }
 
     fn can_send_input(&self) -> bool {
-        !self.pty_closed && !self.input.is_empty() && !self.napping()
+        !self.pty_closed && !self.input.is_empty() && !self.napping() && !self.fenced()
     }
 
     fn update_auto_nap(&mut self) {
@@ -799,6 +871,17 @@ impl Session {
     }
 
     fn start(&mut self, client: Option<ClientId>, action: Action, op: &'static str) -> io::Result<()> {
+        self.start_with(client, action, op, json!({}))
+    }
+
+    /// `start`, with more in the request than its op.
+    fn start_with(
+        &mut self,
+        client: Option<ClientId>,
+        action: Action,
+        op: &'static str,
+        extra: Value,
+    ) -> io::Result<()> {
         if self.work.is_some() || self.starting() {
             return Err(io::Error::other(wire::BUSY));
         }
@@ -806,7 +889,7 @@ impl Session {
             client,
             action,
             op,
-            result: self.control.request(op)?,
+            result: self.control.request_with(op, extra)?,
         });
         Ok(())
     }
@@ -950,6 +1033,8 @@ impl Session {
 }
 
 struct Broker {
+    /// Relocations that ended since a policy last asked (`drain_outcomes`).
+    settled: crate::relocate::Outcomes,
     // Drop sessions before removing their runtime directory and releasing the socket lock.
     sessions: BTreeMap<SessionId, Session>,
     shards: BTreeMap<ShardId, Shard>,
@@ -1043,6 +1128,7 @@ pub fn run() -> io::Result<()> {
     let mut broker = Broker {
         sessions: BTreeMap::new(),
         shards: BTreeMap::new(),
+        settled: crate::relocate::Outcomes::default(),
         clients: BTreeMap::new(),
         host,
         runtime,
@@ -1550,6 +1636,14 @@ impl Broker {
                     blocked: None,
                     woke: None,
                     feed: None,
+                    idle: false,
+                    committed: false,
+                    gone: false,
+                    drawing: false,
+                    input: None,
+                    flowing: false,
+                    busy: None,
+                    resume: None,
                 },
                 reported: Instant::now(),
                 work: None,
@@ -1562,6 +1656,11 @@ impl Broker {
                 auto_nap: AutoNap::new(self.nap, Instant::now()),
                 moving: None,
                 moved: None,
+                relocation: None,
+                origin: None,
+                input_sent: 0,
+                input_lag: None,
+                opening_asked: None,
                 cause: None,
             },
         );
@@ -1685,6 +1784,8 @@ impl Broker {
         if model == Model::Shared && self.live_shared().next().is_none() {
             spare = self.start_spare();
         }
+        // Running sessions on another model move to it as each goes idle; a reload back withdraws the moves waiting.
+        let moving = self.relocate_to_model(model, before.0 != model);
         let mut left = serde_json::Map::new();
         for session in self.sessions.values().filter(|session| session.host_model != model) {
             let count = left.entry(session.host_model.name()).or_insert(json!(0));
@@ -1692,7 +1793,7 @@ impl Broker {
         }
         self.send(
             client,
-            json!({"op":"reload","changed":changed,"left":left,"model":model.name(),
+            json!({"op":"reload","changed":changed,"left":left,"moving":moving,"model":model.name(),
                 "sessionsPerHost":per_shard,"workerHeapMb":heap_mb,
                 "nap":{"enabled":self.nap.enabled,"afterIdleMs":self.nap.quiet.as_millis() as u64},
                 "spare":spare.err().map(|error| format!("spare host did not start: {error}"))}),
@@ -1710,7 +1811,9 @@ impl Broker {
     fn load(&self, shard: ShardId) -> usize {
         self.sessions
             .values()
-            .filter(|session| session.shard() == Some(shard))
+            .filter(|session| {
+                session.shard() == Some(shard) || session.origin.is_some_and(|origin| origin.shard == Some(shard))
+            })
             .count()
     }
 
@@ -1903,7 +2006,8 @@ impl Broker {
             _ => return Err("stale attachment epoch".into()),
         }
         let session = self.sessions.get_mut(&slot).unwrap();
-        if session.pty_closed || session.quit.is_some() {
+        // A session on its way to another host stays open for its pane: what is typed waits for the new host.
+        if (session.pty_closed || session.quit.is_some()) && !session.relocating() {
             return Err("session is closing".into());
         }
         if op == "redraw" {
@@ -1915,7 +2019,13 @@ impl Broker {
             // Clients still send the frame; it is accepted and dropped.
             frame["focused"].as_bool().ok_or("expected terminal focus state")?;
         } else if op == "resize" {
-            session.resize(size(frame)?).map_err(|_| "could not resize PTY")?;
+            let size = size(frame)?;
+            if session.relocating() {
+                // The host it leaves may be gone; the one it goes to starts at this size.
+                let _ = session.resize(size);
+            } else {
+                session.resize(size).map_err(|_| "could not resize PTY")?;
+            }
             // A napped host holds the old frame, which the new size crops or pads, and draws nothing until it wakes.
             session.redraw |= session.napping();
         } else {
@@ -1924,6 +2034,9 @@ impl Broker {
                 return Err("input frame too large".into());
             }
             let decoded = STANDARD.decode(data).map_err(|_| "invalid base64 input")?;
+            if decoded.len() + session.input.len() > INPUT_LIMIT && session.relocating() {
+                return Ok(());
+            }
             if decoded.len() + session.input.len() > INPUT_LIMIT {
                 session.end("input queue exceeded");
                 self.release(slot);
@@ -1934,6 +2047,10 @@ impl Broker {
             if frame["focus"] == true {
                 if session.napping() {
                     session.focus_for_pi = Some(decoded);
+                    return Ok(());
+                }
+                // A report for the screen of the host it leaves means nothing to the next.
+                if session.relocating() {
                     return Ok(());
                 }
             } else if !decoded.is_empty() {
@@ -1975,7 +2092,6 @@ impl Broker {
         let slot = self.target(client, frame)?;
         let session = self.sessions.get_mut(&slot).unwrap();
         // A move under way becomes this kill: the session ends instead of reopening.
-        // A move under way becomes this kill: the session ends instead of reopening.
         if session.moving.take().is_some()
             && let Some(quit) = session.quit.as_mut()
         {
@@ -1983,6 +2099,17 @@ impl Broker {
             quit.client = Some(client);
             return Ok(());
         }
+        // A relocation ends as this kill does: the session ends instead of moving or reopening.
+        if session.relocation.is_some() {
+            self.drive(slot, crate::relocate::Event::Kill("light kill".into()));
+            let session = self.sessions.get_mut(&slot).unwrap();
+            if let Some(quit) = session.quit.as_mut() {
+                session.cause = Some("light kill".into());
+                quit.client = Some(client);
+                return Ok(());
+            }
+        }
+        let session = self.sessions.get_mut(&slot).unwrap();
         if session.quit.is_some() {
             return Err("session is already closing".into());
         }
@@ -2063,6 +2190,7 @@ impl Broker {
             match session.term.write(first) {
                 Ok(written) => {
                     session.input.drain(..written);
+                    session.input_sent += written as u64;
                 }
                 Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {}
                 Err(_) => {
@@ -2092,6 +2220,7 @@ impl Broker {
         }
         self.retire();
         self.start_shards();
+        self.probe_relocations();
         self.answered();
         for Waiting { slot, claim, until } in std::mem::take(&mut self.waiting) {
             if self.sessions.contains_key(&slot) {
@@ -2108,7 +2237,8 @@ impl Broker {
                 session.auto_nap.hosted(Instant::now(), update);
             }
             // A dedicated host whose terminal closed writes no more (a shard session's may yet be relaunched).
-            if session.pty_closed && matches!(session.term, Term::Pty { .. }) {
+            // One on its way to another host keeps its claim: nothing else may take the file in between.
+            if session.pty_closed && matches!(session.term, Term::Pty { .. }) && session.relocation.is_none() {
                 session.files.clear();
             }
             if let Term::Shard { shard, remote, .. } = &mut session.term
@@ -2291,7 +2421,7 @@ impl Broker {
             let until = until.unwrap_or_else(|| Instant::now() + CLAIM_WAIT);
             let ending = self.local(&owner.1).is_some_and(|holder| {
                 let holder = &self.sessions[&holder];
-                holder.quit.is_some() && holder.moving.is_none()
+                holder.quit.is_some() && holder.moving.is_none() && !holder.relocating()
             });
             if ending && Instant::now() < until {
                 self.waiting.push(Waiting { slot, claim, until });
@@ -2348,7 +2478,9 @@ impl Broker {
             .find(|&(&other, session)| {
                 Some(other) != except
                     // A dedicated host whose terminal closed writes no more, though its files go only later this tick.
-                    && !(session.pty_closed && matches!(session.term, Term::Pty { .. }))
+                    && !(session.pty_closed
+                        && matches!(session.term, Term::Pty { .. })
+                        && session.relocation.is_none())
                     && session.files.iter().any(|held| held.file == file)
             })
             .map(|(_, session)| (session.number, session.id.clone()))
@@ -2459,9 +2591,11 @@ impl Broker {
         let report = match result {
             Ok(report) => {
                 if report.ok {
-                    session
-                        .auto_nap
-                        .reported(Instant::now(), report.feed.as_ref().and_then(host::feed));
+                    session.auto_nap.reported(
+                        Instant::now(),
+                        report.feed.as_ref().and_then(host::feed),
+                        report.renderer == "starting",
+                    );
                     session.report = report.clone();
                     if was_napped && report.renderer != "napped" {
                         // A wake can outlast the quiet period; what was typed behind it must not meet a nap.
@@ -2482,6 +2616,7 @@ impl Broker {
                 }
                 Ok(report)
             }
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => Err("host response is too large".to_string()),
             Err(_) => Err("Pi host control unavailable or timed out".to_string()),
         };
         if session.report.renderer != "napped"
@@ -2499,6 +2634,11 @@ impl Broker {
         if !failed_wake && session.report.renderer == "napped" && !session.input.is_empty() && session.quit.is_none() {
             let _ = session.start(None, Action::Control, "wake");
         }
+        match work.action {
+            Action::Probe => return self.probed(slot, report),
+            Action::Open => return self.opened(slot, report),
+            _ => {}
+        }
         let Some(id) = work.client else { return };
         match report {
             Ok(report) if !report.ok => {
@@ -2514,6 +2654,10 @@ impl Broker {
     }
 
     fn finish(&mut self, slot: SessionId, code: i32) {
+        // A session on its way to another host does not end with the host it leaves.
+        if self.relocation_ended(slot, code) {
+            return;
+        }
         // One that ended by itself while its move was pending stays ended.
         if matches!(&self.sessions[&slot].term, Term::Shard { remote, .. } if remote.left) && self.relocate(slot) {
             return;
@@ -2661,7 +2805,14 @@ impl Broker {
         session.term = term;
         session.host_model = model;
         session.pty_closed = false;
-        session.input.clear();
+        // What was typed while a session moved is for the host it moves to.
+        let moving = session.relocating();
+        if !moving {
+            session.input.clear();
+        }
+        session.input_sent = 0;
+        session.input_lag = None;
+        session.opening_asked = None;
         session.focus_for_pi = None;
         session.report = Report {
             ok: true,
@@ -2671,14 +2822,36 @@ impl Broker {
             blocked: None,
             woke: None,
             feed: None,
+            idle: false,
+            committed: false,
+            gone: false,
+            drawing: false,
+            input: None,
+            flowing: false,
+            busy: None,
+            resume: None,
         };
-        // The new host may be one that does not say what the session does.
-        session.auto_nap.restarted(Instant::now());
+        // The new host may be one that does not say what the session does. A move keeps the session's last activity;
+        // a host that died starts the quiet period over.
+        if moving {
+            session.auto_nap.moved(Instant::now());
+        } else {
+            session.auto_nap.restarted(Instant::now());
+        }
         session.reported = Instant::now();
-        if let Some(work) = session.work.take()
+        let work = session.work.take();
+        // A question to the old host died with it, and the new host has not been asked: the move waits again.
+        let withdrawn = session
+            .relocation
+            .as_mut()
+            .and_then(|relocation| relocation.host_replaced(Instant::now()));
+        if let Some(work) = work
             && let Some(id) = work.client
         {
             self.error(id, "Pi host restarted during request");
+        }
+        if let Some((owner, why)) = withdrawn {
+            self.drive(slot, crate::relocate::Event::Withdraw(owner, why));
         }
         if let Some(writer) = self.sessions[&slot].writer
             && self.clients.contains_key(&writer.client)

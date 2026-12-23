@@ -56,6 +56,9 @@ process.argv[1] = fileURLToPath(`${bundle}cli.js`);
 
 const { HostController } = await import('./controller.mjs');
 controller = new HostController();
+controller.relaunch = (file, model, level) => relaunchArgs(parseArgs, process.argv.slice(2), file, model, level);
+controller.count(stdin);
+controller.onCommit = resume => parentPort.postMessage({ type: 'relocated', resume });
 controller.progress = step => parentPort.postMessage({ type: 'progress', ...step });
 controller.activity = activity => parentPort.postMessage({ type: 'activity', activity });
 controller.warn = message => parentPort.postMessage({ type: 'log', message });

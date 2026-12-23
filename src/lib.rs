@@ -3,6 +3,7 @@ pub mod config;
 pub mod daemons;
 pub mod idle;
 pub mod install;
+pub mod relocate;
 pub mod wire;
 
 use std::{env, ffi::OsString, io, path::PathBuf};

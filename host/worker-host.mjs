@@ -86,6 +86,10 @@ function spawnSession({ session, args = [], cwd, env = process.env, columns = 80
       for (const socket of state.waiters) socket.write(`${JSON.stringify({ relaunch: state.relaunch })}\n`);
       return;
     }
+    if (message.type === 'relocated') {
+      state.relocated = message.resume;
+      return;
+    }
     if (message.type === 'claim') return claim(state, message.claim);
     if (message.type === 'end') {
       state.endReason = message.reason;
@@ -124,11 +128,11 @@ function spawnSession({ session, args = [], cwd, env = process.env, columns = 80
     state.exitCode = code;
     if (state.forced) forcedEnds++;
     for (const resolve of state.replies.values())
-      resolve({ ok: false, renderer: 'exited', activity: 'idle', reason: 'session exited' });
+      resolve({ ok: false, gone: true, renderer: 'exited', activity: 'idle', reason: 'session exited' });
     state.client?.end();
     for (const socket of state.waiters)
       socket.end(
-        `${JSON.stringify({ ok: true, exitCode: code, ...(state.endReason && { reason: state.endReason }) })}\n`,
+        `${JSON.stringify({ ok: true, exitCode: code, ...(state.endReason && { reason: state.endReason }), ...(state.relocated && { relocated: state.relocated }) })}\n`,
       );
     sessions.delete(session);
   });
@@ -180,7 +184,7 @@ async function handle(request, socket) {
       sessions: [...sessions].map(([session, state]) => ({ session, threadId: state.worker.threadId })),
     };
   const state = sessions.get(request.session);
-  if (!state) return { ok: false, renderer: 'exited', activity: 'idle', reason: 'unknown session' };
+  if (!state) return { ok: false, gone: true, renderer: 'exited', activity: 'idle', reason: 'unknown session' };
   switch (request.op) {
     case 'attach':
       socket.write(`${JSON.stringify({ ok: true })}\n`);

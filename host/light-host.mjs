@@ -25,7 +25,10 @@ if (control) {
   const patched = installBundleImporter(file => controller.loading(file));
   // Same chunk as the CLI's main, so wrapping its prototype sees the instance main() creates.
   const pi = await import(`${bundle}index.js`);
-  const { InteractiveMode } = pi;
+  const { InteractiveMode, parseArgs } = pi;
+  const { relaunchArgs } = await import('./relaunch.mjs');
+  controller.relaunch = (file, model, level) => relaunchArgs(parseArgs, process.argv.slice(2), file, model, level);
+  controller.count(process.stdin);
   const { installEndReason } = await import('./end-reason.mjs');
   installEndReason(InteractiveMode, reason => controller.emit({ end: reason }));
   if (!patched()) controller.warning = PATCHES.bundleLoadExtensionModule.warning;

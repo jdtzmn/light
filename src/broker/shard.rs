@@ -352,8 +352,9 @@ fn handshake(control: &Path, id: &str, request: &Value, deadline: Instant, model
                     code as i32,
                     value["moved"] == true,
                     value["reason"].as_str().map(str::to_owned),
+                    host::resume(&value["relocated"]),
                 ),
-                _ => Event::Exit(1, false, None),
+                _ => Event::Exit(1, false, None, None),
             };
             if sender.send(event).is_err() {
                 break;
@@ -370,6 +371,7 @@ fn handshake(control: &Path, id: &str, request: &Value, deadline: Instant, model
         moving: None,
         exit: None,
         reason: None,
+        relocated: None,
         left: false,
     })
 }
@@ -408,7 +410,7 @@ enum Event {
     Move(Move),
     /// The exit code, and whether the session ended for the move it asked for.
     /// The exit code, whether the session ended for the move it asked for, and the host's reason if it gave one.
-    Exit(i32, bool, Option<String>),
+    Exit(i32, bool, Option<String>, Option<host::Resume>),
 }
 
 /// One session in a shard: its terminal connection and what its host reported about it.
@@ -428,6 +430,8 @@ pub(super) struct Remote {
     pub left: bool,
     /// Why the host said the session ended, if it said.
     pub reason: Option<String>,
+    /// How to reopen it, if it exited because lightd's relocation committed (whether or not the answer got through).
+    pub relocated: Option<host::Resume>,
 }
 
 impl Remote {
@@ -439,8 +443,9 @@ impl Remote {
                 Ok(Event::Claim(claim)) => self.claims.push(claim),
                 Ok(Event::Activity(update)) => self.activity.push(update),
                 Ok(Event::Move(message)) => self.moving = Some(message),
-                Ok(Event::Exit(code, left, reason)) => {
+                Ok(Event::Exit(code, left, reason, relocated)) => {
                     self.reason = reason;
+                    self.relocated = relocated;
                     (self.exit, self.left) = (Some(code), left);
                 }
                 // A lost wait means the shard died; its sessions are relaunched, not exited.
@@ -466,6 +471,15 @@ impl Remote {
     pub fn moving(&mut self) -> Option<Move> {
         self.exit_code();
         self.moving.take()
+    }
+
+    /// The session file and relaunch argv the host last reported, if the file is on disk: the way to reopen a session
+    /// whose host exited without saying (relocation's fallback).
+    pub fn resume_point(&mut self) -> Option<(PathBuf, Vec<String>)> {
+        self.exit_code();
+        self.relaunch
+            .clone()
+            .filter(|(session, _)| Path::new(session).is_file())
     }
 
     /// The relaunch argv, if the session has a file on disk to resume from.
