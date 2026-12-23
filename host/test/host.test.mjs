@@ -166,7 +166,10 @@ test('the activity feed numbers its snapshots and reports a turn and a running t
   const slot = sandbox.session('feed');
   const live = await started(t, slot);
   const idle = (await live.request('status')).feed;
-  assert.deepEqual([idle.v, idle.turn, idle.tools, idle.dialog, idle.ui, idle.errored], [1, false, 0, false, false, false]);
+  assert.deepEqual(
+    [idle.v, idle.turn, idle.tools, idle.dialog, idle.ui, idle.errored],
+    [1, false, 0, false, false, false],
+  );
   await typeAndSubmit(live.tty, 'fixture park F1');
   const working = await feedOf(live, feed => feed.turn);
   assert.equal(working.epoch, idle.epoch);
@@ -183,7 +186,9 @@ test('the activity feed numbers its snapshots and reports a turn and a running t
   await feedOf(live, feed => !feed.turn && feed.tools === 0);
 });
 
-test('a held turn ended by /new leaves the feed idle, with nothing submitting and no error', { timeout: 30000 }, async t => {
+test('a held turn ended by /new leaves the feed idle, with nothing submitting and no error', {
+  timeout: 30000,
+}, async t => {
   const sandbox = createSandbox();
   t.after(() => sandbox.dispose());
   const slot = sandbox.session('feednew');
@@ -227,7 +232,9 @@ test('a slow extension command counts as a turn, and an error notice is not an e
   await feedOf(live, feed => !feed.turn);
 });
 
-test('waking a napped session with a widget never reports a dialog or the terminal taken', { timeout: 30000 }, async t => {
+test('waking a napped session with a widget never reports a dialog or the terminal taken', {
+  timeout: 30000,
+}, async t => {
   const sandbox = createSandbox();
   t.after(() => sandbox.dispose());
   const slot = sandbox.session('wakefeed', { dialog: 'answer' });

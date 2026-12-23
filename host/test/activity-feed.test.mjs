@@ -77,7 +77,11 @@ test('dialog and ui are told apart, a replaced editor is neither, and a napped o
   assert.equal(blockedState(controller, 'idle').ui, true, 'a focused overlay');
   controller.mode.ui.isOverlayFocused = () => false;
   controller.mode.ui.hasOverlay = () => true;
-  assert.equal(blockedState(controller, 'idle').ui, false, 'a HUD overlay that takes no focus does not pin the session');
+  assert.equal(
+    blockedState(controller, 'idle').ui,
+    false,
+    'a HUD overlay that takes no focus does not pin the session',
+  );
   // An extension replaced the editor and focus is on its component: an ordinary session, free to nap.
   const replaced = { getText: () => '' };
   controller.mode.editor = replaced;
@@ -104,7 +108,10 @@ test('waking a napped pane never reports the terminal as taken', () => {
   controller.mode.ui.ownsTerminal = true;
   controller.settling = false;
   feed.sync();
-  assert.ok(sent.every(snapshot => !snapshot.ui && !snapshot.dialog), JSON.stringify(sent));
+  assert.ok(
+    sent.every(snapshot => !snapshot.ui && !snapshot.dialog),
+    JSON.stringify(sent),
+  );
 });
 
 test('a dialog over an errored session is not a new error when it closes', () => {
