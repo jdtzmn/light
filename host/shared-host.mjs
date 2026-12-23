@@ -474,7 +474,7 @@ const shardIsolation = new Set(['transpile-cache.mjs', 'prefetch.mjs', 'transfor
 // code or a dependency they share, each session running its own instance); never the host's own.
 const droppable = (frame, session) => {
   // The controller's wrapper on a submit (prompt, an extension command or message): it leaves only a count behind.
-  if (frame.file.endsWith('/controller.mjs') && frameName(frame) === 'lightSubmit') return true;
+  if (frame.file.endsWith('/patches/count-submits.mjs') && frameName(frame) === 'lightSubmit') return true;
   if (frame.file.startsWith('node:')) return nodeFrames.has(`${frame.file} ${frameName(frame)}`);
   const pi = inPi(frame.file);
   if (pi !== undefined) return piFrames.has(`${pi} ${frameName(frame)}`);

@@ -3,6 +3,7 @@ import { rmSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
 import { ActivityFeed, busyState, settled } from './activity-feed.mjs';
 import { Collector } from './idle-collect.mjs';
+import { installWrapsOn, logMissing, PATCHES } from './patcher/index.mjs';
 import { QUIT_TIMEOUT, describeQuitHang, trackingEvents } from './quit-watch.mjs';
 
 // What Pi's stop() writes to give the terminal back that nap holds back, so the last frame stays: it leaves the
@@ -12,9 +13,7 @@ export const SHOW_CURSOR = '\x1b[?25h';
 // Why a napped host woke itself, in the order that wins when several are true: what lightd logs, and whether it counts
 // as the pane having something to draw (a render or widget request with nothing behind it does not).
 const WAKE_RANK = { render: 0, widget: 1, notice: 2, agent: 3, dialog: 4 };
-// Load-time checks of what bounding a quit relies on in Pi: a Pi upgrade that moves it says so rather than hanging again.
-const QUIT_UNBOUNDED =
-  "Light can't bound Pi's quit in this Pi version (InteractiveMode#shutdown or runtimeHost.dispose is missing): a quit that hangs on an extension leaves its pane frozen";
+// A load-time check of what naming a hung quit's extensions relies on in Pi.
 const QUIT_UNNAMED =
   "Light can't track extension events in this Pi version (ExtensionRunner#emit is missing): a quit that hangs is still ended, but its log line can't name the extension";
 
@@ -24,22 +23,6 @@ const QUIT_UNNAMED =
 function sameWidget(a, b) {
   if (!a || !Array.isArray(a[0]) || !Array.isArray(b[0])) return false;
   return JSON.stringify(a) === JSON.stringify(b);
-}
-
-// Every method Pi's renderer draws through. Pi 1.11's requestRender() and requestViewRender() both draw through
-// requestFrame(); older Pi has no requestFrame, and its requestRender() calls requestViewRender(). Only the methods
-// present are wrapped, and all go through the one `before` hook, so the status-only check covers whichever Pi draws by.
-export const RENDER_METHODS = ['requestViewRender', 'requestImmediateRender', 'requestFrame'];
-
-export function wrapRenderRequests(ui, before) {
-  for (const method of RENDER_METHODS) {
-    if (typeof ui[method] !== 'function') continue;
-    const request = ui[method].bind(ui);
-    ui[method] = (...args) => {
-      before();
-      return request(...args);
-    };
-  }
 }
 
 // At most `max` code points (never half a surrogate pair, which serde_json would reject), with an ellipsis if cut.
@@ -113,30 +96,19 @@ export class HostController {
   watchSubmits(session) {
     if (!session || this.submitWatched.has(session)) return;
     this.submitWatched.add(session);
-    const this_ = this;
-    for (const name of ['prompt', 'sendCustomMessage', 'sendUserMessage', '_tryExecuteExtensionCommand']) {
-      const original = session[name];
-      if (typeof original !== 'function') continue;
-      // Named, and with no finally block: a cut-off may drop this frame, the session being ended by it.
-      session[name] = function lightSubmit(...args) {
-        this_.submitting++;
-        this_.feed.sync();
-        // Until the call has given the message to the agent (a turn then shows as streaming) or failed.
-        const done = () =>
-          setImmediate(() => {
-            this_.submitting--;
-            this_.feed.sync();
-          });
-        try {
-          const result = original.apply(this, args);
-          Promise.resolve(result).then(done, done);
-          return result;
-        } catch (error) {
-          done();
-          throw error;
-        }
-      };
-    }
+    logMissing(installWrapsOn([PATCHES.countSubmits], session, this), this.warn);
+  }
+
+  // Counts a submit (host/patches/count-submits.mjs) until it has given the message to the agent (a turn then shows as
+  // streaming) or failed: the function returned, called once it has.
+  submitStarted() {
+    this.submitting++;
+    this.feed.sync();
+    return () =>
+      setImmediate(() => {
+        this.submitting--;
+        this.feed.sync();
+      });
   }
 
   // While napped, why the host woke itself and the notices Pi raised that the wake's rebuild of the transcript would
@@ -149,109 +121,120 @@ export class HostController {
   watched = new WeakSet();
   statuses = new Map();
 
+  // The wraps of this session's mode (host/patches/): a napped pane wakes for what would change it, keeps what its
+  // rebuilt transcript would drop, and its quit is bounded. Each calls back into the methods below.
   attach(mode) {
     if (this.mode) return;
     this.mode = mode;
     // Pi draws nothing while its renderer is stopped, silently; a request to draw is what asks a napped pane to wake.
-    // The mode swaps its renderer when it switches between fullscreen and inline, so watch each as it is mounted.
+    // The mode swaps its renderer when it switches between fullscreen and inline, so each is watched as it is mounted.
     this.watchRenderer();
-    const mount = mode.mountInteractiveTui.bind(mode);
-    mode.mountInteractiveTui = (...args) => {
-      const result = mount(...args);
-      this.watchRenderer();
-      return result;
-    };
-    for (const [method, reason] of [
-      ['showWarning', 'notice'],
-      ['showError', 'notice'],
-      ['showStatus', 'notice'],
-    ]) {
-      const show = mode[method].bind(mode);
-      mode[method] = (...args) => {
-        if (this.renderer !== 'napped') return show(...args);
-        // Warnings, errors and status lines are not in the session, so the wake's rebuild would drop them.
-        const before = mode.chatContainer.children.length;
-        this.wakeFor(reason);
-        const result = show(...args);
-        this.missed.push(...mode.chatContainer.children.slice(before));
-        return result;
-      };
-    }
-    // A status set to the text it already has changes nothing, so it does not wake a napped pane: an extension may
-    // re-set its status every second. Text that differs does wake, so the pane never shows a stale status.
-    const status = mode.setExtensionStatus.bind(mode);
-    mode.setExtensionStatus = (key, text) => {
-      const same = this.statuses.get(key) === text;
-      if (text === undefined) this.statuses.delete(key);
-      else this.statuses.set(key, text);
-      this.statusOnly = same && this.renderer === 'napped';
-      try {
-        return status(key, text);
-      } finally {
-        this.statusOnly = false;
-      }
-    };
-    const set = mode.setExtensionWidget.bind(mode);
-    const clear = mode.clearExtensionWidgets.bind(mode);
-    this.showWidgets = () => {
-      for (const [key, args] of this.widgets) set(key, ...args);
-    };
-    this.hideWidgets = clear;
-    mode.setExtensionWidget = (key, content, options) => {
-      // Setting what a widget already shows, or clearing one that is not there, changes nothing, however often an
-      // extension does it. (A widget given as a function cannot be compared, so it counts as changed.)
-      const same =
-        content === undefined ? !this.widgets.has(key) : sameWidget(this.widgets.get(key), [content, options]);
-      if (content === undefined) this.widgets.delete(key);
-      else this.widgets.set(key, [content, options]);
-      if (same && this.renderer === 'napped') return;
-      if (this.renderer !== 'napped') set(key, content, options);
-      else this.wakeFor('widget');
-    };
-    mode.clearExtensionWidgets = () => {
-      this.widgets.clear();
-      clear();
-    };
-    // Launch notices (managed tool warnings, scope notices) sit above the transcript and are not in the session.
-    const renderInitial = mode.renderInitialMessages.bind(mode);
-    mode.renderInitialMessages = () => {
-      this.launchNotices = [...mode.chatContainer.children];
-      renderInitial();
-    };
-    const handleEvent = mode.handleEvent.bind(mode);
+    const { mountWatchesRenderer, noticesWhileNapped, unchangedStatusStaysNapped, widgetsWhileNapped } = PATCHES;
+    const { keepLaunchNotices, countAgentEvents, watchQuit } = PATCHES;
+    installWrapsOn(
+      [
+        mountWatchesRenderer,
+        noticesWhileNapped,
+        unchangedStatusStaysNapped,
+        widgetsWhileNapped,
+        keepLaunchNotices,
+        countAgentEvents,
+      ],
+      mode,
+      this,
+    );
     this.feed.start();
     this.watchSubmits(mode.session);
-    mode.handleEvent = event => {
-      this.progressed++;
-      this.wakeFor('agent');
-      if (event.type === 'tool_execution_start') this.toolsRunning++;
-      if (event.type === 'tool_execution_end') this.toolsRunning = Math.max(0, this.toolsRunning - 1);
-      // Until the reply ends. A retry Pi schedules after agent_end waits its delay with no event and none of these set.
-      if (event.type === 'agent_start') this.agentRunning = true;
-      if (event.type === 'agent_end') this.agentRunning = false;
-      if (event.type === 'turn_start') this.awaitingModel = true;
-      if ((event.type === 'message_end' && event.message?.role === 'assistant') || event.type === 'agent_end')
-        this.awaitingModel = false;
-      if (event.type === 'compaction_start' || event.type === 'compaction_end')
-        this.compacting = event.type === 'compaction_start';
-      // The run and everything it set going is over; a count that missed its end must not hold the session busy.
-      if (event.type === 'agent_settled') {
-        settled(this);
-        // Pi clears its own flags after this event, and the deferred prompts it runs may start the next turn.
-        setImmediate(() => this.feed.sync());
-      }
-      const result = handleEvent(event);
-      this.feed.sync();
-      return result;
-    };
-    // Every quit goes through shutdown(): Ctrl+C twice, Ctrl+D, /quit, an extension's, a signal's and quit()'s.
-    if (typeof mode.shutdown !== 'function') return this.warn(QUIT_UNBOUNDED);
-    const shutdown = mode.shutdown.bind(mode);
-    mode.shutdown = (...args) => {
-      // A quit already under way returns at once, such as Pi's own on a lost terminal, which has a deadline of its own.
-      if (!mode.isShuttingDown) this.watchQuit();
-      return shutdown(...args);
-    };
+    logMissing(installWrapsOn([watchQuit], mode, this), this.warn);
+  }
+
+  // A warning, error or status line, drawn by show(): while napped it wakes the pane, and is kept for after the wake's
+  // rebuild of the transcript, as it is not in the session.
+  showNotice(show) {
+    if (this.renderer !== 'napped') return show();
+    const before = this.mode.chatContainer.children.length;
+    this.wakeFor('notice');
+    const result = show();
+    this.missed.push(...this.mode.chatContainer.children.slice(before));
+    return result;
+  }
+
+  // An extension status set by set(). One set to the text it already has changes nothing, so it does not wake a napped
+  // pane: an extension may re-set its status every second. Text that differs does wake, so no status shows stale.
+  settingStatus(key, text, set) {
+    const same = this.statuses.get(key) === text;
+    if (text === undefined) this.statuses.delete(key);
+    else this.statuses.set(key, text);
+    this.statusOnly = same && this.renderer === 'napped';
+    try {
+      return set();
+    } finally {
+      this.statusOnly = false;
+    }
+  }
+
+  // An extension widget set, or cleared (content undefined): recorded, and whether Pi should draw it now. Setting what
+  // a widget already shows, or clearing one that is not there, changes nothing, however often an extension does it.
+  // (A widget given as a function cannot be compared, so it counts as changed.) A napped pane draws none, and wakes
+  // for one that changed.
+  settingWidget(key, content, options) {
+    if (this.replayingWidgets) return true;
+    const same = content === undefined ? !this.widgets.has(key) : sameWidget(this.widgets.get(key), [content, options]);
+    if (content === undefined) this.widgets.delete(key);
+    else this.widgets.set(key, [content, options]);
+    if (same && this.renderer === 'napped') return false;
+    if (this.renderer !== 'napped') return true;
+    this.wakeFor('widget');
+    return false;
+  }
+
+  clearingWidgets() {
+    if (!this.replayingWidgets) this.widgets.clear();
+  }
+
+  // The recorded widgets drawn again as a pane wakes, or taken out of the view and not the record as it naps.
+  showWidgets() {
+    this.replayWidgets(() => {
+      for (const [key, args] of this.widgets) this.mode.setExtensionWidget(key, ...args);
+    });
+  }
+
+  hideWidgets() {
+    this.replayWidgets(() => this.mode.clearExtensionWidgets());
+  }
+
+  replayWidgets(run) {
+    this.replayingWidgets = true;
+    try {
+      run();
+    } finally {
+      this.replayingWidgets = false;
+    }
+  }
+
+  // An agent event, handled by handle(): it wakes a napped pane and is counted.
+  agentEvent(event, handle) {
+    this.progressed++;
+    this.wakeFor('agent');
+    if (event.type === 'tool_execution_start') this.toolsRunning++;
+    if (event.type === 'tool_execution_end') this.toolsRunning = Math.max(0, this.toolsRunning - 1);
+    // Until the reply ends. A retry Pi schedules after agent_end waits its delay with no event and none of these set.
+    if (event.type === 'agent_start') this.agentRunning = true;
+    if (event.type === 'agent_end') this.agentRunning = false;
+    if (event.type === 'turn_start') this.awaitingModel = true;
+    if ((event.type === 'message_end' && event.message?.role === 'assistant') || event.type === 'agent_end')
+      this.awaitingModel = false;
+    if (event.type === 'compaction_start' || event.type === 'compaction_end')
+      this.compacting = event.type === 'compaction_start';
+    // The run and everything it set going is over; a count that missed its end must not hold the session busy.
+    if (event.type === 'agent_settled') {
+      settled(this);
+      // Pi clears its own flags after this event, and the deferred prompts it runs may start the next turn.
+      setImmediate(() => this.feed.sync());
+    }
+    const result = handle();
+    this.feed.sync();
+    return result;
   }
 
   // Bounds Pi's quit, which can wait forever on an extension (quit-watch.mjs): past QUIT_TIMEOUT, or on ^C once Pi has
@@ -264,13 +247,7 @@ export class HostController {
     const watch = { ended: false, stdin };
     this.quitWatch = watch;
     const released = new Promise(resolve => (watch.release = resolve));
-    const host = mode.runtimeHost;
-    if (typeof host?.dispose === 'function') {
-      const dispose = host.dispose;
-      host.dispose = function (...args) {
-        return Promise.race([dispose.apply(this, args), released]);
-      };
-    } else this.warn(QUIT_UNBOUNDED);
+    logMissing(installWrapsOn([PATCHES.releaseDispose], mode.runtimeHost, { released }), this.warn);
     const timeout = Number(process.env.LIGHT_QUIT_TIMEOUT) > 0 ? Number(process.env.LIGHT_QUIT_TIMEOUT) : QUIT_TIMEOUT;
     watch.timeout = timeout;
     watch.timer = setTimeout(
@@ -354,20 +331,23 @@ export class HostController {
     const ui = this.mode.renderer;
     if (!ui || this.watched.has(ui)) return;
     this.watched.add(ui);
-    // From here the terminal answers keys and queries: lightd lifts its hold on a moved session's input and its
-    // replies, so a dialog in session_start can be answered, before init ends.
-    if (typeof ui.start === 'function') {
-      const start = ui.start.bind(ui);
-      ui.start = (...args) => {
-        this.drawing = true;
-        return start(...args);
-      };
-    }
-    wrapRenderRequests(ui, () => {
-      if (!this.statusOnly) this.wakeFor('render');
-      // A dialog opening or closing asks to draw.
-      this.feed.sync();
-    });
+    // Each on its own: a Pi with no start() to wrap still wakes for draws.
+    for (const patch of [PATCHES.startMarksDrawing, PATCHES.renderWakesNap])
+      logMissing(installWrapsOn([patch], ui, this), this.warn);
+  }
+
+  // The renderer started (host/patches/start-marks-drawing.mjs): from here the terminal answers keys and queries, so
+  // lightd lifts its hold on a moved session's input and its replies, and a dialog in session_start can be answered,
+  // before init ends.
+  startedDrawing() {
+    this.drawing = true;
+  }
+
+  // Pi asked its renderer to draw (host/patches/render-wakes-nap.mjs).
+  renderRequested() {
+    if (!this.statusOnly) this.wakeFor('render');
+    // A dialog opening or closing asks to draw.
+    this.feed.sync();
   }
 
   // Something would change the screen: Pi asked to draw, a widget changed, an agent event or a notice arrived. A napped

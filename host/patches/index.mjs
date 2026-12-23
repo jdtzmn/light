@@ -14,23 +14,34 @@ import ClaimOnInit from './claim-on-init.mjs';
 import ClaimOnRebind from './claim-on-rebind.mjs';
 import ClaimOnSwitch from './claim-on-switch.mjs';
 import ClearExtensionCache from './clear-extension-cache.mjs';
+import CountAgentEvents from './count-agent-events.mjs';
+import CountSubmits from './count-submits.mjs';
 import CrashReason from './crash-reason.mjs';
 import ExtensionEventCount from './extension-event-count.mjs';
 import ExtensionsLoading from './extensions-loading.mjs';
 import FinishDispose from './finish-dispose.mjs';
 import HoldPersist from './hold-persist.mjs';
+import KeepLaunchNotices from './keep-launch-notices.mjs';
 import KittyProtocolActive from './kitty-protocol-active.mjs';
 import LoadExtensionModule from './load-extension-module.mjs';
+import MountWatchesRenderer from './mount-watches-renderer.mjs';
 import NoPersistAfterEnd from './no-persist-after-end.mjs';
 import NoSuspend from './no-suspend.mjs';
+import NoticesWhileNapped from './notices-while-napped.mjs';
 import RebuildChat from './rebuild-chat.mjs';
 import RelaunchOnModelChange from './relaunch-on-model-change.mjs';
 import RelaunchOnRebind from './relaunch-on-rebind.mjs';
+import ReleaseDispose from './release-dispose.mjs';
 import ReloadWarning from './reload-warning.mjs';
+import RenderWakesNap from './render-wakes-nap.mjs';
+import StartMarksDrawing from './start-marks-drawing.mjs';
 import StartTerminal from './start-terminal.mjs';
 import TerminalLostReason from './terminal-lost-reason.mjs';
 import ThemeRedrawsEverySession from './theme-redraws-every-session.mjs';
 import TrackedDetachedChildPids from './tracked-detached-child-pids.mjs';
+import UnchangedStatusStaysNapped from './unchanged-status-stays-napped.mjs';
+import WatchQuit from './watch-quit.mjs';
+import WidgetsWhileNapped from './widgets-while-napped.mjs';
 
 export const PATCHES = Object.freeze({
   loadExtensionModule: new LoadExtensionModule(),
@@ -59,6 +70,17 @@ export const PATCHES = Object.freeze({
   relaunchOnModelChange: new RelaunchOnModelChange(),
   noPersistAfterEnd: new NoPersistAfterEnd(),
   themeRedrawsEverySession: new ThemeRedrawsEverySession(),
+  mountWatchesRenderer: new MountWatchesRenderer(),
+  startMarksDrawing: new StartMarksDrawing(),
+  renderWakesNap: new RenderWakesNap(),
+  noticesWhileNapped: new NoticesWhileNapped(),
+  unchangedStatusStaysNapped: new UnchangedStatusStaysNapped(),
+  widgetsWhileNapped: new WidgetsWhileNapped(),
+  keepLaunchNotices: new KeepLaunchNotices(),
+  countAgentEvents: new CountAgentEvents(),
+  countSubmits: new CountSubmits(),
+  watchQuit: new WatchQuit(),
+  releaseDispose: new ReleaseDispose(),
   rebuildChat: new RebuildChat(),
   startTerminal: new StartTerminal(),
   finishDispose: new FinishDispose(),
