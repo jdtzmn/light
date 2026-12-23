@@ -56,18 +56,24 @@ pub fn due(activity: &Activity, now: Instant, thresholds: Thresholds) -> bool {
 /// Focus reports, mouse motion, scrolling and button releases, kitty key releases and the terminal's answers to queries
 /// are not. An escape sequence cut off at the end is not a key either: the rest is on its way.
 pub fn wakes(input: &[u8]) -> bool {
+    scan(input).is_none()
+}
+
+/// `None` when `input` holds a key; else where the escape sequence cut off at its end begins (its length if none
+/// is), so the caller can read that sequence again with the rest of it.
+pub fn scan(input: &[u8]) -> Option<usize> {
     let mut at = 0;
     while at < input.len() {
         if input[at] != 0x1b {
-            return true;
+            return None;
         }
         match sequence(&input[at..]) {
-            Sequence::Key => return true,
+            Sequence::Key => return None,
             Sequence::Report(length) => at += length,
-            Sequence::Partial => return false,
+            Sequence::Partial => return Some(at),
         }
     }
-    false
+    Some(input.len())
 }
 
 enum Sequence {
@@ -331,6 +337,16 @@ mod tests {
         ] {
             assert!(!wakes(input), "{input:?}");
         }
+    }
+
+    #[test]
+    fn a_cut_off_sequence_is_where_the_next_frame_goes_on() {
+        assert_eq!(scan(b"\x1b[I\x1b[<35;10"), Some(3));
+        assert_eq!(scan(b"\x1b[I"), Some(3));
+        assert_eq!(scan(b"x\x1b["), None);
+        // Its end, read alone, would be text.
+        assert!(wakes(b";5M"));
+        assert!(!wakes(b"\x1b[<35;10;5M"));
     }
 
     #[test]

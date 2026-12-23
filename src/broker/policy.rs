@@ -9,6 +9,8 @@ use crate::relocate::{Event, Request, Target};
 
 /// The owner of the moves `light reload` asks for.
 const RELOAD: &str = "reload";
+/// Reload's moves replace a waiting hibernation, which may wait for hours on a session that keeps saying no.
+const RELOAD_PRIORITY: u8 = 1;
 
 /// The owner of the moves that take a session its shared host moved to its own process back to a shared one.
 const MOVE_BACK: &str = "move-back";
@@ -73,7 +75,9 @@ impl Broker {
                 continue;
             }
             let reason = format!("host.model is now {}", model.name());
-            match self.relocate_session(slot, Request::new(RELOAD, Target::Default, reason)) {
+            let mut request = Request::new(RELOAD, Target::Default, reason);
+            request.priority = RELOAD_PRIORITY;
+            match self.relocate_session(slot, request) {
                 Ok(()) => {}
                 // Already closing or reopening for an earlier move, which may end on another model: it is asked again
                 // once that move is over (`reload_after_move`).
@@ -186,6 +190,7 @@ impl Broker {
                 || session.moving.is_some()
                 || session.writer.is_none()
                 || session.starting()
+                || session.hibernate_after.is_some_and(|after| now < after)
             {
                 continue;
             }
