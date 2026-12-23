@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { wrapRenderRequests } from '../controller.mjs';
+import { installWrapsOn, PATCHES } from '../patcher/index.mjs';
 
 // A stub of Pi's renderer. Pi 1.11 adds `requestFrame`; Pi 1.9 has only the first two.
 function stub(methods) {
@@ -16,7 +16,10 @@ function stub(methods) {
 test('every render method the renderer has runs the one hook, then the original', () => {
   const { ui, calls } = stub(['requestViewRender', 'requestImmediateRender', 'requestFrame']);
   const seen = [];
-  wrapRenderRequests(ui, () => seen.push(calls.length));
+  assert.deepEqual(
+    installWrapsOn([PATCHES.renderWakesNap], ui, { renderRequested: () => seen.push(calls.length) }),
+    [],
+  );
   ui.requestFrame('a');
   ui.requestViewRender();
   ui.requestImmediateRender();
@@ -31,8 +34,13 @@ test('every render method the renderer has runs the one hook, then the original'
 test('a renderer without requestFrame (Pi 1.9) is wrapped without inventing one', () => {
   const { ui } = stub(['requestViewRender', 'requestImmediateRender']);
   let hooks = 0;
-  wrapRenderRequests(ui, () => hooks++);
+  installWrapsOn([PATCHES.renderWakesNap], ui, { renderRequested: () => hooks++ });
   assert.equal('requestFrame' in ui, false);
   ui.requestViewRender();
   assert.equal(hooks, 1);
+});
+
+test('a renderer with none of the methods is reported, not wrapped', () => {
+  const [{ error }] = installWrapsOn([PATCHES.renderWakesNap], {}, { renderRequested() {} });
+  assert.equal(error, 'TuiBase has no requestViewRender to wrap');
 });
