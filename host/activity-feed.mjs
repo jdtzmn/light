@@ -3,13 +3,14 @@
 // Terminal output cannot tell a working session from one whose extension rewrites its status text every second, so
 // the host says. Each time the state changes it sends one numbered snapshot:
 //
-//   {"activity": {v: 1, epoch, seq, turn, tools, background, blocked, errors}}
+//   {"activity": {v: 1, epoch, seq, turn, tools, background, blocked, errors, errored}}
 //
 // - `epoch` names this host process and `seq` counts its snapshots from 1, so lightd sees a snapshot it missed (a jump)
 //   or that came late, and asks for the state again: `status` carries the latest as `feed`.
 // - `turn` is the agent mid-turn (streaming, compacting, retrying or a message queued), `tools` the tool calls
 //   running, `background` the commands the user started and Pi still runs, `blocked` a dialog or overlay waiting for the
-//   user, `errors` how many times the session errored: a rise is an error.
+//   user or the terminal is not the editor's, `errors` how many times the session's own status went to error (a rise is
+//   an error; an extension's error notice is not one), `errored` whether it is in that error now.
 // - Snapshots are whole, so one that is lost is repaired by the next. A host that sends none (one from before this)
 //   is read by its output instead; lightd never takes silence for idle.
 //
@@ -33,12 +34,42 @@ export function busyState(controller) {
         session?.isStreaming ||
         session?.isCompacting ||
         session?.isRetrying ||
-        session?.pendingMessageCount > 0,
+        session?.pendingMessageCount > 0 ||
+        // A prompt on its way to the agent is not yet a turn: an input hook, a token refresh, a message held until the
+        // agent settles, an extension command or message still being sent (host/controller.mjs watchSubmits).
+        session?._promptPreflightCount > 0 ||
+        session?._isEmittingAgentSettled ||
+        session?._deferredSettledActions?.length > 0 ||
+        controller.submitting > 0,
     ),
     tools: controller.toolsRunning,
     // The command the user started and Pi still runs.
     background: session?.isBashRunning ? 1 : 0,
   };
+}
+
+// Waiting for the user, or for a terminal that is not the editor's: what the nap refuses with "waiting for terminal UI"
+// (controller.mjs), plus an editor an extension replaced. A dialog in session_start counts too.
+export function blockedState(controller, activity) {
+  const mode = controller.mode;
+  const ui = mode?.ui;
+  if (activity === 'blocked' || ui?.hasOverlay?.()) return true;
+  // A napped session has let go of the terminal on purpose.
+  if (controller.renderer !== 'awake' || !ui) return false;
+  return Boolean(
+    ui.ownsTerminal === false ||
+      (mode.editor && ui.getFocusedComponent?.() !== mode.editor) ||
+      (mode.defaultEditor && mode.editor !== mode.defaultEditor),
+  );
+}
+
+// Pi's run and everything it set going is over (agent_settled). A count whose end was missed must not hold the session
+// busy for ever, and the heartbeat would keep saying so.
+export function settled(controller) {
+  controller.toolsRunning = 0;
+  controller.awaitingModel = false;
+  controller.compacting = false;
+  controller.agentRunning = false;
 }
 
 export class ActivityFeed {
@@ -57,15 +88,15 @@ export class ActivityFeed {
   state() {
     const controller = this.controller;
     const mode = controller.mode;
+    controller.watchSubmits(mode?.session);
     const activity = controller.programActivity().activity;
     if (activity === 'error' && !this.inError) this.errors++;
     this.inError = activity === 'error';
     return {
       ...busyState(controller),
-      blocked: Boolean(
-        controller.renderer !== 'starting' && (activity === 'blocked' || (mode?.ui?.hasOverlay?.() ?? false)),
-      ),
+      blocked: blockedState(controller, activity),
       errors: this.errors,
+      errored: activity === 'error',
     };
   }
 
@@ -83,20 +114,14 @@ export class ActivityFeed {
   }
 
   // Repeats a busy state every HEARTBEAT_MS; an idle host sends nothing. Unref'd, so it never keeps a host alive.
-  start() {
-    this.timer ??= setInterval(() => this.sync(true), HEARTBEAT_MS);
+  start(every = HEARTBEAT_MS) {
+    this.timer ??= setInterval(() => this.sync(true), every);
     this.timer.unref?.();
   }
 
   stop() {
     clearInterval(this.timer);
     this.timer = undefined;
-  }
-
-  // The session errored without Pi's program status saying so: the host's own error notice.
-  error() {
-    this.errors++;
-    this.sync();
   }
 
   // The latest state, for a lightd that asks (status) or connects late.

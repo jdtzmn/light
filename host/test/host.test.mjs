@@ -152,27 +152,59 @@ test('a status set right before a dialog still wakes the host for the dialog', {
   assert.deepEqual([status.renderer, status.activity, status.woke], ['awake', 'blocked', 'dialog']);
 });
 
-test('the activity feed numbers its snapshots and reports a turn, a tool and a dialog', { timeout: 30000 }, async t => {
+const feedOf = async (live, wanted) =>
+  eventually('feed', async () => {
+    const feed = (await live.request('status')).feed;
+    return wanted(feed) ? feed : undefined;
+  });
+
+test('the activity feed numbers its snapshots and reports a turn and a running tool', { timeout: 30000 }, async t => {
   const sandbox = createSandbox();
   t.after(() => sandbox.dispose());
   const slot = sandbox.session('feed');
   const live = await started(t, slot);
   const idle = (await live.request('status')).feed;
-  assert.deepEqual([idle.v, idle.turn, idle.tools, idle.blocked], [1, false, 0, false]);
+  assert.deepEqual([idle.v, idle.turn, idle.tools, idle.blocked, idle.errored], [1, false, 0, false, false]);
   await typeAndSubmit(live.tty, 'fixture park F1');
-  const working = await eventually('turn in the feed', async () => {
-    const feed = (await live.request('status')).feed;
-    return feed.turn ? feed : undefined;
-  });
+  const working = await feedOf(live, feed => feed.turn);
   assert.equal(working.epoch, idle.epoch);
   assert.ok(working.seq > idle.seq);
   const refused = await live.request('nap');
   assert.match(refused.reason, /agent is working/);
   slot.release('F1');
-  await eventually('turn over', async () => {
-    const feed = (await live.request('status')).feed;
-    return !feed.turn && feed.tools === 0 ? feed : undefined;
-  });
+  await feedOf(live, feed => !feed.turn && feed.tools === 0);
+
+  await typeAndSubmit(live.tty, 'fixture quiet Q1');
+  const tool = await feedOf(live, feed => feed.tools === 1);
+  assert.equal(tool.turn, true);
+  slot.release('Q1');
+  await feedOf(live, feed => !feed.turn && feed.tools === 0);
+});
+
+test('the feed says blocked while a dialog is open', { timeout: 30000 }, async t => {
+  const sandbox = createSandbox();
+  t.after(() => sandbox.dispose());
+  const slot = sandbox.session('feedblocked', { dialog: 'answer' });
+  const live = await started(t, slot);
+  slot.trigger('dialog');
+  await live.tty.waitForScreen('dialog', screen => has(screen, 'FIXTURE-QUESTION'));
+  await feedOf(live, feed => feed.blocked);
+});
+
+test('a slow extension command counts as a turn, and an error notice is not an error', { timeout: 30000 }, async t => {
+  const sandbox = createSandbox();
+  t.after(() => sandbox.dispose());
+  const slot = sandbox.session('feedcommand');
+  const live = await started(t, slot);
+  await typeAndSubmit(live.tty, '/fixture-slow');
+  const submitting = await feedOf(live, feed => feed.turn);
+  assert.equal(submitting.tools, 0, 'no agent turn yet, but a prompt is being run');
+  slot.trigger('error-notice');
+  await live.tty.waitForScreen('notice', screen => has(screen, 'FIXTURE-NOTICE'));
+  const during = (await live.request('status')).feed;
+  assert.deepEqual([during.errors, during.errored], [0, false]);
+  slot.release('SLOW');
+  await feedOf(live, feed => !feed.turn);
 });
 
 test('a dialog raised while napped wakes the host and is shown at once', { timeout: 30000 }, async t => {

@@ -1,7 +1,7 @@
 import { createServer } from 'node:net';
 import { rmSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
-import { ActivityFeed, busyState } from './activity-feed.mjs';
+import { ActivityFeed, busyState, settled } from './activity-feed.mjs';
 import { Collector } from './idle-collect.mjs';
 import { QUIT_TIMEOUT, describeQuitHang, trackingEvents } from './quit-watch.mjs';
 
@@ -100,6 +100,39 @@ export class HostController {
   agentRunning = false;
   compacting = false;
 
+  // Calls of the session's own that submit a message or run an extension command, and may not reach the agent for a
+  // while. (Mirrors host/controller.mjs on #186, which uses the count for moves.)
+  submitting = 0;
+  submitWatched = new WeakSet();
+  watchSubmits(session) {
+    if (!session || this.submitWatched.has(session)) return;
+    this.submitWatched.add(session);
+    const this_ = this;
+    for (const name of ['prompt', 'sendCustomMessage', 'sendUserMessage', '_tryExecuteExtensionCommand']) {
+      const original = session[name];
+      if (typeof original !== 'function') continue;
+      // Named, and with no finally block: a cut-off may drop this frame, the session being ended by it.
+      session[name] = function lightSubmit(...args) {
+        this_.submitting++;
+        this_.feed.sync();
+        // Until the call has given the message to the agent (a turn then shows as streaming) or failed.
+        const done = () =>
+          setImmediate(() => {
+            this_.submitting--;
+            this_.feed.sync();
+          });
+        try {
+          const result = original.apply(this, args);
+          Promise.resolve(result).then(done, done);
+          return result;
+        } catch (error) {
+          done();
+          throw error;
+        }
+      };
+    }
+  }
+
   // While napped, why the host woke itself and the notices Pi raised that the wake's rebuild of the transcript would
   // drop. `settling` covers nap() and wake()'s own render requests, which are not Pi asking to draw.
   woke = undefined;
@@ -138,11 +171,6 @@ export class HostController {
         return result;
       };
     }
-    const showError = mode.showError.bind(mode);
-    mode.showError = (...args) => {
-      this.feed.error();
-      return showError(...args);
-    };
     // A status set to the text it already has changes nothing, so it does not wake a napped pane: an extension may
     // re-set its status every second. Text that differs does wake, so the pane never shows a stale status.
     const status = mode.setExtensionStatus.bind(mode);
@@ -186,6 +214,7 @@ export class HostController {
     };
     const handleEvent = mode.handleEvent.bind(mode);
     this.feed.start();
+    this.watchSubmits(mode.session);
     mode.handleEvent = event => {
       this.progressed++;
       this.wakeFor('agent');
@@ -199,6 +228,12 @@ export class HostController {
         this.awaitingModel = false;
       if (event.type === 'compaction_start' || event.type === 'compaction_end')
         this.compacting = event.type === 'compaction_start';
+      // The run and everything it set going is over; a count that missed its end must not hold the session busy.
+      if (event.type === 'agent_settled') {
+        settled(this);
+        // Pi clears its own flags after this event, and the deferred prompts it runs may start the next turn.
+        setImmediate(() => this.feed.sync());
+      }
       const result = handleEvent(event);
       this.feed.sync();
       return result;

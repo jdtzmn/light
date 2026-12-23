@@ -57,6 +57,8 @@ export default function fixture(pi) {
       ctx.ui.setStatus('light-test', 'FIXTURE-READY');
       await triggers['trigger-dialog'](ctx);
     },
+    // An extension's error notice is not the session erroring.
+    'trigger-error-notice': ctx => ctx.ui.notify('FIXTURE-NOTICE', 'error'),
     'trigger-agent': () => {
       pi.sendUserMessage('fixture fast selfstarted');
     },
@@ -115,6 +117,16 @@ export default function fixture(pi) {
   });
 
   // A tool call that runs, with no output, until its gate opens.
+  // An extension command that runs until its gate opens: a prompt being submitted that no turn shows yet.
+  pi.registerCommand('fixture-slow', {
+    description: 'Wait for the test',
+    async handler() {
+      record('command-running');
+      await wait('release-SLOW');
+      record('command-done');
+    },
+  });
+
   pi.registerTool({
     name: 'fixture_quiet',
     label: 'Fixture quiet',
