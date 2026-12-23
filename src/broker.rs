@@ -279,11 +279,7 @@ impl AutoNap {
     /// When the renderer should nap, if it is to: never while napping is off or something is running.
     fn due(&self) -> Option<Instant> {
         let quiet = self.quiet();
-        let due = self
-            .policy
-            .enabled
-            .then(|| self.activity.due_for(quiet))
-            .flatten()?;
+        let due = self.policy.enabled.then(|| self.activity.due_for(quiet)).flatten()?;
         let due = due.max(self.rearmed_at.checked_add(quiet)?);
         Some(self.retry_at.map_or(due, |retry| due.max(retry)))
     }

@@ -113,8 +113,12 @@ pub struct State {
     pub background: u32,
     /// A dialog or overlay waits for the user: not a moment to nap or move the session.
     pub blocked: bool,
-    /// How many errors the session has had; a rise is an error, which is activity.
+    /// How many errors the session has had; a rise is an error, which is activity. Only the session's own count:
+    /// an extension's error notice is not one.
     pub errors: u32,
+    /// The session is in an error now (Pi's program status is `error`), as of this update. Hibernation reads it
+    /// with [`Activity::quiet_for`] to tell "errored an hour ago" from "errored once yesterday".
+    pub errored: bool,
 }
 
 impl State {
@@ -177,6 +181,8 @@ pub struct Activity {
     epoch: u64,
     seq: u64,
     errors: u32,
+    /// The host's busy word ran out unrepeated (see [`LEASE`]): what the session is doing is not known.
+    lapsed: bool,
     /// An update was missed or arrived late since the host last said everything.
     resync: bool,
 }
@@ -206,6 +212,7 @@ impl Activity {
             epoch: 0,
             seq: 0,
             errors: 0,
+            lapsed: false,
             resync: false,
         }
     }
@@ -282,6 +289,20 @@ impl Activity {
     /// Whether the host should be asked for its state: an update was missed or arrived late.
     pub fn needs_resync(&self) -> bool {
         self.resync
+    }
+
+    /// Whether the host said the session was busy and then went silent for [`LEASE`]: it may be stuck or still
+    /// working, and nothing says which. Reads as idle for [`Activity::is_idle_for`], which is right for nap; a
+    /// consumer that cannot undo its act (hibernation, draining) should ask the host again first. Ends with the
+    /// host's next word.
+    pub fn lease_lapsed(&self, now: Instant) -> bool {
+        self.lapsed
+            || (self.fed && self.hosted.busy() && self.lease_end().is_some_and(|end| now.max(self.latest) >= end))
+    }
+
+    /// Whether the host says the session is in an error now; `false` for a session no host feeds.
+    pub fn errored(&self) -> bool {
+        self.fed && self.hosted.errored
     }
 
     /// When the user last typed or came back, if they have.
@@ -383,6 +404,7 @@ impl Activity {
         (self.epoch, self.seq) = (update.epoch, update.seq);
         self.errors = state.errors;
         self.hosted = state;
+        self.lapsed = false;
         self.leased_at = now;
     }
 
@@ -395,7 +417,11 @@ impl Activity {
             && now >= end
         {
             self.last_activity = self.last_activity.max(end);
-            self.hosted = State::default();
+            self.hosted = State {
+                errored: self.hosted.errored,
+                ..State::default()
+            };
+            self.lapsed = true;
         }
     }
 
@@ -404,6 +430,7 @@ impl Activity {
         self.fed = false;
         self.hosted = State::default();
         (self.epoch, self.seq, self.errors) = (0, 0, 0);
+        self.lapsed = false;
         self.resync = false;
     }
 
@@ -1126,6 +1153,75 @@ mod tests {
     }
 
     #[test]
+    fn a_lapsed_lease_is_its_own_state_until_the_host_speaks_again() {
+        let clock = Clock::new();
+        let mut activity = Activity::new(clock.at(0));
+        let working = State {
+            turn: true,
+            ..State::default()
+        };
+        let busy = |seq| Update {
+            epoch: EPOCH,
+            seq,
+            state: working,
+        };
+        assert!(!activity.lease_lapsed(clock.at(1)), "nothing was said");
+        activity.apply(clock.at(1), Event::Host(busy(1)));
+        assert!(!activity.lease_lapsed(clock.at(60)));
+        assert!(activity.lease_lapsed(clock.at(61)), "before anything applied the lapse");
+        assert!(!activity.busy_at(clock.at(61)));
+        activity.tick(clock.at(100));
+        assert!(activity.lease_lapsed(clock.at(100)), "and after");
+        assert!(
+            activity.is_idle_for(clock.at(200), THRESHOLD),
+            "nap may take it as idle"
+        );
+        activity.apply(clock.at(101), Event::Host(busy(2)));
+        assert!(!activity.lease_lapsed(clock.at(102)));
+        // A host that said idle and fell silent has nothing to lapse.
+        activity.apply(clock.at(103), update(3, State::default()));
+        assert!(!activity.lease_lapsed(clock.at(500)));
+    }
+
+    #[test]
+    fn errored_is_the_hosts_word_for_now_and_clears_with_its_next() {
+        let clock = Clock::new();
+        let mut activity = Activity::new(clock.at(0));
+        assert!(!activity.errored());
+        let errored = State {
+            errored: true,
+            errors: 1,
+            ..State::default()
+        };
+        activity.apply(
+            clock.at(1),
+            Event::Host(Update {
+                epoch: EPOCH,
+                seq: 1,
+                state: errored,
+            }),
+        );
+        assert!(activity.errored());
+        assert_eq!(activity.quiet_for(clock.at(3)), Some(Duration::from_secs(2)));
+        let recovered = State {
+            errored: false,
+            errors: 1,
+            ..State::default()
+        };
+        activity.apply(
+            clock.at(4),
+            Event::Host(Update {
+                epoch: EPOCH,
+                seq: 2,
+                state: recovered,
+            }),
+        );
+        assert!(!activity.errored());
+        // The same count again is not a new error.
+        assert_eq!(activity.quiet_for(clock.at(6)), Some(Duration::from_secs(5)));
+    }
+
+    #[test]
     fn stale_times_and_thresholds_that_overflow_are_safe() {
         let clock = Clock::new();
         let mut activity = Activity::new(clock.at(10));
@@ -1324,6 +1420,7 @@ mod tests {
                             background: random.next(2) as u32,
                             blocked: random.next(6) == 0,
                             errors: state.errors + u32::from(random.next(12) == 0),
+                            errored: false,
                         };
                         seq += 1;
                         // Some updates are lost on the way: the host's numbers jump.
