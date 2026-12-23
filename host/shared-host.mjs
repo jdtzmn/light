@@ -473,6 +473,8 @@ const shardIsolation = new Set(['transpile-cache.mjs', 'prefetch.mjs', 'transfor
 // isolation.cutting() resets), or a file the isolation loader evaluated for the session's extensions (their own
 // code or a dependency they share, each session running its own instance); never the host's own.
 const droppable = (frame, session) => {
+  // The controller's wrapper on a submit (prompt, an extension command or message): it leaves only a count behind.
+  if (frame.file.endsWith('/controller.mjs') && frameName(frame) === 'lightSubmit') return true;
   if (frame.file.startsWith('node:')) return nodeFrames.has(`${frame.file} ${frameName(frame)}`);
   const pi = inPi(frame.file);
   if (pi !== undefined) return piFrames.has(`${pi} ${frameName(frame)}`);
@@ -638,6 +640,11 @@ function spawnSession({ session: id, args = [], cwd, env = hostEnv, columns = 80
     progress: step => {
       state.step = step;
       for (const socket of state.waiters) socket.write(`${JSON.stringify({ progress: step })}\n`);
+    },
+    // What the session is doing, for lightd's idle detection (host/activity-feed.mjs); the latest is kept for a late wait.
+    activity: snapshot => {
+      state.latest = snapshot;
+      for (const socket of state.waiters) socket.write(`${JSON.stringify({ activity: snapshot })}\n`);
     },
     // A problem with Pi's terminal handling that lightd.log should show, once per cause.
     warn: message => logEvery(message, `session ${state.id}: ${message}`),
@@ -826,6 +833,7 @@ async function handle(request, socket) {
       if (state.relaunch) socket.write(`${JSON.stringify({ relaunch: state.relaunch })}\n`);
       socket.write(state.unsent.splice(0).join(''));
       if (state.step) socket.write(`${JSON.stringify({ progress: state.step })}\n`);
+      if (state.latest) socket.write(`${JSON.stringify({ activity: state.latest })}\n`);
       state.waiters.add(socket);
       socket.on('close', () => state.waiters.delete(socket));
       return undefined;

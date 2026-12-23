@@ -14,7 +14,7 @@ async function apis({ tty, control }) {
   const file = join(control, 'apis.json');
   rmSync(file, { force: true });
   await typeAndSubmit(tty, '/api-list');
-  return eventually('api list', () => existsSync(file) && JSON.parse(readFileSync(file, 'utf8')));
+  return eventually('api list', () => (existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : undefined));
 }
 
 test("shared: a session's /reload keeps the API providers another session registered", { timeout: 90000 }, async t => {

@@ -1,6 +1,7 @@
 import { createServer } from 'node:net';
 import { rmSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
+import { ActivityFeed, busyState, settled } from './activity-feed.mjs';
 import { Collector } from './idle-collect.mjs';
 import { QUIT_TIMEOUT, describeQuitHang, trackingEvents } from './quit-watch.mjs';
 
@@ -19,6 +20,28 @@ const QUIT_UNNAMED =
 
 // Owns one InteractiveMode's renderer lifecycle. Napping stops only the view: the mode stays
 // subscribed to the session, so the agent loop, extensions and dialogs keep their normal paths.
+// Whether two widget settings ([content, options]) show the same: text lines only; anything else counts as different.
+function sameWidget(a, b) {
+  if (!a || !Array.isArray(a[0]) || !Array.isArray(b[0])) return false;
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+// Every method Pi's renderer draws through. Pi 1.11's requestRender() and requestViewRender() both draw through
+// requestFrame(); older Pi has no requestFrame, and its requestRender() calls requestViewRender(). Only the methods
+// present are wrapped, and all go through the one `before` hook, so the status-only check covers whichever Pi draws by.
+export const RENDER_METHODS = ['requestViewRender', 'requestImmediateRender', 'requestFrame'];
+
+export function wrapRenderRequests(ui, before) {
+  for (const method of RENDER_METHODS) {
+    if (typeof ui[method] !== 'function') continue;
+    const request = ui[method].bind(ui);
+    ui[method] = (...args) => {
+      before();
+      return request(...args);
+    };
+  }
+}
+
 export class HostController {
   renderer = 'starting';
   serial = Promise.resolve();
@@ -36,6 +59,11 @@ export class HostController {
   step = undefined;
   // Where a step goes: the dedicated host's `events` stream; the shard hosts pass it to their `wait`.
   progress = step => this.emit({ progress: step });
+
+  // What the session is doing, told to lightd as it changes (host/activity-feed.mjs); the shard hosts pass `activity`
+  // on to their `wait`.
+  feed = new ActivityFeed(this);
+  activity = snapshot => this.emit({ activity: snapshot });
 
   // Collects the old view's memory after a nap; the shared host swaps in one that waits for the shard to be idle.
   collector = new Collector();
@@ -69,7 +97,41 @@ export class HostController {
   progressed = 0;
   toolsRunning = 0;
   awaitingModel = false;
+  agentRunning = false;
   compacting = false;
+
+  // Calls of the session's own that submit a message or run an extension command, and may not reach the agent for a
+  // while. (Mirrors host/controller.mjs on #186, which uses the count for moves.)
+  submitting = 0;
+  submitWatched = new WeakSet();
+  watchSubmits(session) {
+    if (!session || this.submitWatched.has(session)) return;
+    this.submitWatched.add(session);
+    const this_ = this;
+    for (const name of ['prompt', 'sendCustomMessage', 'sendUserMessage', '_tryExecuteExtensionCommand']) {
+      const original = session[name];
+      if (typeof original !== 'function') continue;
+      // Named, and with no finally block: a cut-off may drop this frame, the session being ended by it.
+      session[name] = function lightSubmit(...args) {
+        this_.submitting++;
+        this_.feed.sync();
+        // Until the call has given the message to the agent (a turn then shows as streaming) or failed.
+        const done = () =>
+          setImmediate(() => {
+            this_.submitting--;
+            this_.feed.sync();
+          });
+        try {
+          const result = original.apply(this, args);
+          Promise.resolve(result).then(done, done);
+          return result;
+        } catch (error) {
+          done();
+          throw error;
+        }
+      };
+    }
+  }
 
   // While napped, why the host woke itself and the notices Pi raised that the wake's rebuild of the transcript would
   // drop. `settling` covers nap() and wake()'s own render requests, which are not Pi asking to draw.
@@ -79,6 +141,7 @@ export class HostController {
   settling = false;
   missed = [];
   watched = new WeakSet();
+  statuses = new Map();
 
   attach(mode) {
     if (this.mode) return;
@@ -108,6 +171,20 @@ export class HostController {
         return result;
       };
     }
+    // A status set to the text it already has changes nothing, so it does not wake a napped pane: an extension may
+    // re-set its status every second. Text that differs does wake, so the pane never shows a stale status.
+    const status = mode.setExtensionStatus.bind(mode);
+    mode.setExtensionStatus = (key, text) => {
+      const same = this.statuses.get(key) === text;
+      if (text === undefined) this.statuses.delete(key);
+      else this.statuses.set(key, text);
+      this.statusOnly = same && this.renderer === 'napped';
+      try {
+        return status(key, text);
+      } finally {
+        this.statusOnly = false;
+      }
+    };
     const set = mode.setExtensionWidget.bind(mode);
     const clear = mode.clearExtensionWidgets.bind(mode);
     this.showWidgets = () => {
@@ -115,8 +192,13 @@ export class HostController {
     };
     this.hideWidgets = clear;
     mode.setExtensionWidget = (key, content, options) => {
+      // Setting what a widget already shows, or clearing one that is not there, changes nothing, however often an
+      // extension does it. (A widget given as a function cannot be compared, so it counts as changed.)
+      const same =
+        content === undefined ? !this.widgets.has(key) : sameWidget(this.widgets.get(key), [content, options]);
       if (content === undefined) this.widgets.delete(key);
       else this.widgets.set(key, [content, options]);
+      if (same && this.renderer === 'napped') return;
       if (this.renderer !== 'napped') set(key, content, options);
       else this.wakeFor('widget');
     };
@@ -131,18 +213,30 @@ export class HostController {
       renderInitial();
     };
     const handleEvent = mode.handleEvent.bind(mode);
+    this.feed.start();
+    this.watchSubmits(mode.session);
     mode.handleEvent = event => {
       this.progressed++;
       this.wakeFor('agent');
       if (event.type === 'tool_execution_start') this.toolsRunning++;
       if (event.type === 'tool_execution_end') this.toolsRunning = Math.max(0, this.toolsRunning - 1);
       // Until the reply ends. A retry Pi schedules after agent_end waits its delay with no event and none of these set.
+      if (event.type === 'agent_start') this.agentRunning = true;
+      if (event.type === 'agent_end') this.agentRunning = false;
       if (event.type === 'turn_start') this.awaitingModel = true;
       if ((event.type === 'message_end' && event.message?.role === 'assistant') || event.type === 'agent_end')
         this.awaitingModel = false;
       if (event.type === 'compaction_start' || event.type === 'compaction_end')
         this.compacting = event.type === 'compaction_start';
-      return handleEvent(event);
+      // The run and everything it set going is over; a count that missed its end must not hold the session busy.
+      if (event.type === 'agent_settled') {
+        settled(this);
+        // Pi clears its own flags after this event, and the deferred prompts it runs may start the next turn.
+        setImmediate(() => this.feed.sync());
+      }
+      const result = handleEvent(event);
+      this.feed.sync();
+      return result;
     };
     // Every quit goes through shutdown(): Ctrl+C twice, Ctrl+D, /quit, an extension's, a signal's and quit()'s.
     if (typeof mode.shutdown !== 'function') return this.warn(QUIT_UNBOUNDED);
@@ -251,16 +345,11 @@ export class HostController {
     const ui = this.mode.renderer;
     if (!ui || this.watched.has(ui)) return;
     this.watched.add(ui);
-    // Pi 1.11's requestRender() and requestViewRender() both draw through requestFrame(); older Pi has no requestFrame,
-    // and its requestRender() calls requestViewRender().
-    for (const method of ['requestFrame', 'requestViewRender', 'requestImmediateRender']) {
-      if (typeof ui[method] !== 'function') continue;
-      const request = ui[method].bind(ui);
-      ui[method] = (...args) => {
-        this.wakeFor('render');
-        return request(...args);
-      };
-    }
+    wrapRenderRequests(ui, () => {
+      if (!this.statusOnly) this.wakeFor('render');
+      // A dialog opening or closing asks to draw.
+      this.feed.sync();
+    });
   }
 
   // Something would change the screen: Pi asked to draw, a widget changed, an agent event or a notice arrived. A napped
@@ -282,19 +371,8 @@ export class HostController {
 
   // Whether the agent has anything running or queued that will draw: not for the user to decide, so no nap.
   busy() {
-    const session = this.mode?.session;
-    return (
-      this.toolsRunning > 0 ||
-      this.awaitingModel ||
-      this.compacting ||
-      Boolean(
-        session?.isStreaming ||
-          session?.isCompacting ||
-          session?.isRetrying ||
-          session?.isBashRunning ||
-          session?.pendingMessageCount > 0,
-      )
-    );
+    const { turn, tools, background } = busyState(this);
+    return turn || tools > 0 || background > 0;
   }
 
   // Pi is about to load the extension at file; only the start's loads are progress, not a /reload.
@@ -306,7 +384,10 @@ export class HostController {
   }
 
   ready(mode) {
-    if (mode === this.mode && this.renderer === 'starting') this.renderer = 'awake';
+    if (mode === this.mode && this.renderer === 'starting') {
+      this.renderer = 'awake';
+      this.feed.sync();
+    }
     if (mode === this.mode && !trackingEvents(mode.session?.extensionRunner)) this.warn(QUIT_UNNAMED);
     this.showNotices();
   }
@@ -323,11 +404,20 @@ export class HostController {
     for (const text of this.notices.splice(0)) this.mode.showWarning(text);
   }
 
-  status(reason) {
+  // What Pi's program status says the session is doing: idle, working, blocked or error.
+  programActivity() {
     const status = this.mode?.programStatus.currentStatus();
-    // Pi stops drawing and following the agent as its quit begins, so its own status says what it was doing then.
-    const quitting = Boolean(this.quitWatch);
-    const activity = quitting ? 'quitting' : !status ? 'idle' : status.state === 'done' ? 'idle' : status.state;
+    return { status, quitting: Boolean(this.quitWatch), activity: this.activityOf(status) };
+  }
+
+  // Pi stops drawing and following the agent as its quit begins, so its own status says what it was doing then.
+  activityOf(status) {
+    if (this.quitWatch) return 'quitting';
+    return !status ? 'idle' : status.state === 'done' ? 'idle' : status.state;
+  }
+
+  status(reason) {
+    const { status, activity, quitting } = this.programActivity();
     reason ??= activity === 'blocked' || activity === 'error' ? status.message : undefined;
     return {
       ok: true,
@@ -335,6 +425,7 @@ export class HostController {
       activity,
       ...(reason ? { reason } : {}),
       ...(this.woke ? { woke: this.woke } : {}),
+      feed: this.feed.current(),
     };
   }
 
@@ -647,6 +738,9 @@ export class HostController {
     socket.on('error', () => {});
     if (this.warning) socket.write(`${JSON.stringify({ warning: this.warning })}\n`);
     if (this.step && this.renderer === 'starting') socket.write(`${JSON.stringify({ progress: this.step })}\n`);
+    // Nothing to say while the session starts: its first snapshot goes out once it runs (see ActivityFeed.sync).
+    const activity = this.feed.current();
+    if (activity) socket.write(`${JSON.stringify({ activity })}\n`);
   }
 
   // Resolves once an events stream is open, or after ms without one.

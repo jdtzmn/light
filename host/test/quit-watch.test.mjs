@@ -78,6 +78,7 @@ function quittingMode() {
     showWarning: noop,
     showError: noop,
     showStatus: noop,
+    setExtensionStatus: noop,
     setExtensionWidget: noop,
     clearExtensionWidgets: noop,
     renderInitialMessages: noop,

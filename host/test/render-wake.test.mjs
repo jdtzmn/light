@@ -15,11 +15,13 @@ function nappedHost(renderer) {
   const mode = {
     renderer,
     ui: { hasOverlay: () => false },
+    programStatus: { currentStatus: () => undefined },
     chatContainer: { children: [] },
     mountInteractiveTui: noop,
     showWarning: noop,
     showError: noop,
     showStatus: noop,
+    setExtensionStatus: noop,
     setExtensionWidget: noop,
     clearExtensionWidgets: noop,
     renderInitialMessages: noop,

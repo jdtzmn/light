@@ -85,6 +85,9 @@ for (const [name, preload, warns] of [
     t.after(() => live.tty.dispose());
     // The broker opens `events` as soon as the host listens; the gate holds Pi's start until this one has.
     const events = stream(t, live.socket, { op: 'events' });
+    // `events` now also carries the host's activity snapshots (host/activity-feed.mjs), the first as the session
+    // becomes ready. These tests are about the progress and warning lines, so they read those.
+    const heard = () => events.lines.filter(line => line.progress || line.warning);
     await eventually(
       'events stream',
       () =>
@@ -94,18 +97,15 @@ for (const [name, preload, warns] of [
         ),
       { ms: 10000 },
     );
-    if (warns) await eventually('warning', () => events.lines.length || undefined);
-    else await eventually('gate step', () => events.lines.at(-1)?.progress?.name === 'gate' || undefined);
+    if (warns) await eventually('warning', () => heard().length || undefined);
+    else await eventually('gate step', () => heard().at(-1)?.progress?.name === 'gate' || undefined);
     fs.writeFileSync(join(slot.control, 'gate'), '');
     await live.tty.waitForScreen('fixture ready', screen => has(screen, 'FIXTURE-READY'), { ms: 15000 });
     if (warns) {
-      assert.match(events.lines[0].warning, /loadExtensionModule .*host\/isolate\/extension-importer\.mjs/);
-      assert.equal(events.lines.length, 1);
+      assert.match(heard()[0].warning, /loadExtensionModule .*host\/isolate\/extension-importer\.mjs/);
+      assert.equal(heard().length, 1);
     } else {
-      assertLatest(events.lines, [
-        { progress: { index: 1, name: 'provider' } },
-        { progress: { index: 2, name: 'gate' } },
-      ]);
+      assertLatest(heard(), [{ progress: { index: 1, name: 'provider' } }, { progress: { index: 2, name: 'gate' } }]);
     }
   });
 }

@@ -1,6 +1,7 @@
 pub mod broker;
 pub mod config;
 pub mod daemons;
+pub mod idle;
 pub mod install;
 pub mod wire;
 

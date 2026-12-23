@@ -1,6 +1,7 @@
 //! A shard process running several sessions: one Node worker each (host/worker-host.mjs), or all on
 //! one thread (host/shared-host.mjs). Both speak the same control protocol.
 use super::host::{self, Host, Model, Prepared};
+use crate::idle::Update;
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -315,6 +316,12 @@ fn handshake(control: &Path, id: &str, request: &Value, deadline: Instant, model
                 }
                 continue;
             }
+            if let Some(update) = host::activity(&value) {
+                if sender.send(Event::Activity(update)).is_err() {
+                    break;
+                }
+                continue;
+            }
             if let Some(step) = host::step(&value) {
                 // Only a client watching the start wants these.
                 let _ = steps.send(step);
@@ -359,6 +366,7 @@ fn handshake(control: &Path, id: &str, request: &Value, deadline: Instant, model
         progress,
         relaunch: None,
         claims: Vec::new(),
+        activity: Vec::new(),
         moving: None,
         exit: None,
         reason: None,
@@ -395,6 +403,8 @@ pub(super) struct Move {
 enum Event {
     Relaunch(PathBuf, Vec<String>),
     Claim(host::Claim),
+    /// What the host says the session is doing now.
+    Activity(Update),
     Move(Move),
     /// The exit code, and whether the session ended for the move it asked for.
     /// The exit code, whether the session ended for the move it asked for, and the host's reason if it gave one.
@@ -410,6 +420,7 @@ pub(super) struct Remote {
     /// The session file and argv that resume this session, once Pi has one.
     pub relaunch: Option<(PathBuf, Vec<String>)>,
     claims: Vec<host::Claim>,
+    activity: Vec<Update>,
     /// The move the host asks for (host/harm.mjs, host/shared-host.mjs), until taken.
     moving: Option<Move>,
     exit: Option<i32>,
@@ -426,6 +437,7 @@ impl Remote {
             match self.events.try_recv() {
                 Ok(Event::Relaunch(session, args)) => self.relaunch = Some((session, args)),
                 Ok(Event::Claim(claim)) => self.claims.push(claim),
+                Ok(Event::Activity(update)) => self.activity.push(update),
                 Ok(Event::Move(message)) => self.moving = Some(message),
                 Ok(Event::Exit(code, left, reason)) => {
                     self.reason = reason;
@@ -442,6 +454,12 @@ impl Remote {
     pub fn claims(&mut self) -> Vec<host::Claim> {
         self.exit_code();
         std::mem::take(&mut self.claims)
+    }
+
+    /// What the host has said the session is doing since last asked, in order.
+    pub fn activity(&mut self) -> Vec<Update> {
+        self.exit_code();
+        std::mem::take(&mut self.activity)
     }
 
     /// The move the host asks for, once, if it has since last asked.

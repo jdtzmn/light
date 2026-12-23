@@ -57,6 +57,7 @@ process.argv[1] = fileURLToPath(`${bundle}cli.js`);
 const { HostController } = await import('./controller.mjs');
 controller = new HostController();
 controller.progress = step => parentPort.postMessage({ type: 'progress', ...step });
+controller.activity = activity => parentPort.postMessage({ type: 'activity', activity });
 controller.warn = message => parentPort.postMessage({ type: 'log', message });
 controller.log = message => parentPort.postMessage({ type: 'note', message });
 controller.ended = reason => parentPort.postMessage({ type: 'end', reason, forced: true });

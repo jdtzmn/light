@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { connect } from 'node:net';
+import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { createSandbox, eventually } from '../../tests/harness/sandbox.mjs';
 import { connected, has, launch, terminal, typeAndSubmit } from './helpers.mjs';
@@ -107,6 +109,153 @@ test('a warning raised while napped wakes the host and is still there after it',
   const screen = await live.tty.waitForScreen('warning', screen => has(screen, 'FIXTURE-WARNING'));
   assert.equal(screen.rows.filter(row => row.includes('FIXTURE-WARNING')).length, 1);
   assert.equal((await live.request('status')).woke, 'notice');
+});
+
+// Chrome an extension redraws on a timer must not wake a napped host, but a change to what it shows must (#187).
+for (const [name, trigger, woke, options] of [
+  ['the same status text', 'status-same', undefined, {}],
+  ['a widget cleared that was never set', 'widget-clear-absent', undefined, {}],
+  ['a changed status text', 'status-changed', 'render', {}],
+  ['a set widget cleared', 'widget-clear-present', 'widget', { widgets: true }],
+]) {
+  test(`${name} while napped ${woke ? 'wakes the host' : 'leaves it napped and silent'}`, {
+    timeout: 30000,
+  }, async t => {
+    const sandbox = createSandbox();
+    t.after(() => sandbox.dispose());
+    const slot = sandbox.session('chrome', options.widgets ? { dialog: 'answer' } : {});
+    const live = await started(t, slot);
+    assert.equal((await live.request('nap')).renderer, 'napped');
+    await slot.waitForProviderEvent(event => event.type === 'session-start', 'session started');
+    if (woke) {
+      slot.trigger(trigger);
+      await eventually('wakes', async () => (await live.request('status')).renderer === 'awake' || undefined);
+      assert.equal((await live.request('status')).woke, woke);
+    } else {
+      await silentWhile(live, async () => {
+        slot.trigger(trigger);
+        await new Promise(resolve => setTimeout(resolve, 600));
+      });
+      const status = await live.request('status');
+      assert.deepEqual([status.renderer, status.woke], ['napped', undefined]);
+    }
+  });
+}
+
+test('a status set right before a dialog still wakes the host for the dialog', { timeout: 30000 }, async t => {
+  const sandbox = createSandbox();
+  t.after(() => sandbox.dispose());
+  const slot = sandbox.session('statusdialog', { dialog: 'answer' });
+  const live = await started(t, slot);
+  assert.equal((await live.request('nap')).renderer, 'napped');
+  slot.trigger('status-then-dialog');
+  await live.tty.waitForScreen('dialog', screen => has(screen, 'FIXTURE-QUESTION'));
+  const status = await live.request('status');
+  assert.deepEqual([status.renderer, status.activity, status.woke], ['awake', 'blocked', 'dialog']);
+});
+
+const feedOf = async (live, wanted) =>
+  eventually('feed', async () => {
+    const feed = (await live.request('status')).feed;
+    return wanted(feed) ? feed : undefined;
+  });
+
+test('the activity feed numbers its snapshots and reports a turn and a running tool', { timeout: 30000 }, async t => {
+  const sandbox = createSandbox();
+  t.after(() => sandbox.dispose());
+  const slot = sandbox.session('feed');
+  const live = await started(t, slot);
+  const idle = (await live.request('status')).feed;
+  assert.deepEqual(
+    [idle.v, idle.turn, idle.tools, idle.dialog, idle.ui, idle.errored],
+    [1, false, 0, false, false, false],
+  );
+  await typeAndSubmit(live.tty, 'fixture park F1');
+  const working = await feedOf(live, feed => feed.turn);
+  assert.equal(working.epoch, idle.epoch);
+  assert.ok(working.seq > idle.seq);
+  const refused = await live.request('nap');
+  assert.match(refused.reason, /agent is working/);
+  slot.release('F1');
+  await feedOf(live, feed => !feed.turn && feed.tools === 0);
+
+  await typeAndSubmit(live.tty, 'fixture quiet Q1');
+  const tool = await feedOf(live, feed => feed.tools === 1);
+  assert.equal(tool.turn, true);
+  slot.release('Q1');
+  await feedOf(live, feed => !feed.turn && feed.tools === 0);
+});
+
+test('a held turn ended by /new leaves the feed idle, with nothing submitting and no error', {
+  timeout: 30000,
+}, async t => {
+  const sandbox = createSandbox();
+  t.after(() => sandbox.dispose());
+  const slot = sandbox.session('feednew');
+  const live = await started(t, slot);
+  await typeAndSubmit(live.tty, 'fixture park N1');
+  await feedOf(live, feed => feed.turn);
+  await typeAndSubmit(live.tty, '/new');
+  const after = await feedOf(live, feed => !feed.turn && feed.tools === 0);
+  const status = await live.request('status');
+  assert.deepEqual([after.turn, after.tools, after.dialog, after.ui, after.errored], [false, 0, false, false, false]);
+  assert.equal(status.activity, 'idle');
+  // And it stays so: a leftover submit or tool count would show up as a heartbeat.
+  await new Promise(resolve => setTimeout(resolve, 500));
+  const later = (await live.request('status')).feed;
+  assert.deepEqual([later.turn, later.tools, later.errored], [false, 0, false]);
+});
+
+test('the feed says blocked while a dialog is open', { timeout: 30000 }, async t => {
+  const sandbox = createSandbox();
+  t.after(() => sandbox.dispose());
+  const slot = sandbox.session('feedblocked', { dialog: 'answer' });
+  const live = await started(t, slot);
+  slot.trigger('dialog');
+  await live.tty.waitForScreen('dialog', screen => has(screen, 'FIXTURE-QUESTION'));
+  await feedOf(live, feed => feed.dialog);
+});
+
+test('a slow extension command counts as a turn, and an error notice is not an error', { timeout: 30000 }, async t => {
+  const sandbox = createSandbox();
+  t.after(() => sandbox.dispose());
+  const slot = sandbox.session('feedcommand');
+  const live = await started(t, slot);
+  await typeAndSubmit(live.tty, '/fixture-slow');
+  const submitting = await feedOf(live, feed => feed.turn);
+  assert.equal(submitting.tools, 0, 'no agent turn yet, but a prompt is being run');
+  slot.trigger('error-notice');
+  await live.tty.waitForScreen('notice', screen => has(screen, 'FIXTURE-NOTICE'));
+  const during = (await live.request('status')).feed;
+  assert.deepEqual([during.errors, during.errored], [0, false]);
+  slot.release('SLOW');
+  await feedOf(live, feed => !feed.turn);
+});
+
+test('waking a napped session with a widget never reports a dialog or the terminal taken', {
+  timeout: 30000,
+}, async t => {
+  const sandbox = createSandbox();
+  t.after(() => sandbox.dispose());
+  const slot = sandbox.session('wakefeed', { dialog: 'answer' });
+  const live = await started(t, slot);
+  const heard = [];
+  const socket = connect(live.socket);
+  t.after(() => socket.destroy());
+  socket.on('connect', () => socket.write(`${JSON.stringify({ op: 'events' })}\n`));
+  createInterface({ input: socket }).on('line', line => heard.push(JSON.parse(line)));
+  await eventually('listening', () => heard.some(line => line.activity) || undefined);
+  for (let round = 0; round < 3; round++) {
+    assert.equal((await live.request('nap')).renderer, 'napped');
+    heard.length = 0;
+    assert.equal((await live.request('wake')).renderer, 'awake');
+    await new Promise(resolve => setTimeout(resolve, 300));
+    const snapshots = heard.filter(line => line.activity).map(line => line.activity);
+    assert.ok(
+      snapshots.every(snapshot => !snapshot.dialog && !snapshot.ui),
+      `wake ${round}: ${JSON.stringify(snapshots)}`,
+    );
+  }
 });
 
 test('a dialog raised while napped wakes the host and is shown at once', { timeout: 30000 }, async t => {
