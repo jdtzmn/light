@@ -298,6 +298,9 @@ test('shared: a process frozen by the system (SIGSTOP) is logged as frozen and b
   const b = await start('b');
   const a = await start('a');
   await settle(1000);
+  // A loaded machine can stall Pi's own code in a session before the freeze (a real stall, recorded but counting
+  // towards no move): the freeze must add nothing to what was recorded.
+  const before = (await a.request('status')).blocked;
   host.signal('SIGSTOP');
   await settle(800);
   host.signal('SIGCONT');
@@ -316,7 +319,7 @@ test('shared: a process frozen by the system (SIGSTOP) is logged as frozen and b
   );
   await settle(1500);
   const status = await a.request('status');
-  assert.equal(status.blocked, undefined, JSON.stringify(status.blocked));
+  assert.deepEqual(status.blocked, before, JSON.stringify(status.blocked));
   assert.ok(!host.stderr().includes('moved this session'), host.stderr());
   assert.equal((await b.request('status')).ok, true);
   assert.ok(host.alive());
