@@ -14,6 +14,10 @@ export const SHOW_CURSOR = '\x1b[?25h';
 // Why a napped host woke itself, in the order that wins when several are true: what lightd logs, and whether it counts
 // as the pane having something to draw (a render or widget request with nothing behind it does not).
 const WAKE_RANK = { render: 0, widget: 1, notice: 2, agent: 3, dialog: 4 };
+// How long a submit counts as busy on its own. One that never settles (an extension command that waits for ever, or a
+// call whose frame a cut-off dropped before it could count down) must not keep the session busy for ever: the host
+// repeats its busy word while it holds, so lightd's lease would never run out.
+export const SUBMIT_HOLD_MS = 30 * 60_000;
 // A load-time check of what naming a hung quit's extensions relies on in Pi.
 const QUIT_UNNAMED =
   "Light can't track extension events in this Pi version (ExtensionRunner#emit is missing): a quit that hangs is still ended, but its log line can't name the extension";
@@ -101,8 +105,17 @@ export class HostController {
   compacting = false;
 
   // Calls of the session's own that submit a message or run an extension command, and may not reach the agent for a
-  // while.
-  submitting = 0;
+  // while: each one's start, until it settles, for SUBMIT_HOLD_MS at most.
+  submits = new Map();
+  get submitting() {
+    const now = Date.now();
+    for (const [call, since] of this.submits) {
+      if (now - since < SUBMIT_HOLD_MS) continue;
+      this.submits.delete(call);
+      this.log(`a submit has not settled in ${SUBMIT_HOLD_MS / 60_000} min; no longer counted as busy`);
+    }
+    return this.submits.size;
+  }
   submitWatched = new WeakSet();
   watchSubmits(session) {
     if (!session || this.submitWatched.has(session)) return;
@@ -113,11 +126,12 @@ export class HostController {
   // Counts a submit (host/patches/count-submits.mjs) until it has given the message to the agent (a turn then shows as
   // streaming) or failed: the function returned, called once it has.
   submitStarted() {
-    this.submitting++;
+    const call = {};
+    this.submits.set(call, Date.now());
     this.feed.sync();
     return () =>
       setImmediate(() => {
-        this.submitting--;
+        this.submits.delete(call);
         this.feed.sync();
       });
   }
@@ -469,7 +483,10 @@ export class HostController {
     // A repeated commit (lightd asks again when it heard nothing) is answered the same: the session has already quit.
     if (request.commit && this.relocated)
       return { ok: true, idle: true, committed: true, ...this.smallReply(this.relocated) };
-    const busy = this.notBetweenTurns();
+    // pi-background-tasks' tasks run in this process, and ending it would kill them. Only lightd's moves wait for them:
+    // the shared host's demote of a stalling session (`boundary()`) does not, or one dev server could leave its shard
+    // stalling for good.
+    const busy = this.notBetweenTurns() ?? (busyState(this).tasks > 0 ? 'background tasks are running' : undefined);
     if (busy) return { ...this.status(), idle: false, busy };
     const file = this.mode.sessionManager.getSessionFile();
     if (!file || !this.relaunch) return { ...this.status(), idle: false, busy: 'the session has no file to resume' };
