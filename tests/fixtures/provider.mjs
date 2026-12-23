@@ -47,6 +47,16 @@ export default function fixture(pi) {
         controller.abort();
       }
     },
+    // Chrome an extension redraws on a timer (#187): the same status text, a changed one, a widget cleared that was never set,
+    // and one that is set; and a status set right before a dialog.
+    'trigger-status-same': ctx => ctx.ui.setStatus('light-test', 'FIXTURE-READY'),
+    'trigger-status-changed': ctx => ctx.ui.setStatus('light-test', 'FIXTURE-CHANGED'),
+    'trigger-widget-clear-absent': ctx => ctx.ui.setWidget('never-set', undefined),
+    'trigger-widget-clear-present': ctx => ctx.ui.setWidget('test-view', undefined),
+    'trigger-status-then-dialog': async ctx => {
+      ctx.ui.setStatus('light-test', 'FIXTURE-READY');
+      await triggers['trigger-dialog'](ctx);
+    },
     'trigger-agent': () => {
       pi.sendUserMessage('fixture fast selfstarted');
     },

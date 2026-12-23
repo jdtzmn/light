@@ -1,7 +1,7 @@
 import { createServer } from 'node:net';
 import { rmSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
-import { ActivityFeed } from './activity-feed.mjs';
+import { ActivityFeed, busyState } from './activity-feed.mjs';
 import { Collector } from './idle-collect.mjs';
 
 // What Pi's stop() writes to give the terminal back that nap holds back, so the last frame stays: it leaves the
@@ -18,6 +18,21 @@ const WAKE_RANK = { render: 0, widget: 1, notice: 2, agent: 3, dialog: 4 };
 function sameWidget(a, b) {
   if (!a || !Array.isArray(a[0]) || !Array.isArray(b[0])) return false;
   return JSON.stringify(a) === JSON.stringify(b);
+}
+
+// Every method Pi's renderer draws through. Pi 1.11 added `requestFrame`, which `requestRender` calls instead of
+// `requestViewRender`; older Pi has none, so only the ones present are wrapped. All go through the one `before` hook.
+export const RENDER_METHODS = ['requestViewRender', 'requestImmediateRender', 'requestFrame'];
+
+export function wrapRenderRequests(ui, before) {
+  for (const method of RENDER_METHODS) {
+    if (typeof ui[method] !== 'function') continue;
+    const request = ui[method].bind(ui);
+    ui[method] = (...args) => {
+      before();
+      return request(...args);
+    };
+  }
 }
 
 export class HostController {
@@ -64,6 +79,7 @@ export class HostController {
   progressed = 0;
   toolsRunning = 0;
   awaitingModel = false;
+  agentRunning = false;
   compacting = false;
 
   // While napped, why the host woke itself and the notices Pi raised that the wake's rebuild of the transcript would
@@ -151,12 +167,15 @@ export class HostController {
       renderInitial();
     };
     const handleEvent = mode.handleEvent.bind(mode);
+    this.feed.start();
     mode.handleEvent = event => {
       this.progressed++;
       this.wakeFor('agent');
       if (event.type === 'tool_execution_start') this.toolsRunning++;
       if (event.type === 'tool_execution_end') this.toolsRunning = Math.max(0, this.toolsRunning - 1);
       // Until the reply ends. A retry Pi schedules after agent_end waits its delay with no event and none of these set.
+      if (event.type === 'agent_start') this.agentRunning = true;
+      if (event.type === 'agent_end') this.agentRunning = false;
       if (event.type === 'turn_start') this.awaitingModel = true;
       if ((event.type === 'message_end' && event.message?.role === 'assistant') || event.type === 'agent_end')
         this.awaitingModel = false;
@@ -172,15 +191,11 @@ export class HostController {
     const ui = this.mode.renderer;
     if (!ui || this.watched.has(ui)) return;
     this.watched.add(ui);
-    for (const method of ['requestViewRender', 'requestImmediateRender']) {
-      const request = ui[method].bind(ui);
-      ui[method] = (...args) => {
-        if (!this.statusOnly) this.wakeFor('render');
-        // A dialog opening or closing asks to draw.
-        this.feed.sync();
-        return request(...args);
-      };
-    }
+    wrapRenderRequests(ui, () => {
+      if (!this.statusOnly) this.wakeFor('render');
+      // A dialog opening or closing asks to draw.
+      this.feed.sync();
+    });
   }
 
   // Something would change the screen: Pi asked to draw, a widget changed, an agent event or a notice arrived. A napped
@@ -202,19 +217,8 @@ export class HostController {
 
   // Whether the agent has anything running or queued that will draw: not for the user to decide, so no nap.
   busy() {
-    const session = this.mode?.session;
-    return (
-      this.toolsRunning > 0 ||
-      this.awaitingModel ||
-      this.compacting ||
-      Boolean(
-        session?.isStreaming ||
-          session?.isCompacting ||
-          session?.isRetrying ||
-          session?.isBashRunning ||
-          session?.pendingMessageCount > 0,
-      )
-    );
+    const { turn, tools, background } = busyState(this);
+    return turn || tools > 0 || background > 0;
   }
 
   // Pi is about to load the extension at file; only the start's loads are progress, not a /reload.
@@ -226,7 +230,10 @@ export class HostController {
   }
 
   ready(mode) {
-    if (mode === this.mode && this.renderer === 'starting') this.renderer = 'awake';
+    if (mode === this.mode && this.renderer === 'starting') {
+      this.renderer = 'awake';
+      this.feed.sync();
+    }
     this.showNotices();
   }
 
@@ -569,7 +576,9 @@ export class HostController {
     socket.on('error', () => {});
     if (this.warning) socket.write(`${JSON.stringify({ warning: this.warning })}\n`);
     if (this.step && this.renderer === 'starting') socket.write(`${JSON.stringify({ progress: this.step })}\n`);
-    socket.write(`${JSON.stringify({ activity: this.feed.current() })}\n`);
+    // Nothing to say while the session starts: its first snapshot goes out once it runs (see ActivityFeed.sync).
+    const activity = this.feed.current();
+    if (activity) socket.write(`${JSON.stringify({ activity })}\n`);
   }
 
   // Resolves once an events stream is open, or after ms without one.

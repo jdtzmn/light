@@ -109,6 +109,72 @@ test('a warning raised while napped wakes the host and is still there after it',
   assert.equal((await live.request('status')).woke, 'notice');
 });
 
+// Chrome an extension redraws on a timer must not wake a napped host, but a change to what it shows must (#187).
+for (const [name, trigger, woke, options] of [
+  ['the same status text', 'status-same', undefined, {}],
+  ['a widget cleared that was never set', 'widget-clear-absent', undefined, {}],
+  ['a changed status text', 'status-changed', 'render', {}],
+  ['a set widget cleared', 'widget-clear-present', 'widget', { widgets: true }],
+]) {
+  test(`${name} while napped ${woke ? 'wakes the host' : 'leaves it napped and silent'}`, {
+    timeout: 30000,
+  }, async t => {
+    const sandbox = createSandbox();
+    t.after(() => sandbox.dispose());
+    const slot = sandbox.session('chrome', options.widgets ? { dialog: 'answer' } : {});
+    const live = await started(t, slot);
+    assert.equal((await live.request('nap')).renderer, 'napped');
+    await slot.waitForProviderEvent(event => event.type === 'session-start', 'session started');
+    if (woke) {
+      slot.trigger(trigger);
+      await eventually('wakes', async () => (await live.request('status')).renderer === 'awake' || undefined);
+      assert.equal((await live.request('status')).woke, woke);
+    } else {
+      await silentWhile(live, async () => {
+        slot.trigger(trigger);
+        await new Promise(resolve => setTimeout(resolve, 600));
+      });
+      const status = await live.request('status');
+      assert.deepEqual([status.renderer, status.woke], ['napped', undefined]);
+    }
+  });
+}
+
+test('a status set right before a dialog still wakes the host for the dialog', { timeout: 30000 }, async t => {
+  const sandbox = createSandbox();
+  t.after(() => sandbox.dispose());
+  const slot = sandbox.session('statusdialog', { dialog: 'answer' });
+  const live = await started(t, slot);
+  assert.equal((await live.request('nap')).renderer, 'napped');
+  slot.trigger('status-then-dialog');
+  await live.tty.waitForScreen('dialog', screen => has(screen, 'FIXTURE-QUESTION'));
+  const status = await live.request('status');
+  assert.deepEqual([status.renderer, status.activity, status.woke], ['awake', 'blocked', 'dialog']);
+});
+
+test('the activity feed numbers its snapshots and reports a turn, a tool and a dialog', { timeout: 30000 }, async t => {
+  const sandbox = createSandbox();
+  t.after(() => sandbox.dispose());
+  const slot = sandbox.session('feed');
+  const live = await started(t, slot);
+  const idle = (await live.request('status')).feed;
+  assert.deepEqual([idle.v, idle.turn, idle.tools, idle.blocked], [1, false, 0, false]);
+  await typeAndSubmit(live.tty, 'fixture park F1');
+  const working = await eventually('turn in the feed', async () => {
+    const feed = (await live.request('status')).feed;
+    return feed.turn ? feed : undefined;
+  });
+  assert.equal(working.epoch, idle.epoch);
+  assert.ok(working.seq > idle.seq);
+  const refused = await live.request('nap');
+  assert.match(refused.reason, /agent is working/);
+  slot.release('F1');
+  await eventually('turn over', async () => {
+    const feed = (await live.request('status')).feed;
+    return !feed.turn && feed.tools === 0 ? feed : undefined;
+  });
+});
+
 test('a dialog raised while napped wakes the host and is shown at once', { timeout: 30000 }, async t => {
   const sandbox = createSandbox();
   t.after(() => sandbox.dispose());
