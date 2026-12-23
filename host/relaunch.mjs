@@ -1,5 +1,7 @@
 // How to start a session again from its file after its host crashed: `pi <relaunchArgs>` resumes it.
 
+import { installWraps, logMissing, PATCHES } from './patcher/index.mjs';
+
 // Flags a relaunch must not repeat: they pick or start another session, or rename it again (--name
 // appends a session_info entry over any later /name). Model and thinking flags are replaced by the
 // current values, so a /model or thinking change made since launch survives.
@@ -48,4 +50,12 @@ function takesNext(parseArgs, arg, next) {
     parsed.unknownFlags.has('-\0') ||
     parsed.diagnostics.some(({ message }) => message.includes('-\0'))
   );
+}
+
+// Calls report() whenever what a relaunch resumes changes: the session file (/new, /resume, /fork rebind), the model or
+// the thinking level (host/patches/relaunch-on-rebind.mjs, relaunch-on-model-change.mjs). Each that this Pi does not
+// match is logged and left out; returns whether both were installed.
+export function reportRelaunches(pi, report) {
+  const patches = [PATCHES.relaunchOnRebind, PATCHES.relaunchOnModelChange];
+  return logMissing(patches.flatMap(patch => installWraps([patch], pi, { report })));
 }

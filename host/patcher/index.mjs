@@ -102,6 +102,12 @@ export function installWraps(patches, classes, context) {
   return [];
 }
 
+// Logs each patch installWraps() left out with what that costs, as the host's log shows it; returns whether none was.
+export function logMissing(missing, log = console.error) {
+  for (const { patch, error } of missing) log(`light: this Pi does not match: ${error}; ${patch.warning}`);
+  return missing.length === 0;
+}
+
 // Each patch checked against the Pi install at dist, whatever its policy: [{ patch, file, error, dependencies }],
 // error undefined when the patch matches, and dependencies its dependsOn checked ([{ ref, declared, found }], see
 // host/patcher/fingerprint.mjs). A patch whose declaration is incomplete throws.

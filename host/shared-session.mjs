@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { HostController } from './controller.mjs';
 import { shardCollector } from './idle-collect.mjs';
 import { trackExtensionEvents } from './quit-watch.mjs';
-import { relaunchArgs } from './relaunch.mjs';
+import { installWraps, logMissing, PATCHES } from './patcher/index.mjs';
+import { relaunchArgs, reportRelaunches } from './relaunch.mjs';
 import { SessionClaims, installClaims } from './session-claim.mjs';
 import { disableSuspend } from './session-shims.mjs';
 import { installEndReason } from './end-reason.mjs';
@@ -19,7 +20,7 @@ export default async function setup(als) {
   const { setupCli } = await import(new URL('cli/setup.js', dist));
   const { main } = await import(new URL('main.js', dist));
   const pi = await import(new URL('index.js', dist));
-  const { InteractiveMode, SessionManager, parseArgs } = pi;
+  const { InteractiveMode, parseArgs } = pi;
   const { onThemeChange } = await import(new URL('modes/interactive/theme/theme.js', dist));
   const live = new Set();
 
@@ -30,30 +31,24 @@ export default async function setup(als) {
     if (state) state.endReason = reason;
   });
   const checked = installClaims(pi, () => als.getStore()?.controller?.claims);
-  const init = InteractiveMode.prototype.init;
-  InteractiveMode.prototype.init = async function (...args) {
-    const state = als.getStore();
-    state?.controller.attach(this);
-    await init.apply(this, args);
-    state?.controller.ready(this);
-    // Pi keeps one theme-change callback, which every init points at its own view. The theme itself is
-    // process-wide, so a change redraws every live session instead.
-    // shortcut: /theme in one session restyles all of them (M20); upgrade with per-session themes.
-    onThemeChange(() => {
-      for (const session of live) {
-        const mode = session.controller.mode;
-        if (session.controller.renderer !== 'awake') continue;
-        als.run(session, () => {
-          mode.ui.invalidate();
-          mode.updateEditorBorderColor();
-          mode.ui.requestRender();
-        });
-      }
-    });
+  installWraps([PATCHES.attachController], pi, { controllerOf: () => als.getStore()?.controller });
+  // Every live session redraws on a /theme change in any of them (host/patches/theme-redraws-every-session.mjs).
+  const redraw = () => {
+    for (const session of live) {
+      const mode = session.controller.mode;
+      if (session.controller.renderer !== 'awake') continue;
+      als.run(session, () => {
+        mode.ui.invalidate();
+        mode.updateEditorBorderColor();
+        mode.ui.requestRender();
+      });
+    }
   };
+  logMissing(installWraps([PATCHES.themeRedrawsEverySession], pi, { follow: () => onThemeChange(redraw) }));
+  // A /resume or /fork that finishes once the session has ended writes nothing (host/patches/no-persist-after-end.mjs).
+  logMissing(installWraps([PATCHES.noPersistAfterEnd], pi, { ended: () => als.getStore()?.ended }));
 
-  // The host keeps how to resume each session if the whole process dies: the session file can change
-  // (/new, /resume, /fork rebind) and so can the model and thinking level the relaunch must keep.
+  // The host keeps how to resume each session if the whole process dies (host/relaunch.mjs).
   const reportRelaunch = () => {
     const state = als.getStore();
     const mode = state?.controller?.mode;
@@ -62,24 +57,7 @@ export default async function setup(als) {
     const { model, thinkingLevel } = mode.session;
     state.report(file, relaunchArgs(parseArgs, state.args, file, model, thinkingLevel));
   };
-  const rebind = InteractiveMode.prototype.rebindCurrentSession;
-  InteractiveMode.prototype.rebindCurrentSession = async function (...args) {
-    const state = als.getStore();
-    const result = await rebind.apply(this, args);
-    // A /resume or /fork that finishes once the session has ended installs a manager end() never saw.
-    const manager = this.session?.sessionManager;
-    if (state?.ended && manager) manager.persist = false;
-    reportRelaunch();
-    return result;
-  };
-  for (const name of ['appendModelChange', 'appendThinkingLevelChange']) {
-    const append = SessionManager.prototype[name];
-    // The session sets the new value around the append; report once that call has finished.
-    SessionManager.prototype[name] = function (...args) {
-      setImmediate(reportRelaunch);
-      return append.apply(this, args);
-    };
-  }
+  reportRelaunches(pi, reportRelaunch);
 
   return state => {
     state.controller = new HostController();
