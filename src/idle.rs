@@ -10,7 +10,7 @@
 //! - an agent turn is running ([`Event::TurnStarted`] without [`Event::TurnEnded`]),
 //! - a tool is running (starts minus ends, see [`Event::ToolStarted`]),
 //! - background work the session still waits on is running ([`Event::Background`]),
-//! - a dialog waits for the user ([`State::blocked`]).
+//! - a dialog or chrome waits for the user ([`State::dialog`], [`State::ui`]).
 //!
 //! A host's word that it is busy holds for [`LEASE`] after it last spoke (hosts repeat it every 15 s), so a lost
 //! "it ended" cannot hold a session awake for ever.
@@ -84,8 +84,6 @@ pub enum Event {
     Background(u32, u32),
     /// The user typed, resized or came back to the pane: whatever the host draws next is wanted.
     Input,
-    /// The quiet period starts over for a reason that is not the user: a policy reload, or a host that woke itself.
-    Reset,
     /// Pi wrote to the terminal.
     Output(Output),
     /// The session errored. The error is activity, so the quiet period starts at it. It does not end a turn or its
@@ -95,6 +93,11 @@ pub enum Event {
     /// fresh, so the quiet period starts over. It may be a host that sends no updates, so the session is unfed
     /// until it sends one.
     Restarted,
+    /// lightd moved the session to a new host itself (relocation, a recycled shard). What the old host was running
+    /// is gone, but the last activity stays, so a move does not restart a hibernation clock, and `errored` stays
+    /// until the new host reports. Use [`Event::Restarted`] when the host died or was replaced for a reason the
+    /// session may have noticed.
+    Moved,
     /// The host pushed an update. The session is fed from now on; see [`Update`] for gaps and replays.
     Host(Update),
     /// The host's answer to a request for its state after a gap: `None` if it has none to give (it does not send
@@ -111,8 +114,12 @@ pub struct State {
     pub tools: u32,
     /// Background tasks the session waits on now.
     pub background: u32,
-    /// A dialog or overlay waits for the user: not a moment to nap or move the session.
-    pub blocked: bool,
+    /// A dialog (an extension's or Pi's promise) waits for the user's answer. Opening one is activity. A consumer that
+    /// would destroy the session (hibernation, draining) must respect this and nothing weaker.
+    pub dialog: bool,
+    /// Chrome has the terminal: an overlay or selector that takes focus, or focus moved off the editor. Nap refuses
+    /// while it holds, but it is no reason to keep a session from being stopped; it is not activity either.
+    pub ui: bool,
     /// How many errors the session has had; a rise is an error, which is activity. Only the session's own count:
     /// an extension's error notice is not one.
     pub errors: u32,
@@ -124,7 +131,12 @@ pub struct State {
 impl State {
     /// Whether the host says something is running or waits for the user.
     pub fn busy(&self) -> bool {
-        self.turn || self.tools > 0 || self.background > 0 || self.blocked
+        self.turn || self.tools > 0 || self.background > 0 || self.blocked()
+    }
+
+    /// A dialog or chrome waits for the user: nap's refusal. See [`State::dialog`] and [`State::ui`].
+    pub fn blocked(&self) -> bool {
+        self.dialog || self.ui
     }
 }
 
@@ -175,6 +187,8 @@ pub struct Activity {
     /// A host feeds this session (see [`Update`]): output is not read, and `hosted` is the host's word.
     fed: bool,
     hosted: State,
+    /// `errored` as the last host said it, kept across [`Event::Moved`] until the new host speaks.
+    moved_errored: bool,
     /// What the host last said, kept when `hosted` is dropped on a lapse.
     said: State,
     /// When the host last said anything: its busy states hold for [`LEASE`] from then.
@@ -210,6 +224,7 @@ impl Activity {
             screen: Screen::default(),
             fed: false,
             hosted: State::default(),
+            moved_errored: false,
             said: State::default(),
             leased_at: now,
             epoch: 0,
@@ -242,7 +257,6 @@ impl Activity {
                 self.last_input = Some(now);
                 self.stamp(now);
             }
-            Event::Reset => self.stamp(now),
             // A fed session's host says what it is doing; what it draws is no news.
             Event::Output(Output::Visible) if !self.fed => self.stamp(now),
             Event::Output(_) => {}
@@ -256,9 +270,18 @@ impl Activity {
                 self.unfeed();
                 self.stamp(now);
             }
-            Event::Host(update) => self.take_update(now, update),
+            Event::Moved => {
+                let errored = self.errored();
+                self.turn = false;
+                self.tools = 0;
+                self.background.clear();
+                self.screen = Screen::default();
+                self.unfeed();
+                self.moved_errored = errored;
+            }
+            Event::Host(update) => self.take_update(now, update, false),
             Event::Synced(Some(update)) => {
-                self.take_update(now, update);
+                self.take_update(now, update, true);
                 self.resync = false;
             }
             Event::Synced(None) => {
@@ -305,7 +328,11 @@ impl Activity {
 
     /// Whether the host says the session is in an error now; `false` for a session no host feeds.
     pub fn errored(&self) -> bool {
-        self.fed && self.hosted.errored
+        if self.fed {
+            self.hosted.errored
+        } else {
+            self.moved_errored
+        }
     }
 
     /// When the user last typed or came back, if they have.
@@ -388,14 +415,18 @@ impl Activity {
     /// Takes a host's snapshot as the session's state. A new `epoch` is a new host, with nothing missed; the same
     /// one numbers its updates in order, so a jump is a gap and a number seen already is late: its snapshot is
     /// older than the one taken, so it is not.
-    fn take_update(&mut self, now: Instant, update: Update) {
+    fn take_update(&mut self, now: Instant, update: Update, asked: bool) {
         if self.fed && update.epoch == self.epoch {
             // The same snapshot again is no gap: a status reply carries the one just pushed. It is the host speaking
             // now, so the lease is renewed.
+            // The lease renews only if `asked`: a push may be a cached copy replayed (a worker host replays its last
+            // snapshot to a new listener), which says nothing of the host being alive.
             if update.seq == self.seq && update.state == self.said {
-                self.hosted = self.said;
-                self.lapsed = false;
-                self.leased_at = now;
+                if asked {
+                    self.hosted = self.said;
+                    self.lapsed = false;
+                    self.leased_at = now;
+                }
                 return;
             }
             if update.seq <= self.seq {
@@ -408,10 +439,11 @@ impl Activity {
             self.resync = false;
         }
         let state = update.state;
-        if state.errors > self.errors || (state.blocked && !self.hosted.blocked) {
+        if state.errors > self.errors || (state.dialog && !self.hosted.dialog) {
             self.stamp(now);
         }
         self.fed = true;
+        self.moved_errored = false;
         (self.epoch, self.seq) = (update.epoch, update.seq);
         self.errors = state.errors;
         self.hosted = state;
@@ -434,11 +466,14 @@ impl Activity {
                 ..State::default()
             };
             self.lapsed = true;
+            // Ask the host: a lost "it ended" is told by a status round trip, and so is a host still busy.
+            self.resync = true;
         }
     }
 
     /// Back to reading output: no host is known to say what the session does.
     fn unfeed(&mut self) {
+        self.moved_errored = false;
         self.fed = false;
         self.hosted = State::default();
         (self.epoch, self.seq, self.errors) = (0, 0, 0);
@@ -1121,7 +1156,7 @@ mod tests {
                 ..State::default()
             },
             State {
-                blocked: true,
+                dialog: true,
                 ..State::default()
             },
         ];
@@ -1184,6 +1219,7 @@ mod tests {
         assert!(!activity.busy_at(clock.at(61)));
         activity.tick(clock.at(100));
         assert!(activity.lease_lapsed(clock.at(100)), "and after");
+        assert!(activity.needs_resync(), "a lapse asks the host where it is");
         assert!(
             activity.is_idle_for(clock.at(200), THRESHOLD),
             "nap may take it as idle"
@@ -1193,6 +1229,87 @@ mod tests {
         // A host that said idle and fell silent has nothing to lapse.
         activity.apply(clock.at(103), update(3, State::default()));
         assert!(!activity.lease_lapsed(clock.at(500)));
+    }
+
+    #[test]
+    fn a_replayed_snapshot_does_not_renew_the_lease_but_a_status_reply_does() {
+        let clock = Clock::new();
+        let mut activity = Activity::new(clock.at(0));
+        let snapshot = Update {
+            epoch: EPOCH,
+            seq: 1,
+            state: working(),
+        };
+        activity.apply(clock.at(1), Event::Host(snapshot));
+        // A worker host replays its cached snapshot to a new listener at 50: it says nothing about being alive.
+        activity.apply(clock.at(50), Event::Host(snapshot));
+        assert!(activity.lease_lapsed(clock.at(61)));
+        let mut asked = Activity::new(clock.at(0));
+        asked.apply(clock.at(1), Event::Host(snapshot));
+        asked.apply(clock.at(50), Event::Synced(Some(snapshot)));
+        assert!(!asked.lease_lapsed(clock.at(61)));
+    }
+
+    #[test]
+    fn a_dialog_is_activity_and_chrome_is_not_but_both_hold_busy() {
+        let clock = Clock::new();
+        let ui = State {
+            ui: true,
+            ..State::default()
+        };
+        let dialog = State {
+            dialog: true,
+            ..State::default()
+        };
+        let mut activity = Activity::new(clock.at(0));
+        activity.apply(clock.at(1), update(1, State::default()));
+        activity.apply(clock.at(30), update(2, ui));
+        assert!(activity.busy_at(clock.at(31)), "chrome holds the terminal");
+        activity.apply(clock.at(40), update(3, State::default()));
+        assert_eq!(
+            activity.quiet_for(clock.at(45)),
+            Some(Duration::from_secs(5)),
+            "its end starts the quiet"
+        );
+        // A dialog opening is activity itself, even when the session was about to be quiet enough.
+        let mut quiet = Activity::new(clock.at(0));
+        quiet.apply(clock.at(1), update(1, State::default()));
+        quiet.apply(clock.at(50), update(2, dialog));
+        assert!(quiet.busy_at(clock.at(51)));
+        quiet.apply(clock.at(70), update(3, State::default()));
+        assert_eq!(quiet.quiet_for(clock.at(75)), Some(Duration::from_secs(5)));
+        assert!(!State::default().busy() && ui.blocked() && dialog.blocked() && ui.busy() && dialog.busy());
+    }
+
+    #[test]
+    fn a_move_keeps_the_last_activity_and_the_error_until_the_new_host_speaks() {
+        let clock = Clock::new();
+        let errored = State {
+            errors: 1,
+            errored: true,
+            ..State::default()
+        };
+        let mut moved = Activity::new(clock.at(0));
+        moved.apply(clock.at(10), update(1, errored));
+        moved.apply(clock.at(50), Event::Moved);
+        assert_eq!(moved.quiet_for(clock.at(100)), Some(Duration::from_secs(90)));
+        assert!(moved.errored());
+        assert!(!moved.fed());
+        moved.apply(
+            clock.at(101),
+            Event::Host(Update {
+                epoch: EPOCH + 1,
+                seq: 1,
+                state: State::default(),
+            }),
+        );
+        assert!(!moved.errored());
+        // Restarted is the host dying: the quiet period starts over.
+        let mut restarted = Activity::new(clock.at(0));
+        restarted.apply(clock.at(10), update(1, errored));
+        restarted.apply(clock.at(50), Event::Restarted);
+        assert_eq!(restarted.quiet_for(clock.at(100)), Some(Duration::from_secs(50)));
+        assert!(!restarted.errored());
     }
 
     #[test]
@@ -1261,7 +1378,7 @@ mod tests {
         let mut activity = Activity::new(clock.at(10));
         activity.apply(clock.at(100), Event::Input);
         // An earlier time does not step the session back.
-        activity.apply(clock.at(20), Event::Reset);
+        activity.apply(clock.at(20), Event::Errored);
         assert_eq!(activity.quiet_for(clock.at(50)), Some(Duration::ZERO));
         assert!(activity.is_idle_for(clock.at(160), THRESHOLD));
         // Zero means strictly after the last activity.
@@ -1270,16 +1387,6 @@ mod tests {
         // A threshold too large to add is never reached.
         assert!(!activity.is_idle_for(clock.at(1_000_000), Duration::MAX));
         assert_eq!(activity.due_for(Duration::MAX), None);
-    }
-
-    #[test]
-    fn a_reset_is_not_typing() {
-        let clock = Clock::new();
-        let mut activity = Activity::new(clock.at(0));
-        activity.apply(clock.at(5), Event::Reset);
-        assert_eq!(activity.last_input(), None);
-        activity.apply(clock.at(6), Event::Input);
-        assert_eq!(activity.last_input(), Some(clock.at(6)));
     }
 
     #[test]
@@ -1325,7 +1432,7 @@ mod tests {
         idle.apply(clock.at(80), update(3, error));
         assert_eq!(idle.due(), Some(clock.at(130)));
         // A dialog opens and is answered: busy while it is open, a fresh quiet period after.
-        let prompt = State { blocked: true, ..error };
+        let prompt = State { dialog: true, ..error };
         idle.apply(clock.at(90), update(4, prompt));
         assert!(idle.busy());
         idle.apply(clock.at(95), update(5, error));
@@ -1435,7 +1542,7 @@ mod tests {
                 let at = clock.at(second);
                 // The host's word that it is busy lapses when it stops repeating it.
                 if fed
-                    && (state.turn || state.tools > 0 || state.background > 0 || state.blocked)
+                    && (state.turn || state.tools > 0 || state.background > 0 || state.blocked())
                     && second >= leased + LEASE.as_secs()
                 {
                     last = last.max(leased + LEASE.as_secs());
@@ -1444,7 +1551,7 @@ mod tests {
                         ..State::default()
                     };
                 }
-                let busy_before = state.turn || state.tools > 0 || state.background > 0 || state.blocked;
+                let busy_before = state.turn || state.tools > 0 || state.background > 0 || state.blocked();
                 let mut note = String::new();
                 match random.next(8) {
                     0 | 1 => {
@@ -1452,7 +1559,8 @@ mod tests {
                             turn: random.next(2) == 0,
                             tools: random.next(3) as u32,
                             background: random.next(2) as u32,
-                            blocked: random.next(6) == 0,
+                            dialog: random.next(6) == 0,
+                            ui: random.next(9) == 0,
                             errors: state.errors + u32::from(random.next(12) == 0),
                             errored: false,
                         };
@@ -1462,14 +1570,14 @@ mod tests {
                             seq += 1;
                         }
                         idle.apply(at, update(seq, next));
-                        if next.errors > state.errors || next.blocked && !state.blocked {
+                        if next.errors > state.errors || next.dialog && !state.dialog {
                             last = second;
                         }
                         state = next;
                         fed = true;
                         leased = second;
                         note = format!("update {seq}");
-                        let busy = state.turn || state.tools > 0 || state.background > 0 || state.blocked;
+                        let busy = state.turn || state.tools > 0 || state.background > 0 || state.blocked();
                         if busy_before && !busy {
                             last = second;
                         }
@@ -1491,7 +1599,7 @@ mod tests {
                         idle.poll(at);
                     }
                 }
-                let busy = fed && (state.turn || state.tools > 0 || state.background > 0 || state.blocked);
+                let busy = fed && (state.turn || state.tools > 0 || state.background > 0 || state.blocked());
                 let at_step = format!("seed {seed}, step {step}, second {second}, {note}");
                 assert_eq!(idle.fed(), fed, "{at_step}");
                 assert_eq!(idle.busy(), busy, "{at_step}");

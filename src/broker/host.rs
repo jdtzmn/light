@@ -539,7 +539,7 @@ pub(super) fn step(line: &Value) -> Option<Step> {
     Some((progress["index"].as_u64()?, name))
 }
 
-/// A host's account of what its session is doing, `{"activity":{v, epoch, seq, turn, tools, background, blocked,
+/// A host's account of what its session is doing, `{"activity":{v, epoch, seq, turn, tools, background, dialog, ui,
 /// errors, errored}}`, pushed as it changes and answered in a `status` report's `feed`. Only version 1 is understood: a
 /// host that sends another is read as one that sends none, and its session's output is classified instead.
 pub(super) fn feed(value: &Value) -> Option<Update> {
@@ -552,7 +552,8 @@ pub(super) fn feed(value: &Value) -> Option<Update> {
             turn: value["turn"].as_bool()?,
             tools: count("tools")?,
             background: count("background")?,
-            blocked: value["blocked"].as_bool()?,
+            dialog: value["dialog"].as_bool()?,
+            ui: value["ui"].as_bool()?,
             errors: count("errors")?,
             // Optional, for a host from before it was sent.
             errored: value["errored"].as_bool().unwrap_or(false),
