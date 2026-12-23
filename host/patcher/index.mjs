@@ -88,9 +88,19 @@ export function installPatches(patches, dist = piDistUrl()) {
 // Patches installed together apply together: when one does not match, none is applied. A 'fail' patch that does not
 // match throws; otherwise the ones that did not are returned as [{ patch, error }], empty when all were applied.
 export function installWraps(patches, classes, context) {
+  return applyWraps(patches, patch => patch.find(classes), context);
+}
+
+// As installWraps(), on one object Pi created (a session's mode, renderer or runtime) rather than on its class: for a
+// change that is one session's alone.
+export function installWrapsOn(patches, object, context) {
+  return applyWraps(patches, patch => patch.findOn(object), context);
+}
+
+function applyWraps(patches, find, context) {
   const found = patches.map(patch => {
     if (!(patch instanceof WrapPatch)) throw new TypeError(`${patch?.name ?? patch} is not a WrapPatch`);
-    return [patch.assertDeclared(), patch.find(classes)];
+    return [patch.assertDeclared(), find(patch)];
   });
   const missing = found.filter(([, at]) => typeof at === 'string').map(([patch, error]) => ({ patch, error }));
   const failing = missing.find(({ patch }) => patch.policy === 'fail');
@@ -99,8 +109,8 @@ export function installWraps(patches, classes, context) {
       `${failing.patch.target}: ${failing.patch.name} does not match; Pi changed and ${failing.patch.owner} needs updating (${failing.error})`,
     );
   if (missing.length) return missing;
-  for (const [patch, { prototype, methods }] of found)
-    for (const method of methods) prototype[method] = patch.wrap(prototype[method], context, method);
+  for (const [patch, { object, methods }] of found)
+    for (const method of methods) object[method] = patch.wrap(object[method], context, method);
   return [];
 }
 

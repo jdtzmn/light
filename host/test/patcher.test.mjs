@@ -8,6 +8,7 @@ import {
   CopyPatch,
   installPatches,
   installWraps,
+  installWrapsOn,
   Patch,
   PATCHES,
   patchFileUrl,
@@ -265,6 +266,24 @@ test("a 'fail' wrap patch that does not match throws, naming the target, the pat
   assert.throws(() => installWraps([wrapPatch({ target: undefined })], { Greeter }), /does not declare target/);
   class Unwrapped extends WrapPatch {}
   assert.throws(() => new Unwrapped().wrap(), /^TypeError: Unwrapped does not implement wrap\(\)/);
+});
+
+test('installWrapsOn wraps the methods of one object, leaving its class and other instances alone', () => {
+  class Greeter {
+    greet(name) {
+      return `hi ${name}`;
+    }
+  }
+  const one = new Greeter();
+  assert.deepEqual(installWrapsOn([wrapPatch()], one, { suffix: '!' }), []);
+  assert.equal(one.greet('pi'), 'hi pi!');
+  assert.equal(new Greeter().greet('pi'), 'hi pi');
+  assert.equal(installWrapsOn([wrapPatch()], {})[0].error, 'Greeter has no greet');
+  assert.equal(installWrapsOn([wrapPatch()], undefined)[0].error, 'there is no Greeter');
+  assert.throws(
+    () => installWrapsOn([wrapPatch({ policy: 'fail' })], {}),
+    /^Error: x\.js#Greeter\.greet: louder does not match; Pi changed and host\/x\.mjs needs updating \(Greeter has no greet\)$/,
+  );
 });
 
 test("verifyPatches finds a wrap patch's target method declared in Pi's source", () => {
