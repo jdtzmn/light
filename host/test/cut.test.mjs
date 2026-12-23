@@ -190,7 +190,8 @@ test('cut-off: an async_hooks hook an extension enabled survives the cut-off, an
   timeout: 120000,
 }, async t => {
   const { host, start, cutWhenStuck, works } = await setup(t);
-  const b = await start('b');
+  // The neighbour's own hook is enabled again after each cut-off, and the next session enables one of its own.
+  const b = await start('b', { LIGHT_TEST_SPIN_HOOK: '1' });
   for (const how of ['sync', 'microtask']) {
     const a = await start(`a-${how}`, { LIGHT_TEST_SPIN_HOOK: '1' });
     await typeAndSubmit(a, `/spin ${how}`);
