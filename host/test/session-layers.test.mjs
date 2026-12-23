@@ -23,7 +23,9 @@ fs.writeFileSync(path.join(linked, 'real', 'linked.mjs'), "export class Linked {
 fs.symlinkSync(path.join(linked, 'real'), path.join(linked, 'link'));
 test.after(() => fs.rmSync(linked, { recursive: true, force: true }));
 install([new URL('fixtures/layers/', import.meta.url).href, pathToFileURL(path.join(linked, 'link', path.sep)).href]);
-const { Widget, Special, Quiet, hooks, data } = await import('./fixtures/layers/shared.mjs');
+const { Widget, Special, Quiet, Emitting, Labeled, Swapped, Bare, labelsAssigned, hooks, data } = await import(
+  './fixtures/layers/shared.mjs'
+);
 setFlagsFromString('--expose-gc');
 const gc = runInNewContext('gc');
 
@@ -107,6 +109,175 @@ test('layers: a session sees its layer across timers and awaits, and in what emi
   seen.push(await heard);
   assert.deepEqual(seen, ['a:a', 'b:stock', 'a:a', 'b:stock', 'b heard:a']);
   a.close();
+});
+
+// pi-tidy guards its prototype patches this way: a new key on the prototype says "already patched".
+test('layers: a new key a session adds to a layered object stays in its layer', () => {
+  const [a, b] = [session('marker-a'), session('marker-b')];
+  const frame = () => {
+    const proto = Widget.prototype;
+    if (proto.__framed) return;
+    proto.__framed = true;
+    const original = proto.greet;
+    proto.greet = function () {
+      return `framed ${original.call(this)}`;
+    };
+  };
+  a.run(frame);
+  b.run(frame);
+  const read = s => s.run(() => [new Widget().greet(), Widget.prototype.__framed]);
+  assert.deepEqual(read(a), ['framed stock', true]);
+  assert.deepEqual(read(b), ['framed stock', true]);
+  assert.deepEqual([new Widget().greet(), Widget.prototype.__framed], ['stock', undefined]);
+  a.close();
+  b.close();
+  assert.deepEqual(read(session('marker-c')), ['stock', undefined]);
+});
+
+test('layers: sessions whose loads interleave at awaits, or that add a key later, each keep their own', async () => {
+  const [a, b, c] = [session('await-a'), session('await-b'), session('await-c')];
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const frame = async () => {
+    await tick();
+    const proto = Special.prototype;
+    if (proto.__awaited) return 'skipped';
+    await tick();
+    proto.__awaited = true;
+    const original = proto.greet;
+    proto.greet = function () {
+      return `framed ${original.call(this)}`;
+    };
+    return 'framed';
+  };
+  assert.deepEqual(await Promise.all([a.run(frame), b.run(frame)]), ['framed', 'framed']);
+  for (const s of [a, b])
+    assert.deepEqual(
+      s.run(() => new Special().greet()),
+      'framed stock',
+    );
+  assert.deepEqual(
+    [new Special().greet(), Special.prototype.__awaited, new Widget().greet()],
+    ['stock', undefined, 'stock'],
+  );
+  await c.run(
+    () =>
+      new Promise(resolve =>
+        setTimeout(() => {
+          Widget.prototype.__late = 1;
+          resolve();
+        }),
+      ),
+  );
+  assert.deepEqual(
+    [c.run(() => Widget.prototype.__late), a.run(() => Widget.prototype.__late), Widget.prototype.__late],
+    [1, undefined, undefined],
+  );
+  for (const s of [a, b, c]) s.close();
+});
+
+test('layers: a session overriding what a layered prototype inherits from above (toString, emit) keeps it', () => {
+  const [a, b] = [session('above-a'), session('above-b')];
+  a.run(() => {
+    Widget.prototype.toString = () => 'a widget';
+    Emitting.prototype.emit = name => `a ${name}`;
+  });
+  const read = () => [String(new Widget()), new Emitting().emit('ping')];
+  assert.deepEqual(a.run(read), ['a widget', 'a ping']);
+  assert.deepEqual(b.run(read), ['[object Object]', false]);
+  assert.deepEqual(read(), ['[object Object]', false]);
+  // Defined with a value, as with an assignment.
+  b.run(() => Object.defineProperty(Widget.prototype, 'toString', { value: () => 'b widget' }));
+  assert.deepEqual([a.run(read)[0], b.run(read)[0], read()[0]], ['a widget', 'b widget', '[object Object]']);
+  a.close();
+  b.close();
+});
+
+test('layers: assigning a name a setter above the root takes runs the setter, in place of a layer', () => {
+  const a = session('setter-a');
+  const other = { kind: 'other' };
+  a.run(() => {
+    Labeled.prototype.label = 'a';
+    // biome-ignore lint/suspicious/noProto: the assignment is what this test checks
+    Swapped.prototype.__proto__ = other;
+  });
+  assert.deepEqual(labelsAssigned(), ['a']);
+  assert.ok(!Object.hasOwn(Labeled.prototype, 'label'));
+  // __proto__ stays an ordinary prototype change, which every session sees.
+  assert.equal(Object.getPrototypeOf(Swapped.prototype), other);
+  assert.ok(!Object.hasOwn(Swapped.prototype, '__proto__'));
+  assert.deepEqual([a.run(() => new Swapped().kind), new Swapped().kind], ['other', 'other']);
+  a.close();
+});
+
+test('layers: instances and classes an extension makes keep stock own properties under a root', () => {
+  const a = session('instances-a');
+  class Mine extends Widget {}
+  const [widget, mine] = a.run(() => {
+    const widget = new Widget();
+    widget.extra = 1;
+    Mine.prototype.own = 1;
+    return [widget, new Mine()];
+  });
+  assert.deepEqual(Object.getOwnPropertyDescriptor(widget, 'extra'), {
+    value: 1,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  });
+  assert.ok(Object.getOwnPropertyDescriptor(Mine.prototype, 'own').writable);
+  assert.equal(mine.own, 1);
+  assert.ok(
+    new Special() instanceof Widget && new Special() instanceof Object && new Emitting() instanceof EventEmitter,
+  );
+  assert.ok(Object.prototype.isPrototypeOf.call(Object.prototype, Widget.prototype));
+  // A write outside any session to a new key is process-wide, as before.
+  Widget.prototype.__outside = 1;
+  assert.deepEqual([a.run(() => Widget.prototype.__outside), Object.hasOwn(Widget.prototype, '__outside')], [1, true]);
+  delete Widget.prototype.__outside;
+  a.close();
+});
+
+test('layers: a new key defined with a value keeps the enumerable it was given, in its layer', () => {
+  const a = session('enumerable-a');
+  a.run(() => {
+    Object.defineProperty(Widget.prototype, '__hidden', { value: 1 });
+    Reflect.defineProperty(Widget.prototype, '__shown', { value: 2, enumerable: true });
+  });
+  const read = () => [Widget.prototype.__hidden, Widget.prototype.__shown];
+  assert.deepEqual(
+    [a.run(read), read()],
+    [
+      [1, 2],
+      [undefined, undefined],
+    ],
+  );
+  const enumerable = key => Object.getOwnPropertyDescriptor(Widget.prototype, key).enumerable;
+  assert.deepEqual([enumerable('__hidden'), enumerable('__shown')], [false, true]);
+  a.close();
+});
+
+test('layers: patching what is above a root, reached through Object.getPrototypeOf, patches it', () => {
+  const base = Object.getPrototypeOf(Emitting.prototype);
+  assert.notEqual(base, EventEmitter.prototype);
+  const stock = EventEmitter.prototype.emit;
+  base.emit = function emit(...args) {
+    return `patched ${stock.apply(this, args)}`;
+  };
+  try {
+    assert.equal(EventEmitter.prototype.emit, base.emit);
+    assert.equal(new EventEmitter().emit('ping'), 'patched false');
+    assert.equal(Object.getOwnPropertyDescriptor(base, 'emit').value, base.emit);
+    assert.ok(Reflect.ownKeys(base).includes('emit'));
+  } finally {
+    base.emit = stock;
+  }
+  assert.equal(EventEmitter.prototype.emit, stock);
+  Object.defineProperty(base, '__added', { value: 1, configurable: true });
+  assert.equal(EventEmitter.prototype.__added, 1);
+  delete base.__added;
+  assert.ok(!('__added' in EventEmitter.prototype));
+  // A class with nothing but a constructor gets no root.
+  assert.equal(Object.getPrototypeOf(Bare.prototype), Object.prototype);
 });
 
 test('layers: a write outside any session sets what every session sees', () => {
@@ -286,11 +457,16 @@ test('layers: defineProperties on a layered object checks every descriptor befor
   a.run(() =>
     Object.defineProperties(Widget.prototype, { greet: { value: () => 'a' }, other: { value: 1, configurable: true } }),
   );
+  // A new key a session defines with a value lands in its layer, as an assigned one does.
   assert.deepEqual(
-    [a.run(() => new Widget().greet()), new Widget().greet(), Widget.prototype.other],
-    ['a', 'stock', 1],
+    [
+      a.run(() => new Widget().greet()),
+      new Widget().greet(),
+      a.run(() => Widget.prototype.other),
+      Widget.prototype.other,
+    ],
+    ['a', 'stock', 1, undefined],
   );
-  delete Widget.prototype.other;
   a.close();
 });
 
