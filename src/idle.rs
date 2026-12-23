@@ -12,6 +12,11 @@
 //! - background work the session still waits on is running ([`Event::Background`]),
 //! - a dialog or chrome waits for the user ([`State::dialog`], [`State::ui`]).
 //!
+//! Some of that matters to one kind of consumer only, so busy is asked for a [`Purpose`]. A nap keeps the host
+//! process, so tasks running in it ([`State::tasks`]) go on and do not keep it awake, while chrome holding the
+//! terminal ([`State::ui`]) does. Ending the process (hibernation, a move to another host) is the reverse: it would
+//! kill those tasks, while chrome is nothing to lose. The methods without a purpose answer for [`Purpose::Nap`].
+//!
 //! A host's word that it is busy holds for [`LEASE`] after it last spoke (hosts repeat it every 15 s), so a lost
 //! "it ended" cannot hold a session awake for ever.
 //!
@@ -105,6 +110,20 @@ pub enum Event {
     Synced(Option<Update>),
 }
 
+/// What a consumer is going to do to an idle session, which decides what keeps it busy; see [`State::busy_for`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Purpose {
+    /// Stop drawing it and keep the process: everything in it goes on.
+    #[default]
+    Nap,
+    /// End the process (hibernate the session, move it to another host): whatever runs in it would be lost.
+    End,
+}
+
+impl Purpose {
+    pub const ALL: [Purpose; 2] = [Purpose::Nap, Purpose::End];
+}
+
 /// What a host says a session is doing now.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct State {
@@ -114,11 +133,15 @@ pub struct State {
     pub tools: u32,
     /// Background tasks the session waits on now.
     pub background: u32,
+    /// Tasks running in the host process that the agent does not wait on (pi-background-tasks): a nap leaves them
+    /// running, so they keep only [`Purpose::End`] busy.
+    pub tasks: u32,
     /// A dialog (an extension's or Pi's promise) waits for the user's answer. Opening one is activity. A consumer that
     /// would destroy the session (hibernation, draining) must respect this and nothing weaker.
     pub dialog: bool,
     /// Chrome has the terminal: an overlay or selector that takes focus, or focus moved off the editor. Nap refuses
-    /// while it holds, but it is no reason to keep a session from being stopped; it is not activity either.
+    /// while it holds, but it is no reason to keep a session from being stopped ([`Purpose::End`]); it is not
+    /// activity either.
     pub ui: bool,
     /// How many errors the session has had; a rise is an error, which is activity. Only the session's own count:
     /// an extension's error notice is not one.
@@ -129,9 +152,20 @@ pub struct State {
 }
 
 impl State {
-    /// Whether the host says something is running or waits for the user.
+    /// Whether the host says anything is running or waits for the user, for any purpose: what its word is about,
+    /// and what its lease holds.
     pub fn busy(&self) -> bool {
-        self.turn || self.tools > 0 || self.background > 0 || self.blocked()
+        self.busy_for(Purpose::Nap) || self.busy_for(Purpose::End)
+    }
+
+    /// Whether the host's state keeps the session from being idle for `purpose`.
+    pub fn busy_for(&self, purpose: Purpose) -> bool {
+        let working = self.turn || self.tools > 0 || self.background > 0 || self.dialog;
+        working
+            || match purpose {
+                Purpose::Nap => self.ui,
+                Purpose::End => self.tasks > 0,
+            }
     }
 
     /// A dialog or chrome waits for the user: nap's refusal. See [`State::dialog`] and [`State::ui`].
@@ -240,7 +274,7 @@ impl Activity {
         self.expire(now);
         self.latest = self.latest.max(now);
         let now = self.latest;
-        let was_busy = self.busy_at(now);
+        let was_busy = Purpose::ALL.map(|purpose| self.busy_to(purpose, now));
         match event {
             Event::TurnStarted => self.turn = true,
             Event::TurnEnded => self.turn = false,
@@ -293,7 +327,12 @@ impl Activity {
                 self.resync = false;
             }
         }
-        if was_busy && !self.busy_at(now) {
+        // The end of busy, for either purpose, is the session finishing something.
+        if Purpose::ALL
+            .iter()
+            .zip(was_busy)
+            .any(|(purpose, was)| was && !self.busy_to(*purpose, now))
+        {
             self.stamp(now);
         }
     }
@@ -350,31 +389,48 @@ impl Activity {
     }
 
     /// Whether something is running at `now`: a turn, a tool, background work or a dialog, however long ago anything
-    /// was drawn. A host's word that it is busy lapses [`LEASE`] after it last spoke.
+    /// was drawn. A host's word that it is busy lapses [`LEASE`] after it last spoke. For [`Purpose::Nap`]; see
+    /// [`Activity::busy_to`].
     pub fn busy_at(&self, now: Instant) -> bool {
-        self.view(now).busy
+        self.busy_to(Purpose::Nap, now)
     }
 
-    /// How long the session has been quiet at `now`; `None` while something is running.
+    /// [`Activity::busy_at`] for `purpose`.
+    pub fn busy_to(&self, purpose: Purpose, now: Instant) -> bool {
+        self.view(now, purpose).busy
+    }
+
+    /// How long the session has been quiet at `now`; `None` while something is running. For [`Purpose::Nap`].
     pub fn quiet_for(&self, now: Instant) -> Option<Duration> {
+        self.quiet_to(Purpose::Nap, now)
+    }
+
+    /// [`Activity::quiet_for`] for `purpose`.
+    pub fn quiet_to(&self, purpose: Purpose, now: Instant) -> Option<Duration> {
         let now = now.max(self.latest);
-        let view = self.view(now);
+        let view = self.view(now, purpose);
         (!view.busy).then(|| now.saturating_duration_since(view.last))
     }
 
-    /// When the session last did anything; `None` while something is running, since it is doing something now.
+    /// When the session last did anything; `None` while something is running, since it is doing something now. For
+    /// [`Purpose::Nap`].
     pub fn quiet_since(&self) -> Option<Instant> {
-        let view = self.view(self.latest);
+        let view = self.view(self.latest, Purpose::Nap);
         (!view.busy).then_some(view.last)
     }
 
     /// Whether the session is idle at `now` for a consumer that wants `threshold` of quiet: nothing is running and
     /// the threshold has passed since the last activity. Exactly `threshold` after counts, but never at the
     /// instant of the activity itself, so a threshold of zero means "strictly after". A threshold too large to
-    /// add is never reached.
+    /// add is never reached. For [`Purpose::Nap`].
     pub fn is_idle_for(&self, now: Instant, threshold: Duration) -> bool {
+        self.is_idle_to(Purpose::Nap, now, threshold)
+    }
+
+    /// [`Activity::is_idle_for`] for `purpose`.
+    pub fn is_idle_to(&self, purpose: Purpose, now: Instant, threshold: Duration) -> bool {
         let now = now.max(self.latest);
-        let view = self.view(now);
+        let view = self.view(now, purpose);
         !view.busy
             && view
                 .last
@@ -383,9 +439,14 @@ impl Activity {
     }
 
     /// When the session becomes idle for `threshold` if nothing happens; `None` while something that time alone
-    /// does not end is running, and for a threshold too large to add ("never").
+    /// does not end is running, and for a threshold too large to add ("never"). For [`Purpose::Nap`].
     pub fn due_for(&self, threshold: Duration) -> Option<Instant> {
-        let view = self.view(self.latest);
+        self.due_to(Purpose::Nap, threshold)
+    }
+
+    /// [`Activity::due_for`] for `purpose`.
+    pub fn due_to(&self, purpose: Purpose, threshold: Duration) -> Option<Instant> {
+        let view = self.view(self.latest, purpose);
         let from = if view.busy { view.lease_end? } else { view.last };
         let due = from.checked_add(threshold)?;
         // A zero threshold is met one instant after the activity.
@@ -404,9 +465,9 @@ impl Activity {
         self.leased_at.checked_add(LEASE)
     }
 
-    fn view(&self, now: Instant) -> View {
+    fn view(&self, now: Instant, purpose: Purpose) -> View {
         let now = now.max(self.latest);
-        let hosted = self.fed && self.hosted.busy();
+        let hosted = self.fed && self.hosted.busy_for(purpose);
         let end = self.lease_end();
         // With no end to the lease, the host's word holds for ever.
         let lapsed = hosted && end.is_some_and(|end| now >= end);
@@ -500,14 +561,24 @@ impl Activity {
 /// Follows whether a session is idle for one consumer's threshold, reporting each edge once.
 #[derive(Clone, Copy, Debug)]
 pub struct Edge {
+    purpose: Purpose,
     threshold: Duration,
     idle: bool,
 }
 
 impl Edge {
-    /// An edge tracker for a session that is not idle yet.
+    /// An edge tracker for a session that is not idle yet, for [`Purpose::Nap`].
     pub fn new(threshold: Duration) -> Self {
-        Self { threshold, idle: false }
+        Self::to(Purpose::Nap, threshold)
+    }
+
+    /// An edge tracker for `purpose`.
+    pub fn to(purpose: Purpose, threshold: Duration) -> Self {
+        Self {
+            purpose,
+            threshold,
+            idle: false,
+        }
     }
 
     /// The threshold now in force.
@@ -517,7 +588,7 @@ impl Edge {
 
     /// Reports the edge, if the session has become idle or busy since the last call.
     pub fn poll(&mut self, activity: &Activity, now: Instant) -> Option<Transition> {
-        let idle = activity.is_idle_for(now, self.threshold);
+        let idle = activity.is_idle_to(self.purpose, now, self.threshold);
         if idle == self.idle {
             return None;
         }
@@ -679,7 +750,7 @@ impl Screen {
 
 #[cfg(test)]
 mod tests {
-    use super::{Activity, Event, Idle, LEASE, Output, State, Transition, Update};
+    use super::{Activity, Edge, Event, Idle, LEASE, Output, Purpose, State, Transition, Update};
     use std::time::{Duration, Instant};
 
     const THRESHOLD: Duration = Duration::from_secs(60);
@@ -1291,6 +1362,61 @@ mod tests {
     }
 
     #[test]
+    fn chrome_holds_only_a_nap_and_tasks_only_an_end() {
+        let clock = Clock::new();
+        let ui = State {
+            ui: true,
+            ..State::default()
+        };
+        let tasks = State {
+            tasks: 2,
+            ..State::default()
+        };
+        for (state, nap, end) in [(ui, true, false), (tasks, false, true), (working(), true, true)] {
+            assert_eq!(state.busy_for(Purpose::Nap), nap, "{state:?}");
+            assert_eq!(state.busy_for(Purpose::End), end, "{state:?}");
+            assert!(state.busy(), "{state:?}: the host's word is about it either way");
+            let mut activity = Activity::new(clock.at(0));
+            activity.apply(clock.at(1), update(1, state));
+            for (purpose, busy) in [(Purpose::Nap, nap), (Purpose::End, end)] {
+                assert_eq!(activity.busy_to(purpose, clock.at(30)), busy, "{state:?} {purpose:?}");
+                assert_eq!(
+                    activity.is_idle_to(purpose, clock.at(30), Duration::from_secs(20)),
+                    !busy
+                );
+                let due = activity.due_to(purpose, THRESHOLD);
+                assert_eq!(
+                    due,
+                    Some(if busy {
+                        clock.at(1) + LEASE + THRESHOLD
+                    } else {
+                        clock.at(60)
+                    })
+                );
+            }
+            // Its end is the session finishing something, for both: the quiet starts over.
+            activity.apply(clock.at(40), update(2, State::default()));
+            for purpose in Purpose::ALL {
+                assert_eq!(
+                    activity.quiet_to(purpose, clock.at(45)),
+                    Some(Duration::from_secs(5)),
+                    "{purpose:?}"
+                );
+            }
+        }
+        // An edge follows its purpose: background tasks keep a session from idling to end, and not to nap.
+        let mut activity = Activity::new(clock.at(0));
+        let (mut nap, mut end) = (Edge::new(THRESHOLD), Edge::to(Purpose::End, THRESHOLD));
+        activity.apply(clock.at(1), update(1, tasks));
+        activity.apply(clock.at(50), update(2, tasks));
+        assert_eq!(nap.poll(&activity, clock.at(60)), Some(Transition::Idle));
+        assert_eq!(end.poll(&activity, clock.at(60)), None);
+        activity.apply(clock.at(70), update(3, State::default()));
+        assert_eq!(end.poll(&activity, clock.at(129)), None);
+        assert_eq!(end.poll(&activity, clock.at(130)), Some(Transition::Idle));
+    }
+
+    #[test]
     fn a_move_keeps_the_last_activity_and_the_error_until_the_new_host_speaks() {
         let clock = Clock::new();
         let errored = State {
@@ -1539,6 +1665,9 @@ mod tests {
     #[test]
     fn a_fed_session_follows_the_host_over_random_runs() {
         let clock = Clock::new();
+        let working = |state: &State| state.turn || state.tools > 0 || state.background > 0 || state.dialog;
+        let nap = |state: &State| working(state) || state.ui;
+        let end = |state: &State| working(state) || state.tasks > 0;
         for seed in 1..=300u64 {
             let mut random = Random(seed.wrapping_mul(0x2545_f491_4f6c_dd1d) | 1);
             let mut idle = Idle::new(clock.at(0), THRESHOLD);
@@ -1550,17 +1679,14 @@ mod tests {
                 second += random.next(40);
                 let at = clock.at(second);
                 // The host's word that it is busy lapses when it stops repeating it.
-                if fed
-                    && (state.turn || state.tools > 0 || state.background > 0 || state.blocked())
-                    && second >= leased + LEASE.as_secs()
-                {
+                if fed && (nap(&state) || end(&state)) && second >= leased + LEASE.as_secs() {
                     last = last.max(leased + LEASE.as_secs());
                     state = State {
                         errors: state.errors,
                         ..State::default()
                     };
                 }
-                let busy_before = state.turn || state.tools > 0 || state.background > 0 || state.blocked();
+                let busy_before = (nap(&state), end(&state));
                 let mut note = String::new();
                 match random.next(8) {
                     0 | 1 => {
@@ -1568,6 +1694,7 @@ mod tests {
                             turn: random.next(2) == 0,
                             tools: random.next(3) as u32,
                             background: random.next(2) as u32,
+                            tasks: u32::from(random.next(4) == 0),
                             dialog: random.next(6) == 0,
                             ui: random.next(9) == 0,
                             errors: state.errors + u32::from(random.next(12) == 0),
@@ -1586,8 +1713,8 @@ mod tests {
                         fed = true;
                         leased = second;
                         note = format!("update {seq}");
-                        let busy = state.turn || state.tools > 0 || state.background > 0 || state.blocked();
-                        if busy_before && !busy {
+                        // The end of busy for either purpose starts the quiet.
+                        if busy_before.0 && !nap(&state) || busy_before.1 && !end(&state) {
                             last = second;
                         }
                     }
@@ -1608,7 +1735,7 @@ mod tests {
                         idle.poll(at);
                     }
                 }
-                let busy = fed && (state.turn || state.tools > 0 || state.background > 0 || state.blocked());
+                let busy = fed && nap(&state);
                 let at_step = format!("seed {seed}, step {step}, second {second}, {note}");
                 assert_eq!(idle.fed(), fed, "{at_step}");
                 assert_eq!(idle.busy(), busy, "{at_step}");
@@ -1616,6 +1743,12 @@ mod tests {
                     assert!(!idle.is_idle(at), "{at_step}: idle while the host says it works");
                 } else {
                     assert_eq!(idle.is_idle(at), second >= last + 60, "{at_step}");
+                }
+                let ending = idle.activity().is_idle_to(Purpose::End, at, THRESHOLD);
+                if fed && end(&state) {
+                    assert!(!ending, "{at_step}: idle to end while the host says it works");
+                } else {
+                    assert_eq!(ending, second >= last + 60, "{at_step}: to end");
                 }
             }
         }
