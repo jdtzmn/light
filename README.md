@@ -34,6 +34,8 @@ proportional set size plus swap, which counts shared pages once. [Method and mac
 - **Napping.** Sessions with nothing to draw stop rendering to save memory, and keep their last frame on screen.
 - **Protects its neighbours.** A session whose extension keeps freezing the others moves to its own process, and
   `light kill` can stop a stuck session without touching the rest.
+- **Comes back after a restart.** In a terminal with program resume, such as Rex, each pane reopens its session
+  ([one rule to add](docs/usage.md#resuming-after-the-terminal-restarts)).
 - **Upgrades without interruption.** A new release runs beside the old one until the old sessions end.
 
 ## Installation
@@ -153,7 +155,7 @@ every extension.
 
 ## Documentation
 
-- [Using Light](docs/usage.md): sessions, commands, napping
+- [Using Light](docs/usage.md): sessions, commands, resuming after a terminal restart, napping
 - [Configuration](docs/configuration.md): every setting, `light reload`, environment variables
 - [Host models](docs/host-models.md): shared and dedicated, their trade-offs, and how memory is measured
 - [Troubleshooting](docs/troubleshooting.md): slow or stuck sessions and error messages
