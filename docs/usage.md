@@ -52,31 +52,38 @@ Rex runs the command only if a rule trusts it, and it has no built-in rule for L
 rex.set("resume.trust.light", { command = { "light", "--session", rex.match.uuid } })
 ```
 
-The rule covers a `light` started without the flags below. Pi repeats some flags in the command, so that a session
-started with restrictions doesn't come back without them, and Light reports the same ones: `--agent-dir` and
-`--session-dir` when those folders aren't the default, and the flags for tools, extensions, skills, prompt templates,
-themes, context files, system prompts, project trust and `--models`. Rex needs one rule per combination you use, with
-the flags in the order you type them:
+That rule covers `light` with Pi's default folders and none of the flags below. Otherwise the command is longer, the
+same as Pi's, and Rex needs a rule for each form you use:
+
+- **Another agent or session folder:** `--agent-dir` and `--session-dir` come before `--session`, whether you set the
+  folder with a flag, an environment variable (`PI_CODING_AGENT_DIR`, `PI_CODING_AGENT_SESSION_DIR`) or in Pi's settings.
+- **Restrictions and resources:** the flags for tools, extensions, skills, prompt templates, themes, context files,
+  system prompts, project trust and `--models` come after the ID, in the order you typed them, so that a restricted
+  session doesn't come back without its restrictions.
 
 ```lua
+rex.set("resume.trust.light_work", {
+  command = { "light", "--agent-dir", "/home/you/.pi/work/agent", "--session", rex.match.uuid },
+})
 rex.set("resume.trust.light_readonly", { command = { "light", "--session", rex.match.uuid, "-t", "read,grep" } })
 ```
+
+To see the exact command Rex has for a pane, run `rex block call -b BLOCK program_resume_records`.
 
 A pane whose command no rule lists comes back as a plain shell. So does a session file opened from outside the
 session directory, unless a rule names its path: the command has the path instead of the ID.
 
 Light updates the command when you start, resume or fork a session, and once a new session has its first message. It
-removes the command while there is nothing to resume, when you quit (`/quit`, `Ctrl+D`, `Ctrl+C` twice), and when the
-session moves to another terminal. A `light` started with flags also removes it when you open a session from another
-directory, because relative paths in the flags would point elsewhere. When the terminal goes away or something else
-ends `light`, the command stays, so the terminal can use it. A command too long for a 2048-byte report, the most
-every terminal has to accept, is removed instead of reported.
+removes the command while there is nothing to resume, when you quit (`/quit`, `Ctrl+D`, `Ctrl+C` twice) or run
+`light kill`, and when the session moves to another terminal. A `light` started with flags also removes it when you open a
+session from another directory, because relative paths in the flags would point elsewhere. When the terminal goes away
+or something else ends `light`, the command stays, so the terminal can use it. A command too long for a 2048-byte
+report, the most every terminal has to accept, is removed instead of reported.
 
 Light reports only when the terminal sets `OSC7577_TOKEN`. The token stays in the `light` process: `lightd`,
 extensions and the commands Pi runs don't get it.
 
-To see what Rex has saved for a pane, run `rex block call -b BLOCK program_resume_records`. The command has to be
-`light` on the pane's `PATH`; with `alias pi=light` the rule is still the one for `light`.
+`light` has to be on the pane's `PATH`. With `alias pi=light` the rule is still the one for `light`.
 
 ## Napping
 
