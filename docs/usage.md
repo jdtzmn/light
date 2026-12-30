@@ -69,7 +69,8 @@ Light updates the command when you start, resume or fork a session, and once a n
 removes the command while there is nothing to resume, when you quit (`/quit`, `Ctrl+D`, `Ctrl+C` twice), and when the
 session moves to another terminal. A `light` started with flags also removes it when you open a session from another
 directory, because relative paths in the flags would point elsewhere. When the terminal goes away or something else
-ends `light`, the command stays, so the terminal can use it. A command longer than 8192 bytes isn't reported.
+ends `light`, the command stays, so the terminal can use it. A command too long for a 2048-byte report, the most
+every terminal has to accept, is removed instead of reported.
 
 Light reports only when the terminal sets `OSC7577_TOKEN`. The token stays in the `light` process: `lightd`,
 extensions and the commands Pi runs don't get it.
