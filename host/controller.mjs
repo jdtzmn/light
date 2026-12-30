@@ -236,7 +236,11 @@ export class HostController {
       this.programResume = { command };
       this.tellProgramResume(this.programResume);
     };
-    if (!followProgramResume(mode.programResume, tell, () => this.endedByLight)) this.warn(RESUME_UNREPORTED);
+    if (!followProgramResume(mode.programResume, tell, () => this.endedByLight)) {
+      // Else Pi would write reports of its own, sealed with the placeholder.
+      mode.programResume = undefined;
+      this.warn(RESUME_UNREPORTED);
+    }
     mode.handleEvent = event => {
       this.progressed++;
       this.wakeFor('agent');

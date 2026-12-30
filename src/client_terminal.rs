@@ -346,14 +346,16 @@ struct AlternateScreen {
 impl AlternateScreen {
     fn feed(&mut self, bytes: &[u8]) {
         for &byte in bytes {
-            if self.string {
-                self.string = !(matches!(byte, 0x07 | 0x18 | 0x1a) || self.escape && byte == b'\\');
-                self.escape = self.string && byte == 0x1b;
-            } else if byte == 0x1b {
+            if byte == 0x1b {
+                // Also ends a string: with a `\` it is the string's terminator, else the string was cut off, as by a
+                // host that died.
                 self.escape = true;
+                self.string = false;
                 self.sequence = None;
                 self.intermediate = false;
                 self.utf8 = 0;
+            } else if self.string {
+                self.string = !matches!(byte, 0x07 | 0x18 | 0x1a);
             } else if std::mem::take(&mut self.escape) {
                 self.sequence = (byte == b'[').then(Vec::new);
                 self.string = matches!(byte, b']' | b'P' | b'^' | b'_' | b'X');
@@ -478,9 +480,7 @@ impl Relay<'_> {
                     if frame["epoch"].as_u64() != Some(self.epoch) {
                         return Err(super::protocol("unexpected attachment epoch"));
                     }
-                    self.resume
-                        .set(&frame["command"])
-                        .map_err(|_| super::protocol("invalid resume command"))?;
+                    self.resume.set(&frame["command"]);
                     self.report_resume()?;
                 }
                 // The session's host crashed and was relaunched: later frames carry the new epoch.
@@ -804,6 +804,10 @@ mod tests {
             screen.feed(&[*last]);
             assert!(screen.between(), "after {text:?}");
         }
+        let mut screen = AlternateScreen::default();
+        screen.feed(b"\x1b]0;cut off\x1b[?1049h");
+        assert!(screen.between(), "an escape sequence ends a string cut off");
+        assert_eq!(screen.on, Some(1049), "and counts itself");
         let mut screen = AlternateScreen::default();
         screen.feed(format!("\x1b[?{}1049h", "0;".repeat(40)).as_bytes());
         assert_eq!(screen.on, None, "too long for a mode change");

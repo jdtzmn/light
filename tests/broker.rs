@@ -1338,6 +1338,32 @@ fn create_reports_startup_progress_to_a_client_that_asks(model: &str) {
     quiet.output_until(b"echo:hi");
 }
 
+/// Only a client that asks hears how the session is resumed: an older one ends on a frame it does not know.
+#[test]
+fn resume_commands_go_to_a_client_that_asks() {
+    let daemon = Daemon::start("dedicated");
+    let cwd = daemon.dir.canonicalize().unwrap();
+    let mut create = json!({"op":"create", "cwd":cwd, "env":{}, "argv":[], "cols":80, "rows":24});
+    let mut quiet = daemon.connect();
+    quiet.send(create.clone());
+    create["programResume"] = true.into();
+    let mut asking = daemon.connect();
+    asking.send(create);
+    for conn in [&mut quiet, &mut asking] {
+        conn.epoch = conn.next()["epoch"].as_u64().unwrap();
+        conn.output_until(b"ready");
+        conn.input("resume 5\r");
+    }
+    let told = |command: Value| json!({"op":"programResume", "epoch":asking.epoch, "command":command});
+    let (short, none) = (told(json!({"argv":["xxxxx"], "cwd":"/"})), told(Value::Null));
+    assert_eq!(asking.next_control(), short);
+    asking.input("resume 9000\r");
+    assert_eq!(asking.next_control(), none, "far too long to report");
+    // lightd passes on the last its host said before it says that the session ended.
+    quiet.input("exit 0\r");
+    assert_eq!(quiet.next_control()["op"], "exit");
+}
+
 /// Every dedicated and worker session says it when Pi's bundle has drifted; lightd's log needs it once.
 fn a_host_warning_reaches_lightds_log_once(model: &str) {
     let mut daemon = Daemon::start(model);

@@ -48,11 +48,10 @@ impl Resume {
         self.token.is_some()
     }
 
-    /// The session is resumed by `command` from now on, or, when that is null, by nothing.
-    pub fn set(&mut self, command: &serde_json::Value) -> Result<(), serde_json::Error> {
-        self.command = Option::deserialize(command)?;
+    /// The session is resumed by `command` from now on, or, when that is null or no command, by nothing.
+    pub fn set(&mut self, command: &serde_json::Value) {
+        self.command = Command::deserialize(command).ok();
         self.due = self.command.is_some() || self.reported;
-        Ok(())
     }
 
     /// Nothing is to be resumed here: the session goes on in another terminal.
@@ -132,16 +131,16 @@ mod tests {
     #[test]
     fn a_command_is_reported_once_and_again_after_a_stop_and_cleared_only_if_reported() {
         let mut resume = resume();
-        resume.set(&json!(null)).unwrap();
+        resume.set(&json!(null));
         resume.again();
         assert_eq!(resume.take(), None, "nothing to resume and nothing to clear");
         let command = json!({"argv":["light", "--session", "x"], "cwd":"/"});
-        resume.set(&command).unwrap();
+        resume.set(&command);
         assert!(resume.take().unwrap().contains(":argv="));
         assert_eq!(resume.take(), None);
         resume.again();
         assert!(resume.take().unwrap().contains(":argv="));
-        resume.set(&json!(null)).unwrap();
+        resume.set(&json!(null));
         assert!(resume.take().unwrap().contains(":clear=1:"));
         resume.clear();
         resume.again();
@@ -159,9 +158,21 @@ mod tests {
             json!({"argv":["light", "x".repeat(2000)], "cwd":"/"}),
         ] {
             let mut resume = resume();
-            resume.set(&command).unwrap();
+            resume.set(&command);
             assert!(resume.take().unwrap().contains(":clear=1:"), "{command}");
         }
+    }
+
+    #[test]
+    fn a_malformed_command_is_nothing_to_resume() {
+        let mut resume = resume();
+        let malformed = json!({"argv":["light"]});
+        resume.set(&malformed);
+        assert_eq!(resume.take(), None, "nothing to clear");
+        resume.set(&json!({"argv":["light"], "cwd":"/"}));
+        resume.take();
+        resume.set(&malformed);
+        assert!(resume.take().unwrap().contains(":clear=1:"));
     }
 
     #[test]
@@ -169,7 +180,7 @@ mod tests {
         for token in [None, Some(String::new())] {
             let mut resume = Resume::new(token);
             assert!(!resume.wanted());
-            resume.set(&json!({"argv":["light"], "cwd":"/"})).unwrap();
+            resume.set(&json!({"argv":["light"], "cwd":"/"}));
             assert_eq!(resume.take(), None);
         }
     }
