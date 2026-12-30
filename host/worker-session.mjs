@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { parentPort, workerData } from 'node:worker_threads';
 import { installBundleImporter } from './isolate/extension-importer.mjs';
 import { installWraps, PATCHES } from './patcher/index.mjs';
+import { PLACEHOLDER_TOKEN } from './program-resume.mjs';
 import { trackExtensionEvents } from './quit-watch.mjs';
 import { relaunchArgs, reportRelaunches } from './relaunch.mjs';
 import { disableSuspend, installSessionShims } from './session-shims.mjs';
@@ -61,6 +62,7 @@ controller.count(stdin);
 controller.onCommit = resume => parentPort.postMessage({ type: 'relocated', resume });
 controller.progress = step => parentPort.postMessage({ type: 'progress', ...step });
 controller.activity = activity => parentPort.postMessage({ type: 'activity', activity });
+controller.tellProgramResume = programResume => parentPort.postMessage({ type: 'programResume', programResume });
 controller.warn = message => parentPort.postMessage({ type: 'log', message });
 controller.log = message => parentPort.postMessage({ type: 'note', message });
 controller.ended = reason => parentPort.postMessage({ type: 'end', reason, forced: true });
@@ -118,4 +120,5 @@ parentPort.on('message', async message => {
   }
 });
 
+process.env.OSC7577_TOKEN = PLACEHOLDER_TOKEN;
 await import(`${bundle}cli.js`);

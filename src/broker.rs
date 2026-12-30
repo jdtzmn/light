@@ -57,6 +57,8 @@ const REPORT_FIRST_FOR: Duration = Duration::from_secs(10);
 /// How often a forced quit asks a shared shard to cut its session off, and for how long (Broker::cut_again).
 const CUT_RETRY: Duration = Duration::from_secs(1);
 const CUT_FOR: Duration = Duration::from_secs(60);
+/// What lightd.log says of a session `light kill` ended.
+const KILLED: &str = "light kill";
 /// Why lightd reopened a session in another host, for that host to show it (host/light-host.mjs, host/shared-host.mjs).
 const NOTICE: &str = "LIGHT_HOST_NOTICE";
 const IO_CHUNK: usize = 16 * 1024;
@@ -99,6 +101,8 @@ struct Client {
     attachment: Option<(SessionId, u64)>,
     /// The terminal device the client relays, as it said in its create.
     tty: Option<PathBuf>,
+    /// It tells its terminal how to resume the session, so it is told (src/client_resume.rs).
+    program_resume: bool,
     closing: bool,
     /// Why the connection closed, for the ended-session line lightd writes.
     close_reason: Option<&'static str>,
@@ -118,6 +122,7 @@ impl Client {
             queued: 0,
             attachment: None,
             tty: None,
+            program_resume: false,
             closing: false,
             close_reason: None,
             progress: Instant::now(),
@@ -772,6 +777,8 @@ struct Session {
     auto_nap: AutoNap,
     /// The latest focus report meant for Pi that arrived while it was napped, delivered once it wakes.
     focus_for_pi: Option<Vec<u8>>,
+    /// How the terminal resumes the session, as its host last said (`host::program_resume`); null for no way.
+    program_resume: Value,
     /// The session files Pi has open, as its host claimed them: one, or two while it switches.
     files: Vec<daemons::Held>,
     /// The grant of the client that asked to hear the start, until Pi first draws; a regrant never hears of it.
@@ -1021,6 +1028,33 @@ impl Session {
             Term::Pty { events, .. } => events.activity.try_iter().collect(),
             Term::Shard { remote, .. } => remote.activity(),
             Term::Starting { .. } => Vec::new(),
+        }
+    }
+
+    /// How the terminal resumes the session, if the host has said anew since last asked.
+    fn program_resume(&mut self) -> Option<Value> {
+        match &mut self.term {
+            Term::Pty { events, .. } => events.resumes.try_iter().last(),
+            Term::Shard { remote, .. } => remote.program_resume(),
+            Term::Starting { .. } => None,
+        }
+    }
+
+    /// Passes on how the terminal resumes the session, if the host has said anew.
+    fn forward_program_resume(&mut self, clients: &mut BTreeMap<ClientId, Client>) {
+        if let Some(command) = self.program_resume() {
+            self.program_resume = command;
+            self.tell_program_resume(clients);
+        }
+    }
+
+    fn tell_program_resume(&self, clients: &mut BTreeMap<ClientId, Client>) {
+        if let Some(Writer { client, epoch }) = self.writer
+            && let Some(client) = clients.get_mut(&client)
+            && client.program_resume
+        {
+            let frame = json!({"op":"programResume","epoch":epoch,"command":self.program_resume});
+            client.send(frame, Some(epoch));
         }
     }
 
@@ -1601,7 +1635,9 @@ impl Broker {
     fn create(&mut self, client: ClientId, frame: Value) -> Result<(), String> {
         self.available(client)?;
         let progress = frame["progress"] == true;
-        self.clients.get_mut(&client).unwrap().tty = frame["tty"].as_str().map(PathBuf::from);
+        let peer = self.clients.get_mut(&client).unwrap();
+        peer.tty = frame["tty"].as_str().map(PathBuf::from);
+        peer.program_resume = frame["programResume"] == true;
         let launch: Launch = serde_json::from_value(frame).map_err(|_| "invalid launch request")?;
         let number =
             daemons::number(self.socket.parent()).map_err(|error| format!("could not number the session: {error}"))?;
@@ -1651,6 +1687,7 @@ impl Broker {
                 pty_closed: false,
                 redraw: false,
                 woke_check: false,
+                program_resume: Value::Null,
                 files: Vec::new(),
                 progress: None,
                 auto_nap: AutoNap::new(self.nap, Instant::now()),
@@ -2095,16 +2132,16 @@ impl Broker {
         if session.moving.take().is_some()
             && let Some(quit) = session.quit.as_mut()
         {
-            session.cause = Some("light kill".into());
+            session.cause = Some(KILLED.into());
             quit.client = Some(client);
             return Ok(());
         }
         // A relocation ends as this kill does: the session ends instead of moving or reopening.
         if session.relocation.is_some() {
-            self.drive(slot, crate::relocate::Event::Kill("light kill".into()));
+            self.drive(slot, crate::relocate::Event::Kill(KILLED.into()));
             let session = self.sessions.get_mut(&slot).unwrap();
             if let Some(quit) = session.quit.as_mut() {
-                session.cause = Some("light kill".into());
+                session.cause = Some(KILLED.into());
                 quit.client = Some(client);
                 return Ok(());
             }
@@ -2113,7 +2150,7 @@ impl Broker {
         if session.quit.is_some() {
             return Err("session is already closing".into());
         }
-        session.end("light kill");
+        session.end(KILLED);
         session.quit.as_mut().unwrap().client = Some(client);
         Ok(())
     }
@@ -2236,6 +2273,7 @@ impl Broker {
             for update in session.activity() {
                 session.auto_nap.hosted(Instant::now(), update);
             }
+            session.forward_program_resume(&mut self.clients);
             // A dedicated host whose terminal closed writes no more (a shard session's may yet be relaunched).
             // One on its way to another host keeps its claim: nothing else may take the file in between.
             if session.pty_closed && matches!(session.term, Term::Pty { .. }) && session.relocation.is_none() {
@@ -2518,6 +2556,8 @@ impl Broker {
         self.grant(client, slot);
         let session = self.sessions.get_mut(&slot).unwrap();
         let _ = session.resize(size);
+        // The host says it only when it changes, so the new terminal hears it from here.
+        session.tell_program_resume(&mut self.clients);
         // The new terminal has a screen to fill, as after a suspend.
         session.redraw = true;
         session.auto_nap.typed(Instant::now());
@@ -2578,7 +2618,9 @@ impl Broker {
             return Err("that session is closing".into());
         }
         let size = size(frame)?;
-        self.clients.get_mut(&client).unwrap().tty = frame["tty"].as_str().map(PathBuf::from);
+        let peer = self.clients.get_mut(&client).unwrap();
+        peer.tty = frame["tty"].as_str().map(PathBuf::from);
+        peer.program_resume = frame["programResume"] == true;
         self.take(client, slot, size);
         Ok(())
     }
@@ -2664,6 +2706,13 @@ impl Broker {
         }
         let mut session = self.sessions.remove(&slot).unwrap();
         let host = session.host_reason();
+        // After the reason, which waits for the last the host said.
+        session.forward_program_resume(&mut self.clients);
+        // Pi keeps the terminal's record in a quit lightd asked for, but this one the user did.
+        if session.cause.as_deref() == Some(KILLED) {
+            session.program_resume = Value::Null;
+            session.tell_program_resume(&mut self.clients);
+        }
         let caused = session.cause.is_some();
         let mut reason = match (session.cause.take(), host) {
             (Some(cause), Some(host)) if cause != host => format!("{cause}; {host}"),

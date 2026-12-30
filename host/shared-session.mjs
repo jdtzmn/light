@@ -7,6 +7,7 @@ import { HostController } from './controller.mjs';
 import { shardCollector } from './idle-collect.mjs';
 import { trackExtensionEvents } from './quit-watch.mjs';
 import { installWraps, logMissing, PATCHES } from './patcher/index.mjs';
+import { PLACEHOLDER_TOKEN } from './program-resume.mjs';
 import { relaunchArgs, reportRelaunches } from './relaunch.mjs';
 import { SessionClaims, installClaims } from './session-claim.mjs';
 import { disableSuspend } from './session-shims.mjs';
@@ -72,6 +73,7 @@ export default async function setup(als) {
     if (state.claim && checked) state.controller.claims = new SessionClaims(state.claim, state.controller);
     state.controller.progress = state.progress;
     state.controller.activity = state.activity;
+    state.controller.tellProgramResume = state.programResume;
     state.controller.warn = state.warn;
     state.controller.log = state.log;
     state.controller.ended = reason => {
@@ -80,6 +82,7 @@ export default async function setup(als) {
     if (state.notice) state.controller.notices.push(state.notice);
     live.add(state);
     setupCli();
+    process.env.OSC7577_TOKEN = PLACEHOLDER_TOKEN;
     // main() returns only for one-shot modes (print, --help); interactive sessions leave via process.exit.
     main([...state.args])
       .then(

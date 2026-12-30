@@ -53,6 +53,8 @@ if (control) {
   // lightd opens its events stream as soon as the host listens, but Pi can claim its session file sooner on a
   // loaded machine, and that claim would go unchecked.
   if (controller.claims) await controller.eventsOpened(EVENTS_TIMEOUT);
+  const { PLACEHOLDER_TOKEN } = await import('./program-resume.mjs');
+  process.env.OSC7577_TOKEN = PLACEHOLDER_TOKEN;
 }
 
 await import(`${bundle}cli.js`);

@@ -4,6 +4,8 @@ mod client_cli;
 mod client_input;
 #[path = "../client_progress.rs"]
 mod client_progress;
+#[path = "../client_resume.rs"]
+mod client_resume;
 #[path = "../client_table.rs"]
 mod client_table;
 #[path = "../client_terminal.rs"]
@@ -11,6 +13,7 @@ mod client_terminal;
 
 use client_cli::{Route, Verb};
 use client_progress::Spinner;
+use client_resume::Resume;
 use client_terminal::{Held, TtyWriter};
 use light::{
     broker::{QUIT_TIMEOUT, pi_command},
@@ -329,6 +332,10 @@ fn print_json(value: &Value) -> io::Result<u8> {
 /// another terminal, says where, and offers to move that session here.
 fn new(mut request: Value, config: &Config) -> io::Result<u8> {
     let id_fd = id_fd()?;
+    let mut resume = Resume::from_env();
+    if resume.wanted() {
+        request["programResume"] = json!(true);
+    }
     let mut tty = client_terminal::Terminal::open()?;
     let size @ (cols, rows) = tty.size()?;
     request["cols"] = json!(cols);
@@ -337,7 +344,7 @@ fn new(mut request: Value, config: &Config) -> io::Result<u8> {
     // Now, so that Ctrl-C while lightd starts leaves through the spinner's erase.
     client_terminal::install_signals()?;
     let spinner = Spinner::new(tty.writer()?, Instant::now(), cols, "Starting light…");
-    let held = match relay(&mut tty, size, &request, spinner, config, id_fd) {
+    let held = match relay(&mut tty, size, &request, spinner, config, id_fd, &mut resume) {
         Err(error) => error.downcast::<Held>()?,
         result => return result,
     };
@@ -357,9 +364,12 @@ fn new(mut request: Value, config: &Config) -> io::Result<u8> {
         return Ok(1);
     }
     let size @ (cols, rows) = tty.size()?;
-    let request = json!({"op":"take", "id":held.id, "cols":cols, "rows":rows, "tty":tty.path()});
+    let mut request = json!({"op":"take", "id":held.id, "cols":cols, "rows":rows, "tty":tty.path()});
+    if resume.wanted() {
+        request["programResume"] = json!(true);
+    }
     let spinner = Spinner::new(tty.writer()?, Instant::now(), cols, "Moving the session here…");
-    relay(&mut tty, size, &request, spinner, config, None)
+    relay(&mut tty, size, &request, spinner, config, None, &mut resume)
 }
 
 /// Sends `request`, a create or a take, and relays the session it is granted to the terminal; the grant's session
@@ -371,6 +381,7 @@ fn relay(
     mut spinner: Spinner<TtyWriter>,
     config: &Config,
     id_fd: Option<fs::File>,
+    resume: &mut Resume,
 ) -> io::Result<u8> {
     let (socket, grant) = match create(request, &mut spinner, config) {
         Ok(granted) => granted,
@@ -385,7 +396,7 @@ fn relay(
         fd.write_all(format!("{id}\n").as_bytes())?;
     }
     spinner.step("Loading Pi…".into());
-    client_terminal::run(tty, size, socket, epoch, spinner)
+    client_terminal::run(tty, size, socket, epoch, spinner, resume)
 }
 
 /// Where a session file this terminal opened is open already, and how to free it.
@@ -411,7 +422,7 @@ fn launch(args: Vec<OsString>) -> io::Result<Value> {
     let cwd = utf8(env::current_dir()?.into_os_string())?;
     let mut environment = Map::new();
     for (key, value) in env::vars_os() {
-        if key != "OSC7577_TOKEN" && key != "LIGHT_ID_FD" {
+        if key != client_resume::TOKEN && key != "LIGHT_ID_FD" {
             environment.insert(utf8(key)?, Value::String(utf8(value)?));
         }
     }
@@ -609,7 +620,7 @@ fn spawn_daemon(log: &Path, config: &Config) -> io::Result<Child> {
     let mut command = Command::new(&path);
     command
         .current_dir("/")
-        .env_remove("OSC7577_TOKEN")
+        .env_remove(client_resume::TOKEN)
         .env_remove("LIGHT_ID_FD")
         .envs(config.daemon_vars())
         .stdin(Stdio::null())

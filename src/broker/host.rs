@@ -594,6 +594,17 @@ pub(super) fn feed(value: &Value) -> Option<Update> {
     })
 }
 
+/// How the terminal brings a session back after it restarts, as its host last said (host/program-resume.mjs):
+/// `{"programResume":{"command":{argv, cwd}}}`, the command null when there is nothing to resume. lightd only passes it
+/// on to the client. A command far past what a report can carry (src/client_resume.rs) counts as none, so that it does
+/// not overrun the client's queue.
+pub(super) fn program_resume(line: &Value) -> Option<Value> {
+    const MAX_COMMAND: usize = 8192;
+    let command = line.get("programResume")?.get("command")?;
+    let fits = command.to_string().len() <= MAX_COMMAND;
+    Some(if fits { command.clone() } else { Value::Null })
+}
+
 /// The update in a host's pushed line, if it is one.
 pub(super) fn activity(line: &Value) -> Option<Update> {
     feed(&line["activity"])
@@ -618,6 +629,8 @@ pub(super) struct Events {
     pub claims: Receiver<Claim>,
     /// What the host says the session is doing (see [`activity`]).
     pub activity: Receiver<Update>,
+    /// How the terminal resumes the session (see [`program_resume`]).
+    pub resumes: Receiver<Value>,
     /// Reasons the host gave for its exit (`{"end": reason}`), before it exits.
     pub ends: Receiver<String>,
     /// How to reopen the session, said when a relocation's commit made the host quit (`{"relocated": {...}}`).
@@ -634,6 +647,7 @@ pub(super) fn events(path: PathBuf) -> io::Result<Events> {
     let (updates, fed) = mpsc::channel();
     let (steps, progress) = mpsc::channel();
     let (ends, end_reasons) = mpsc::channel();
+    let (commands, resumes) = mpsc::channel();
     let (said, relocated) = mpsc::channel();
     let (done, events_done) = mpsc::channel::<()>();
     let (session, ended) = mpsc::channel::<()>();
@@ -681,6 +695,9 @@ pub(super) fn events(path: PathBuf) -> io::Result<Events> {
                 // Only a client watching the start wants these.
                 let _ = steps.send(step);
             }
+            if let Some(command) = program_resume(&line) {
+                let _ = commands.send(command);
+            }
             if let Some(resume) = resume(&line["relocated"]) {
                 let _ = said.send(resume);
             }
@@ -698,6 +715,7 @@ pub(super) fn events(path: PathBuf) -> io::Result<Events> {
         steps: progress,
         claims,
         activity: fed,
+        resumes,
         ends: end_reasons,
         relocated,
         done: events_done,

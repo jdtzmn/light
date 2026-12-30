@@ -23,6 +23,7 @@ import KittyProtocolActive from './kitty-protocol-active.mjs';
 import LoadExtensionModule from './load-extension-module.mjs';
 import NoPersistAfterEnd from './no-persist-after-end.mjs';
 import NoSuspend from './no-suspend.mjs';
+import ProgramResume from './program-resume.mjs';
 import RebuildChat from './rebuild-chat.mjs';
 import RelaunchOnModelChange from './relaunch-on-model-change.mjs';
 import RelaunchOnRebind from './relaunch-on-rebind.mjs';
@@ -62,4 +63,5 @@ export const PATCHES = Object.freeze({
   rebuildChat: new RebuildChat(),
   startTerminal: new StartTerminal(),
   finishDispose: new FinishDispose(),
+  programResume: new ProgramResume(),
 });

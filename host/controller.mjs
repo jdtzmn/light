@@ -3,6 +3,7 @@ import { rmSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
 import { ActivityFeed, busyState, settled } from './activity-feed.mjs';
 import { Collector } from './idle-collect.mjs';
+import { followProgramResume } from './program-resume.mjs';
 import { QUIT_TIMEOUT, describeQuitHang, trackingEvents } from './quit-watch.mjs';
 
 // What Pi's stop() writes to give the terminal back that nap holds back, so the last frame stays: it leaves the
@@ -17,6 +18,9 @@ const QUIT_UNBOUNDED =
   "Light can't bound Pi's quit in this Pi version (InteractiveMode#shutdown or runtimeHost.dispose is missing): a quit that hangs on an extension leaves its pane frozen";
 const QUIT_UNNAMED =
   "Light can't track extension events in this Pi version (ExtensionRunner#emit is missing): a quit that hangs is still ended, but its log line can't name the extension";
+
+const RESUME_UNREPORTED =
+  "Light can't tell the terminal how to resume sessions in this Pi version (its ProgramResumeReporter is missing): a restarted terminal does not bring them back";
 
 // Owns one InteractiveMode's renderer lifecycle. Napping stops only the view: the mode stays
 // subscribed to the session, so the agent loop, extensions and dialogs keep their normal paths.
@@ -70,6 +74,13 @@ export class HostController {
   // on to their `wait`.
   feed = new ActivityFeed(this);
   activity = snapshot => this.emit({ activity: snapshot });
+
+  // How the terminal resumes the session, as Pi last reported it (host/program-resume.mjs): { command }, the command null
+  // when there is nothing to resume, or undefined before the first report. The shard hosts pass it to their `wait`.
+  programResume = undefined;
+  tellProgramResume = programResume => this.emit({ programResume });
+  // lightd asked for the quit under way, rather than the user.
+  endedByLight = false;
 
   // Collects the old view's memory after a nap; the shared host swaps in one that waits for the shard to be idle.
   collector = new Collector();
@@ -221,6 +232,11 @@ export class HostController {
     const handleEvent = mode.handleEvent.bind(mode);
     this.feed.start();
     this.watchSubmits(mode.session);
+    const tell = command => {
+      this.programResume = { command };
+      this.tellProgramResume(this.programResume);
+    };
+    if (!followProgramResume(mode.programResume, tell, () => this.endedByLight)) this.warn(RESUME_UNREPORTED);
     mode.handleEvent = event => {
       this.progressed++;
       this.wakeFor('agent');
@@ -249,7 +265,10 @@ export class HostController {
     const shutdown = mode.shutdown.bind(mode);
     mode.shutdown = (...args) => {
       // A quit already under way returns at once, such as Pi's own on a lost terminal, which has a deadline of its own.
-      if (!mode.isShuttingDown) this.watchQuit();
+      if (!mode.isShuttingDown) {
+        this.endedByLight = Boolean(this.quitting);
+        this.watchQuit();
+      }
       return shutdown(...args);
     };
   }
@@ -855,6 +874,7 @@ export class HostController {
     if (this.warning) socket.write(`${JSON.stringify({ warning: this.warning })}\n`);
     if (this.step && this.renderer === 'starting') socket.write(`${JSON.stringify({ progress: this.step })}\n`);
     // Nothing to say while the session starts: its first snapshot goes out once it runs (see ActivityFeed.sync).
+    if (this.programResume) socket.write(`${JSON.stringify({ programResume: this.programResume })}\n`);
     const activity = this.feed.current();
     if (activity) socket.write(`${JSON.stringify({ activity })}\n`);
   }

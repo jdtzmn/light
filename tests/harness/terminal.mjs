@@ -17,6 +17,7 @@ export function terminal(command, args, { cwd, env }) {
     lostBytes = 0,
     pending = 0;
   const observers = new Set();
+  const resumeReports = [];
   const listeners = [
     pty.onExit(value => {
       exit = value;
@@ -48,6 +49,13 @@ export function terminal(command, args, { cwd, env }) {
       }),
     );
   }
+
+  listeners.push(
+    xterm.parser.registerOscHandler(7577, data => {
+      resumeReports.push(data);
+      return true;
+    }),
+  );
 
   function screen() {
     const { active } = xterm.buffer;
@@ -91,6 +99,8 @@ export function terminal(command, args, { cwd, env }) {
     pid: pty.pid,
     screen,
     cells,
+    // The Program Resume Protocol reports (OSC 7577) written so far.
+    resumeReports: () => [...resumeReports],
     trace: () => ({ ...screen(), exit, raw, sent, droppedOutputCharacters: lostBytes }),
     observe(callback) {
       observers.add(callback);

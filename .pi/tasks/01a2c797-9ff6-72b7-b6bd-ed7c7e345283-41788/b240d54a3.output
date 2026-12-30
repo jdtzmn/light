@@ -1,0 +1,6 @@
+warning: An error occurred while redirecting file 'target/logs/cargo.log'
+warning: Path 'target/logs' does not exist
+tail: target/logs/cargo.log: No such file or directory
+warning: An error occurred while redirecting file '../target/logs/host.log'
+warning: Path '../target/logs' does not exist
+tail: ../target/logs/host.log: No such file or directory

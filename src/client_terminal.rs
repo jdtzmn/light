@@ -1,5 +1,6 @@
 use super::client_input::{Decoder, Input};
 use super::client_progress::Spinner;
+use super::client_resume::Resume;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use light::wire;
 use serde_json::json;
@@ -232,6 +233,7 @@ pub(super) fn run(
     socket: UnixStream,
     epoch: u64,
     spinner: Spinner<TtyWriter>,
+    resume: &mut Resume,
 ) -> io::Result<u8> {
     install_signals()?;
     socket.set_nonblocking(true)?;
@@ -246,6 +248,7 @@ pub(super) fn run(
             epoch,
             frame_started: None,
             spinner: Some(spinner),
+            resume,
             input: Decoder::default(),
             input_deadline: None,
         }
@@ -313,12 +316,15 @@ struct Relay<'a> {
     frame_started: Option<Instant>,
     /// Shown until Pi's first output.
     spinner: Option<Spinner<TtyWriter>>,
+    /// How the terminal is to bring this pane back.
+    resume: &'a mut Resume,
     input: Decoder,
     input_deadline: Option<Instant>,
 }
 
-/// Whether the session's output has left the terminal on the alternate screen, and by which mode: the last
-/// `CSI ? Pm h/l` naming mode 47, 1047 or 1049, followed across output frames.
+/// Where the session's output has left the terminal, followed across output frames: partway through a sequence or a
+/// character or not (`between`), and on the alternate screen or not, and by which mode: the last `CSI ? Pm h/l` naming
+/// mode 47, 1047 or 1049.
 #[derive(Default)]
 struct AlternateScreen {
     on: Option<u16>,
@@ -330,7 +336,11 @@ struct AlternateScreen {
     escape: bool,
     /// The parameter and intermediate bytes of the control sequence being read.
     sequence: Option<Vec<u8>>,
+    /// In an escape sequence with intermediate bytes, such as a character set's.
+    intermediate: bool,
     string: bool,
+    /// Continuation bytes the character being read still needs.
+    utf8: u8,
 }
 
 impl AlternateScreen {
@@ -342,13 +352,18 @@ impl AlternateScreen {
             } else if byte == 0x1b {
                 self.escape = true;
                 self.sequence = None;
+                self.intermediate = false;
+                self.utf8 = 0;
             } else if std::mem::take(&mut self.escape) {
                 self.sequence = (byte == b'[').then(Vec::new);
                 self.string = matches!(byte, b']' | b'P' | b'^' | b'_' | b'X');
+                self.intermediate = matches!(byte, 0x20..=0x2f);
+            } else if self.intermediate {
+                self.intermediate = matches!(byte, 0x20..=0x2f);
             } else if let Some(sequence) = self.sequence.as_mut() {
                 match byte {
-                    // Too long to be a mode change.
-                    0x20..=0x3f if sequence.len() >= 64 => self.sequence = None,
+                    // Too long to be a mode change, so no longer one.
+                    0x20..=0x3f if sequence.len() >= 64 => sequence[0] = b' ',
                     0x20..=0x3f => sequence.push(byte),
                     0x40..=0x7e => {
                         if matches!(byte, b'h' | b'l')
@@ -371,8 +386,22 @@ impl AlternateScreen {
                     0x18 | 0x1a => self.sequence = None,
                     _ => {}
                 }
+            } else {
+                self.utf8 = match byte {
+                    0xc2..=0xdf => 1,
+                    0xe0..=0xef => 2,
+                    0xf0..=0xf4 => 3,
+                    0x80..=0xbf => self.utf8.saturating_sub(1),
+                    _ => 0,
+                };
             }
         }
+    }
+
+    /// Whether Light can write a sequence of its own here: the session's output is not partway through one, or
+    /// through a character.
+    fn between(&self) -> bool {
+        !self.string && !self.escape && !self.intermediate && self.sequence.is_none() && self.utf8 == 0
     }
 
     /// What restores the terminal after the session. Leaving the alternate screen by 1049 also restores the
@@ -426,13 +455,10 @@ impl Relay<'_> {
                         self.input.end_paste();
                     }
                     result?;
-                    if self.screen.focus_disabled
-                        && !self.screen.string
-                        && !self.screen.escape
-                        && self.screen.sequence.is_none()
-                    {
+                    if self.screen.focus_disabled && self.screen.between() {
                         self.enable_focus()?;
                     }
+                    self.report_resume()?;
                 }
                 // A new session's extension starting, before its first output.
                 Some("progress") => {
@@ -447,6 +473,16 @@ impl Relay<'_> {
                         spinner.step(format!("Loading extensions ({index}) · {name}"));
                     }
                 }
+                // How to resume the session has changed.
+                Some("programResume") => {
+                    if frame["epoch"].as_u64() != Some(self.epoch) {
+                        return Err(super::protocol("unexpected attachment epoch"));
+                    }
+                    self.resume
+                        .set(&frame["command"])
+                        .map_err(|_| super::protocol("invalid resume command"))?;
+                    self.report_resume()?;
+                }
                 // The session's host crashed and was relaunched: later frames carry the new epoch.
                 Some("grant") => {
                     self.epoch = frame["epoch"]
@@ -455,6 +491,8 @@ impl Relay<'_> {
                         .ok_or_else(|| super::protocol("invalid attachment grant"))?
                 }
                 Some("exit") => {
+                    // The session writes no more, so a sequence it left open stays so.
+                    self.write_resume()?;
                     return frame["code"]
                         .as_u64()
                         .and_then(|code| u8::try_from(code).ok())
@@ -474,10 +512,28 @@ impl Relay<'_> {
                     let number = frame["number"]
                         .as_u64()
                         .ok_or_else(|| super::protocol("invalid session number"))?;
+                    self.resume.clear();
+                    self.write_resume()?;
                     return Err(io::Error::other(Taken(number)));
                 }
                 _ => return Err(super::protocol("unexpected attachment frame")),
             }
+        }
+    }
+
+    /// Reports how to resume the session if that changed, once the session's output is between sequences: output that
+    /// is not ends one soon, and this is called again after it.
+    fn report_resume(&mut self) -> io::Result<()> {
+        if self.screen.between() {
+            self.write_resume()?;
+        }
+        Ok(())
+    }
+
+    fn write_resume(&mut self) -> io::Result<()> {
+        match self.resume.take() {
+            Some(report) => write_until(self.tty, report.as_bytes(), IO_TIMEOUT, true),
+            None => Ok(()),
         }
     }
 
@@ -548,6 +604,8 @@ impl Relay<'_> {
         self.input = Decoder::default();
         self.input_deadline = None;
         self.enable_focus()?;
+        self.resume.again();
+        self.report_resume()?;
         self.resize()?;
         self.send(json!({"op":"redraw", "epoch":self.epoch}))
     }
@@ -721,6 +779,34 @@ mod tests {
         );
         screen.feed(b"\x1b[?1049\x1b[?1049l");
         assert_eq!(screen.on, None, "an escape restarts the sequence");
+    }
+
+    #[test]
+    fn output_is_between_sequences_only_once_each_has_ended() {
+        let long = format!("\x1b[{}m", "38;2;255;255;255;".repeat(8));
+        for text in [
+            "\x1b[1;31m",
+            "\x1b(B",
+            "\x1b]0;title\x07",
+            "\x1b]8;;https://x\x1b\\",
+            "\x1b7",
+            "é",
+            "表",
+            "🎉",
+            &long,
+        ] {
+            let mut screen = AlternateScreen::default();
+            let (last, first) = text.as_bytes().split_last().unwrap();
+            for byte in first {
+                screen.feed(&[*byte]);
+                assert!(!screen.between(), "partway through {text:?}");
+            }
+            screen.feed(&[*last]);
+            assert!(screen.between(), "after {text:?}");
+        }
+        let mut screen = AlternateScreen::default();
+        screen.feed(format!("\x1b[?{}1049h", "0;".repeat(40)).as_bytes());
+        assert_eq!(screen.on, None, "too long for a mode change");
     }
 
     #[test]
