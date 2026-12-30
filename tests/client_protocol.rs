@@ -1,6 +1,7 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use light::wire;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::fs::{self, DirBuilder, File, Permissions};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
@@ -868,6 +869,145 @@ fn without_job_control_a_suspend_is_ignored() {
     assert!(!state(client.pid()).starts_with('T'));
     send(&mut socket, json!({"op":"exit", "code":0}));
     code(client.finish(), 0);
+}
+
+const TOKEN: &str = "synthetic-local-only";
+
+/// Reads the terminal through its next resume report (OSC 7577), which must be `pid`'s, made now and sealed with TOKEN:
+/// what came before it, and its keys between those and the seal.
+fn resume_report(pty: &mut Pty, pid: libc::pid_t) -> (Vec<u8>, String) {
+    let mut before = pty.output_through(b"\x1b]7577;");
+    before.truncate(before.len() - 7);
+    let report = String::from_utf8(pty.output_through(b"\x1b\\")).unwrap();
+    let (body, mac) = report.strip_suffix("\x1b\\").unwrap().rsplit_once(":mac=").unwrap();
+    let digest = Sha256::digest(format!("{body}:{TOKEN}"));
+    assert_eq!(mac, digest.iter().map(|byte| format!("{byte:02x}")).collect::<String>());
+    let keys: Vec<_> = body.splitn(3, ':').collect();
+    assert_eq!(keys[0], format!("pid={pid}"));
+    let time: u64 = keys[1].strip_prefix("time=").unwrap().parse().unwrap();
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    assert!((now - 5..=now).contains(&time), "{time} at {now}");
+    (before, keys[2].to_owned())
+}
+
+fn resume_frame(command: Value) -> Value {
+    json!({"op":"programResume", "epoch":42, "command":command})
+}
+
+fn resume_command() -> (Value, String) {
+    let keys = ["light", "--session", "0198"].map(|arg| STANDARD.encode(arg)).join(",");
+    (
+        json!({"argv":["light", "--session", "0198"], "cwd":"/a b"}),
+        format!("argv={keys}:cwd={}", STANDARD.encode("/a b")),
+    )
+}
+
+#[test]
+fn the_terminal_hears_how_to_resume_the_session_between_sequences_and_when_it_cannot() {
+    let broker = Broker::fixture();
+    let mut pty = Pty::open();
+    let client = pty.spawn(broker.client(&[]).env("OSC7577_TOKEN", TOKEN), None);
+    let (mut socket, request) = broker.request();
+    assert_eq!(request["programResume"], true);
+    assert!(!request.to_string().contains(TOKEN));
+    grant(&mut socket);
+    let output = |socket: &mut UnixStream, bytes: &[u8]| {
+        send(
+            socket,
+            json!({"op":"output", "epoch":42, "data":STANDARD.encode(bytes)}),
+        );
+    };
+    let (command, keys) = resume_command();
+    // Partway through a title, then through a character.
+    output(&mut socket, b"\x1b]0;ti");
+    send(&mut socket, resume_frame(command.clone()));
+    output(&mut socket, b"tle\x07\xe8\xa1");
+    output(&mut socket, b"\xa8after");
+    let (before, reported) = resume_report(&mut pty, client.pid());
+    assert!(
+        before.ends_with("\x1b]0;title\x07表after".as_bytes()),
+        "{}",
+        before.escape_ascii()
+    );
+    assert_eq!(reported, keys);
+
+    // A session with nothing to resume yet, such as after /new, and one with something again.
+    send(&mut socket, resume_frame(Value::Null));
+    assert_eq!(resume_report(&mut pty, client.pid()), (vec![], "clear=1".into()));
+    send(&mut socket, resume_frame(command));
+    assert_eq!(resume_report(&mut pty, client.pid()), (vec![], keys));
+    // The user's quit, whose clear lands even if Pi's last output is cut short, before the terminal is restored.
+    output(&mut socket, b"\x1b[");
+    send(&mut socket, resume_frame(Value::Null));
+    send(&mut socket, json!({"op":"exit", "code":0}));
+    assert_eq!(
+        resume_report(&mut pty, client.pid()),
+        (b"\x1b[".to_vec(), "clear=1".into())
+    );
+    code(client.finish(), 0);
+}
+
+#[test]
+fn the_terminal_keeps_its_way_to_resume_unless_the_session_leaves_it() {
+    let (command, keys) = resume_command();
+    for ending in ["SIGTERM", "SIGHUP", "exit", "lightd gone", "taken"] {
+        let broker = Broker::fixture();
+        let mut pty = Pty::open();
+        let client = pty.spawn(broker.client(&[]).env("OSC7577_TOKEN", TOKEN), None);
+        let (mut socket, _) = broker.request();
+        grant(&mut socket);
+        send(&mut socket, resume_frame(command.clone()));
+        assert_eq!(resume_report(&mut pty, client.pid()).1, keys);
+        let pid = client.pid();
+        match ending {
+            "SIGTERM" => assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0),
+            "SIGHUP" => assert_eq!(unsafe { libc::kill(pid, libc::SIGHUP) }, 0),
+            // As when lightd is stopped, or the session crashes: the host says nothing of the command.
+            "exit" => send(&mut socket, json!({"op":"exit", "code":0})),
+            "lightd gone" => drop(socket),
+            _ => {
+                send(&mut socket, json!({"op":"taken", "number":1}));
+                assert_eq!(resume_report(&mut pty, pid).1, "clear=1");
+            }
+        }
+        client.finish();
+        let rest = String::from_utf8_lossy(&pty.settled_output()).into_owned();
+        assert!(!rest.contains("]7577;"), "{ending}: {rest:?}");
+    }
+}
+
+#[test]
+fn a_continued_client_reports_again_how_to_resume() {
+    let broker = Broker::fixture();
+    let mut pty = Pty::open();
+    let shell = pty.spawn_job(broker.client(&[]).env("OSC7577_TOKEN", TOKEN));
+    let (mut socket, _) = broker.request();
+    let client = job(&shell);
+    grant(&mut socket);
+    let (command, keys) = resume_command();
+    send(&mut socket, resume_frame(command));
+    assert_eq!(resume_report(&mut pty, client).1, keys);
+    assert_eq!(unsafe { libc::kill(client, libc::SIGTSTP) }, 0);
+    until(|| state(client).starts_with('T'));
+    assert_eq!(unsafe { libc::kill(client, libc::SIGCONT) }, 0);
+    assert_eq!(resume_report(&mut pty, client).1, keys);
+    send(&mut socket, json!({"op":"exit", "code":0}));
+    code(shell.finish(), 0);
+}
+
+#[test]
+fn without_a_token_nothing_is_asked_or_reported() {
+    let broker = Broker::fixture();
+    let mut pty = Pty::open();
+    let client = pty.spawn(&mut broker.client(&[]), None);
+    let (mut socket, request) = broker.request();
+    assert!(request.get("programResume").is_none());
+    grant(&mut socket);
+    send(&mut socket, resume_frame(resume_command().0));
+    send(&mut socket, json!({"op":"exit", "code":0}));
+    code(client.finish(), 0);
+    let output = String::from_utf8_lossy(&pty.settled_output()).into_owned();
+    assert!(!output.contains("7577"), "{output:?}");
 }
 
 fn write_config(path: PathBuf, text: &str) {

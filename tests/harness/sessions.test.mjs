@@ -3,6 +3,7 @@
 // Needs target/debug/light and lightd (cargo build); LIGHT_TEST_MODELS picks the host models.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   copyFileSync,
   cpSync,
@@ -143,6 +144,29 @@ function prompts(file) {
     .map(({ message: { content } }) => (typeof content === 'string' ? content : content[0].text));
 }
 
+const resumeToken = 'synthetic-resume-token';
+
+// What the terminal has been told of how to resume its pane (OSC 7577), each report checked as a terminal checks it:
+// the program, its arguments and the directory, or 'clear'.
+function resumes(tty) {
+  return tty.resumeReports().map(report => {
+    const [body, mac] = report.split(':mac=');
+    assert.equal(mac, createHash('sha256').update(`${body}:${resumeToken}`).digest('hex'));
+    const keys = Object.fromEntries(body.split(':').map(pair => [pair.split('=', 1)[0], pair.replace(/^[a-z]+=/, '')]));
+    assert.equal(Number(keys.pid), tty.pid, 'the process in the terminal');
+    assert.ok(Math.abs(Date.now() / 1000 - keys.time) < 600, `time ${keys.time}`);
+    if (keys.clear) return 'clear';
+    const text = base64 => Buffer.from(base64, 'base64').toString();
+    const [program, ...args] = keys.argv.split(',').map(text);
+    return { program, args, cwd: text(keys.cwd) };
+  });
+}
+const resumed = (tty, count) =>
+  eventually(`${count} resume reports`, () => resumes(tty).length >= count && resumes(tty), {
+    ...slow,
+    diagnostic: () => JSON.stringify(resumes(tty)),
+  });
+
 // Every way a user ends Pi prints how to resume as its last bytes (#52), the way stock Pi does for the same session.
 const quits = { '/quit': '/quit\r', 'Ctrl+D': '\x04', 'double Ctrl+C': '\x03\x03' };
 
@@ -225,6 +249,162 @@ for (const hostModel of models) {
       assert.deepEqual(hosted, stock);
     });
   }
+
+  test(`${hostModel}: the terminal hears how to resume the session as stock pi would have it`, async t => {
+    for (const target of ['pi', 'light']) {
+      const w = world(t, hostModel, { OSC7577_TOKEN: resumeToken });
+      const tty = w[target]([]);
+      await ready(tty);
+      assert.deepEqual(resumes(tty), [], 'a session without a message has no file to resume');
+      await say(tty, 'One');
+      await resumed(tty, 1);
+      const [first] = w.files();
+      tty.write('/new\r');
+      await resumed(tty, 2);
+      await say(tty, 'Two');
+      await resumed(tty, 3);
+      tty.write('/clone\r');
+      await resumed(tty, 4);
+      await shows(tty, 'Cloned to new session');
+      tty.write('/resume\r');
+      await shows(tty, 'Resume Session');
+      tty.write('fixture fast One');
+      await shows(tty, '› fixture fast One', 'the first session selected');
+      tty.write('\r');
+      await shows(tty, 'One-complete');
+      await resumed(tty, 5);
+      await quit(tty);
+      const reports = resumes(tty);
+      const ids = [...new Set(reports.filter(report => report.args).map(report => report.args[1]))];
+      assert.equal(ids[0], readJsonl(first)[0].id);
+      assert.deepEqual(
+        [...ids].sort(),
+        w
+          .files()
+          .map(file => readJsonl(file)[0].id)
+          .sort(),
+      );
+      const cwd = realpathSync(join(w.root, 'project'));
+      const session = n => ({ program: target, args: ['--session', ids[n]], cwd });
+      assert.deepEqual(reports, [session(0), 'clear', session(1), session(2), session(0), 'clear'], target);
+    }
+  });
+
+  test(`${hostModel}: the resume command keeps the directories and restrictions stock pi keeps`, async t => {
+    const w = world(t, hostModel, { OSC7577_TOKEN: resumeToken });
+    const agent = join(w.root, 'agent');
+    cpSync(join(w.root, 'home/.pi/agent'), agent, { recursive: true });
+    const sessions = join(w.root, 'sessions');
+    const flags = ['-t', 'read,grep', '--no-skills', '--append-system-prompt', "it's\u00e9"];
+    let tty = w.pi(['--agent-dir', agent, '--session-dir', sessions]);
+    await say(tty, 'Kept');
+    await quit(tty);
+    const [name] = readdirSync(sessions);
+    const outside = join(w.root, 'outside.jsonl');
+    copyFileSync(join(sessions, name), outside);
+    const { id } = readJsonl(outside)[0];
+    for (const [args, expected] of [
+      [
+        ['--agent-dir', agent, '--session-dir', sessions, ...flags, '--session', id, '--thinking', 'off'],
+        ['--agent-dir', agent, '--session-dir', sessions, '--session', id, ...flags],
+      ],
+      [
+        ['--session', outside],
+        ['--session', outside],
+      ],
+      // A command longer than the protocol carries is no command.
+      [['--session', outside, '--append-system-prompt', 'x'.repeat(4000)], undefined],
+    ]) {
+      const told = [];
+      for (const target of ['pi', 'light']) {
+        tty = w[target](args);
+        await resumed(tty, 1);
+        await quit(tty);
+        const reports = resumes(tty);
+        if (expected) {
+          assert.deepEqual([reports[0].program, reports[0].args, ...reports.slice(1)], [target, expected, 'clear']);
+          told.push(reports[0].cwd);
+        } else assert.deepEqual(new Set(reports), new Set(['clear']), target);
+      }
+      assert.equal(told[1], told[0]);
+    }
+  });
+
+  test(`${hostModel}: the resume command outlives lightd and follows the session between terminals and hosts`, async t => {
+    const w = world(t, hostModel, { OSC7577_TOKEN: resumeToken });
+    let tty = w.light([]);
+    await say(tty, 'Lasting');
+    const [command] = await resumed(tty, 1);
+    // lightd ends its sessions through Pi as it stops, as at a reboot, where the terminal is about to need the command.
+    const [{ hostPid }] = await w.list();
+    const lightd = Number((await exec('ps', ['-o', 'ppid=', '-p', String(hostPid)])).stdout);
+    for (const pid of [lightd, hostPid]) {
+      const { stdout } = await exec('ps', ['eww', '-o', 'command=', '-p', String(pid)]);
+      if (pid === lightd) assert.match(stdout, /LIGHT_SOCKET=/, 'ps shows the environment');
+      assert.ok(!stdout.includes(resumeToken), 'the token stays in the client');
+    }
+    process.kill(lightd, 'SIGTERM');
+    await tty.waitForExit(slow);
+    assert.deepEqual(resumes(tty), [command]);
+
+    tty = w.light(command.args);
+    await shows(tty, 'Lasting-complete');
+    assert.deepEqual(await resumed(tty, 1), [command], 'a resumed session reports before it is typed into');
+
+    // Another terminal takes the session: it resumes there from now on.
+    const second = w.light(command.args);
+    await shows(second, 'Move it here? [y/N]');
+    second.write('y\r');
+    await shows(second, 'Lasting-complete');
+    await resumed(second, 1);
+    await tty.waitForExit(slow);
+    assert.deepEqual(resumes(tty), [command, 'clear']);
+
+    // Its host changes with the configured model, then dies.
+    const other = hostModel === 'dedicated' ? 'shared' : 'dedicated';
+    const [{ hostPid: before }] = await w.list();
+    await exec(light, ['reload'], { env: { ...w.env, LIGHT_HOST_MODEL: other } });
+    await eventually('the session moves', async () => (await w.list())[0]?.model === other, slow);
+    await resumed(second, 2);
+    await say(second, 'Moved');
+    const [{ hostPid: after }] = await w.list();
+    assert.notEqual(after, before);
+    if (other === 'shared') {
+      const count = resumes(second).length;
+      process.kill(after, 'SIGKILL');
+      await resumed(second, count + 1);
+      await shows(second, 'Moved-complete');
+    }
+    for (const report of resumes(second)) assert.deepEqual(report, command);
+    const [{ id }] = await w.list();
+    await w.run('kill', id);
+    await second.waitForExit(slow);
+    assert.equal(resumes(second).at(-1), 'clear', 'light kill quits the session');
+  });
+
+  test(`${hostModel}: neither extensions nor commands of a session see a resume token`, async t => {
+    const w = world(t, hostModel, { OSC7577_TOKEN: resumeToken });
+    const seen = join(w.root, 'seen');
+    const extension = join(w.root, 'env.mjs');
+    writeFileSync(
+      extension,
+      `import { appendFileSync } from 'node:fs';
+      const see = where => appendFileSync(${JSON.stringify(seen)}, where + '=' + process.env.OSC7577_TOKEN + '\\n');
+      see('load');
+      export default pi => { see('factory'); pi.on('session_start', () => see('start')); };`,
+    );
+    const tty = w.light(['--extension', extension]);
+    await ready(tty);
+    await typeAndSubmit(tty, `!echo "command=\${OSC7577_TOKEN-undefined}" >> ${seen}`);
+    await eventually('the command', () => readFileSync(seen, 'utf8').includes('command='), slow);
+    assert.deepEqual(readFileSync(seen, 'utf8').trim().split('\n'), [
+      'load=undefined',
+      'factory=undefined',
+      'start=undefined',
+      'command=undefined',
+    ]);
+    await quit(tty);
+  });
 
   test(`${hostModel}: light -c continues the last session and light -r resumes it`, async t => {
     const w = world(t, hostModel);

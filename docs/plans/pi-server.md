@@ -585,8 +585,9 @@ env passes through; verify images and hyperlinks there.
 - **Resume hint and program resume (OSC 7577, 1.7.0).** pi reports a resume command
   (`modes/interactive/program-resume-reporter.js`, `docs/terminal-setup.md:262`) that
   repeats restriction flags and assumes `pi`. In light the right resume command is
-  `light attach <session-id>`. The client emits its own resume report; the server strips
-  or rewrites pi's. Rex needs a trust rule per flag combination.
+  `light --session <session-id>`, with the flags pi repeats. The host takes the command from
+  pi's reporter and the client emits the report, because the token names the client's
+  process. Rex needs a trust rule per flag combination.
 - **`process.cwd()`** (`interactive-mode.js:213`): wrap `process.cwd` so that inside a
   session context it returns the session cwd; audit plugin uses in phase 1.
 - **Clipboard (OSC 52), hyperlinks (OSC 8), images (kitty/iTerm), bell, notifications
@@ -887,7 +888,7 @@ Every item needs a test or a manual check before the phase that owns it is done.
 | F29 | Out of memory / native crash | 6 | Bounded by sharding; sessions reopen |
 | F30 | Terminal replies (kitty, DA, OSC) | 2 | Reach the right session's `SocketTerminal`; never counted as activity |
 | F31 | Resize while napped / detached | 4/5 | Napped card redrawn; size applied on wake |
-| F32 | Resume hint / OSC 7577 | 4 | Points to `light attach <id>` |
+| F32 | Resume hint / OSC 7577 | 4 | OSC 7577 points to `light --session <id>` |
 | F33 | Plugin loaded lazily by pi-lazy in one session | 1 | Only affects that session |
 | F34 | Claude bridge turn running in several sessions | 6 | Works; memory = turns × ~300 MB; optional cap |
 | F35 | Images (pi-image-view), hyperlinks, clipboard, notifications | 4 | Same as in `pi` in the user's terminal |

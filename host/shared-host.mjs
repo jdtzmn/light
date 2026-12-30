@@ -646,6 +646,11 @@ function spawnSession({ session: id, args = [], cwd, env = hostEnv, columns = 80
       state.step = step;
       for (const socket of state.waiters) socket.write(`${JSON.stringify({ progress: step })}\n`);
     },
+    // How the terminal resumes the session (host/program-resume.mjs); the latest is kept for a late wait.
+    programResume: programResume => {
+      state.latestResume = programResume;
+      for (const socket of state.waiters) socket.write(`${JSON.stringify({ programResume })}\n`);
+    },
     // What the session is doing, for lightd's idle detection (host/activity-feed.mjs); the latest is kept for a late wait.
     activity: snapshot => {
       state.latest = snapshot;
@@ -859,6 +864,7 @@ async function handle(request, socket) {
       socket.write(state.unsent.splice(0).join(''));
       if (state.step) socket.write(`${JSON.stringify({ progress: state.step })}\n`);
       if (state.latest) socket.write(`${JSON.stringify({ activity: state.latest })}\n`);
+      if (state.latestResume) socket.write(`${JSON.stringify({ programResume: state.latestResume })}\n`);
       state.waiters.add(socket);
       socket.on('close', () => state.waiters.delete(socket));
       return undefined;

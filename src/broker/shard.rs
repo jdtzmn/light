@@ -322,6 +322,12 @@ fn handshake(control: &Path, id: &str, request: &Value, deadline: Instant, model
                 }
                 continue;
             }
+            if let Some(command) = host::program_resume(&value) {
+                if sender.send(Event::ProgramResume(command)).is_err() {
+                    break;
+                }
+                continue;
+            }
             if let Some(step) = host::step(&value) {
                 // Only a client watching the start wants these.
                 let _ = steps.send(step);
@@ -368,6 +374,7 @@ fn handshake(control: &Path, id: &str, request: &Value, deadline: Instant, model
         relaunch: None,
         claims: Vec::new(),
         activity: Vec::new(),
+        program_resume: None,
         moving: None,
         exit: None,
         reason: None,
@@ -407,6 +414,8 @@ enum Event {
     Claim(host::Claim),
     /// What the host says the session is doing now.
     Activity(Update),
+    /// How the terminal resumes the session now (`host::program_resume`).
+    ProgramResume(Value),
     Move(Move),
     /// The exit code, and whether the session ended for the move it asked for.
     /// The exit code, whether the session ended for the move it asked for, and the host's reason if it gave one.
@@ -423,6 +432,8 @@ pub(super) struct Remote {
     pub relaunch: Option<(PathBuf, Vec<String>)>,
     claims: Vec<host::Claim>,
     activity: Vec<Update>,
+    /// The latest the host said of how the terminal resumes the session, until taken.
+    program_resume: Option<Value>,
     /// The move the host asks for (host/harm.mjs, host/shared-host.mjs), until taken.
     moving: Option<Move>,
     exit: Option<i32>,
@@ -442,6 +453,7 @@ impl Remote {
                 Ok(Event::Relaunch(session, args)) => self.relaunch = Some((session, args)),
                 Ok(Event::Claim(claim)) => self.claims.push(claim),
                 Ok(Event::Activity(update)) => self.activity.push(update),
+                Ok(Event::ProgramResume(command)) => self.program_resume = Some(command),
                 Ok(Event::Move(message)) => self.moving = Some(message),
                 Ok(Event::Exit(code, left, reason, relocated)) => {
                     self.reason = reason;
@@ -465,6 +477,12 @@ impl Remote {
     pub fn activity(&mut self) -> Vec<Update> {
         self.exit_code();
         std::mem::take(&mut self.activity)
+    }
+
+    /// How the terminal resumes the session, if the host has said anew since last asked.
+    pub fn program_resume(&mut self) -> Option<Value> {
+        self.exit_code();
+        self.program_resume.take()
     }
 
     /// The move the host asks for, once, if it has since last asked.

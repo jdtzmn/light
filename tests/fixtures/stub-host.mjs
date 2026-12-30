@@ -4,6 +4,7 @@
 // anything else is echoed back as `echo:<line>`. Like Pi's host, it claims its `--session FILE` on its `events`
 // stream before it starts, and ends quietly if another session has the file. STUB_PROGRESS=a,b reports those
 // extension loads on `events` requests and then writes nothing until input; input `late` reports one more, silently.
+// Input `resume N` reports a resume command N bytes long, silently.
 // STUB_DEFER_NAPS=N refuses the first N `nap` requests, as a dialog or editor holds the terminal; input `tick N` writes
 // a line every 100 ms, N times, then `tick done`; input `selfwake MS REASON` wakes the napped renderer by itself after
 // MS ms and reports REASON as why, as Pi's host does when something it draws wakes it. STUB_WARNING=text is a warning on every `events` request. STUB_IGNORE_QUIT=1 acknowledges `quit` and keeps running.
@@ -167,6 +168,9 @@ process.stdin.on('data', chunk => {
       process.exit(0);
     } else if (command === 'late') {
       for (const socket of events) socket.write(`${JSON.stringify({ progress: { index: 3, name: 'late' } })}\n`);
+    } else if (command === 'resume') {
+      const line = JSON.stringify({ programResume: { command: { argv: ['x'.repeat(Number(arg))], cwd: '/' } } });
+      for (const socket of events) socket.write(`${line}\n`);
     } else if (command === 'env') {
       const env = Object.fromEntries(
         Object.entries(process.env).filter(

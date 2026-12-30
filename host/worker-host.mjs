@@ -71,6 +71,8 @@ function spawnSession({ session, args = [], cwd, env = process.env, columns = 80
     relaunch: undefined,
     progress: undefined,
     activity: undefined,
+    // How the terminal resumes the session (host/program-resume.mjs), kept for a late `wait`.
+    programResume: undefined,
     warning: undefined,
     waiters: new Set(),
     claims: [],
@@ -101,6 +103,11 @@ function spawnSession({ session, args = [], cwd, env = process.env, columns = 80
       // lightd logs it once, however many sessions and shards say it.
       state.warning = message.message;
       for (const socket of state.waiters) socket.write(`${JSON.stringify({ warning: state.warning })}\n`);
+      return;
+    }
+    if (message.type === 'programResume') {
+      state.programResume = message.programResume;
+      for (const socket of state.waiters) socket.write(`${JSON.stringify({ programResume: state.programResume })}\n`);
       return;
     }
     if (message.type === 'activity') {
@@ -199,6 +206,7 @@ async function handle(request, socket) {
       if (state.warning) socket.write(`${JSON.stringify({ warning: state.warning })}\n`);
       if (state.progress) socket.write(`${JSON.stringify({ progress: state.progress })}\n`);
       if (state.activity) socket.write(`${JSON.stringify({ activity: state.activity })}\n`);
+      if (state.programResume) socket.write(`${JSON.stringify({ programResume: state.programResume })}\n`);
       state.waiters.add(socket);
       socket.on('close', () => state.waiters.delete(socket));
       return undefined;
