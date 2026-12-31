@@ -590,6 +590,10 @@ export class HostController {
   // the pane. Withhold that and the cursor, so the terminal keeps the last frame until a wake or a resize.
   stopKeepingScreen() {
     const { ui } = this.mode;
+    // stop() also clears the program status (OSC 7501), by which a terminal shows Pi's icon and state on the tab. With
+    // this unset it does not, as stop() leaves it anyway; start() asks the terminal again and reports the status anew.
+    // The client clears it when the session leaves the terminal (src/client_terminal.rs).
+    ui.terminal.programStatusSupported = false;
     const fullscreen = ui.mode === 'fullscreen';
     const write = ui.terminal.write;
     let left = false;

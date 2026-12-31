@@ -71,6 +71,12 @@ export function memory(pid) {
 export function terminal(command, args, { cwd, env }) {
   const pty = spawn(command, args, { cwd, env, name: env.TERM, cols: 100, rows: 28 });
   const term = new xterm.Terminal({ cols: 100, rows: 28, allowProposedApi: true, scrollback: 100 });
+  // Program status reports (OSC 7501), in order, without the support queries.
+  const statuses = [];
+  term.parser.registerOscHandler(7501, body => {
+    if (body !== '?') statuses.push(body);
+    return true;
+  });
   let exit,
     pending = 0,
     bytes = 0;
@@ -103,6 +109,7 @@ export function terminal(command, args, { cwd, env }) {
     pid: pty.pid,
     screen,
     output: () => bytes,
+    statuses: () => [...statuses],
     write: data => pty.write(data),
     // Full reset (RIS): blank screen, normal buffer and default modes, as a fresh client's terminal.
     clearLocal: () => show('\x1bc'),

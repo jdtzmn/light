@@ -750,6 +750,9 @@ fn ctrl_c_while_lightd_starts_erases_the_spinner() {
     until(|| pty.output.lock().unwrap().ends_with(b"\r\x1b[2K"));
 }
 
+/// Withdraws the program status (OSC 7501) that a tab shows an icon and state from.
+const CLEAR_STATUS: &[u8] = b"\x1b]7501;state=clear\x1b\\";
+
 #[test]
 fn a_session_restores_on_bad_epoch_eof_and_term() {
     let broker = Broker::fixture();
@@ -783,6 +786,8 @@ fn a_session_restores_on_bad_epoch_eof_and_term() {
         pty.assert_restored(saved);
         let cleanup = pty.output_through(b"\x1b[?7;25h");
         assert!(!cleanup.windows(5).any(|bytes| bytes == b"stale"));
+        // Or the tab would keep Pi's icon and state: a napped host leaves them, and a host that died could not clear them.
+        assert!(cleanup.windows(CLEAR_STATUS.len()).any(|bytes| bytes == CLEAR_STATUS));
         if action != "eof" {
             assert!(wire::read_frame(&mut socket).unwrap().is_none());
         }
@@ -832,7 +837,8 @@ fn suspend_restores_the_terminal_and_keeps_the_session() {
     until(|| state(client).starts_with('T'));
     pty.assert_restored(saved);
     // The shell gets its screen back.
-    pty.output_through(b"\x1b[?7;25h\x1b[?1049l");
+    let cleanup = pty.output_through(b"\x1b[?7;25h\x1b[?1049l");
+    assert!(cleanup.windows(CLEAR_STATUS.len()).any(|bytes| bytes == CLEAR_STATUS));
 
     // Continued at another size: raw again, and Pi resized and asked to set the terminal up anew.
     pty.resize(90, 30);
