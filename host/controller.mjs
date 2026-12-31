@@ -564,9 +564,10 @@ export class HostController {
   // expanded (the markers mean nothing to the next host), and the frame on screen. Says why if it could not.
   saveForHibernation(file) {
     const { editor, renderer } = this.mode;
-    const draft = editor.getExpandedText?.() ?? editor.getText();
     const frame = this.renderer === 'napped' ? (this.napFrame ?? []) : screenLines(renderer);
     try {
+      // An editor an extension put in Pi's place may have no getExpandedText, or throw.
+      const draft = editor.getExpandedText?.() ?? this.draft(editor) ?? '';
       writeFileSync(file, JSON.stringify({ draft, frame }), { mode: 0o600 });
       return undefined;
     } catch (error) {
