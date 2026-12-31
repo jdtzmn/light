@@ -7,6 +7,30 @@ use crate::relocate::{Event, Request, Target};
 /// The owner of the moves `light reload` asks for.
 const RELOAD: &str = "reload";
 
+/// The owner of the moves that take a session its shared host moved to its own process back to a shared one.
+const MOVE_BACK: &str = "move-back";
+
+/// How long a moved session is idle before it moves back. A dedicated process costs several times what a session in a
+/// shard does, and the host moved it for what one turn did: once the session has been quiet this long, the turn that
+/// harmed the others is long over. If it harms them again, its host moves it out again.
+pub(super) const MOVE_BACK_IDLE: Duration = Duration::from_secs(10 * 60);
+
+/// How long one ask to move back waits for an idle point before it is withdrawn.
+const MOVE_BACK_WAIT: Duration = Duration::from_secs(60);
+
+/// A session moved out again within this long of being asked back is a repeat: its next idle period doubles.
+pub(super) const MOVE_BACK_STREAK: Duration = Duration::from_secs(60 * 60);
+
+/// The most the idle period doubles for repeats: 8 × 10 min.
+const MOVE_BACK_MAX_DOUBLINGS: u32 = 3;
+
+/// How long a session moved out `streak` times in a row must be idle before it moves back: `idle`, doubled for each
+/// repeat, up to `MOVE_BACK_MAX_DOUBLINGS` times. An extension that harms its neighbours on a timer, with nobody at the
+/// terminal, would otherwise freeze them, and reload in the shard, once every period forever.
+pub(super) fn move_back_after(idle: Duration, streak: u32) -> Duration {
+    idle * 2u32.pow(streak.saturating_sub(1).min(MOVE_BACK_MAX_DOUBLINGS))
+}
+
 impl Broker {
     /// `light reload` changed the model: sessions on another one move to it when idle; those whose model it now
     /// is no longer need to. Returns how many sessions are moving, by the model they leave.
@@ -52,5 +76,98 @@ impl Broker {
             }
         }
         moving
+    }
+
+    /// Asks for a session moved to its own process to go back to a shared host once it has been idle for
+    /// `move_back_idle` (longer for repeats, `move_back_after`), and withdraws a waiting ask when it is busy again: it
+    /// moves at a quiet point, not as a turn ends. Only when lightd shares hosts: under the dedicated model every
+    /// session has a process of its own, so an ask made before a reload to it is withdrawn. (One already put to the
+    /// host is answered first; a yes then reopens the session in a process of its own again.)
+    pub(super) fn move_back(&mut self) {
+        if self.stopping {
+            return;
+        }
+        let shared = self.host.model != Model::Dedicated;
+        let now = Instant::now();
+        let mut ask = Vec::new();
+        let mut withdraw = Vec::new();
+        for (&slot, session) in &self.sessions {
+            if session.moved.is_none() || session.host_model != Model::Dedicated {
+                continue;
+            }
+            let activity = &session.auto_nap.activity;
+            let idle = move_back_after(self.move_back_idle, session.moved_streak);
+            // A host whose busy report lapsed may be stuck, and a stuck host leaves a probe unanswered, holding what is
+            // typed (Ctrl-C too) until the relocation gives up on it: wait for the host's next word instead.
+            let quiet = shared && activity.is_idle_for(now, idle) && !activity.lease_lapsed(now);
+            match &session.relocation {
+                Some(relocation) if relocation.owner == MOVE_BACK && relocation.pending() && !quiet => {
+                    let why = if shared {
+                        "it is busy again"
+                    } else {
+                        "host.model is dedicated"
+                    };
+                    withdraw.push((slot, why))
+                }
+                Some(_) => {}
+                None if quiet
+                    && session.moving.is_none()
+                    && session.quit.is_none()
+                    && session.writer.is_some()
+                    && !session.starting()
+                    // A move back that failed reopened the session in a process of its own again, and one that found no
+                    // idle point was withdrawn: either way, ask again only after another idle period.
+                    && session.moved_back_asked.is_none_or(|at| now >= at + idle) =>
+                {
+                    ask.push(slot)
+                }
+                None => {}
+            }
+        }
+        for (slot, why) in withdraw {
+            self.drive(slot, Event::Withdraw(MOVE_BACK.into(), why.into()));
+        }
+        for slot in ask {
+            let idle = move_back_after(self.move_back_idle, self.sessions[&slot].moved_streak);
+            let reason = format!("back to a shared host after {} idle in its own process", minutes(idle));
+            let mut request = Request::new(MOVE_BACK, Target::Default, reason);
+            // A session left with an unsent draft has no idle point to move at (a dialog makes it busy, so it is not
+            // asked at all): stop asking its host every second, and try again after another idle period.
+            request.pacing.deadline = Some(MOVE_BACK_WAIT);
+            if self.relocate_session(slot, request).is_ok() {
+                self.sessions.get_mut(&slot).unwrap().moved_back_asked = Some(now);
+            }
+        }
+    }
+}
+
+/// `d` for a person: whole minutes, else whole seconds, else milliseconds.
+fn minutes(d: Duration) -> String {
+    match d.as_millis() {
+        ms if ms >= 60_000 => format!("{} min", ms / 60_000),
+        ms if ms >= 1_000 => format!("{} s", ms / 1_000),
+        ms => format!("{ms} ms"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_repeat_waits_twice_as_long_up_to_eight_times() {
+        let after: Vec<u64> = (0..=6)
+            .map(|streak| move_back_after(MOVE_BACK_IDLE, streak).as_secs() / 60)
+            .collect();
+        // A first move (streak 0 or 1) waits 10 min; each repeat doubles that, to 80 min at most.
+        assert_eq!(after, [10, 10, 20, 40, 80, 80, 80]);
+    }
+
+    #[test]
+    fn periods_read_in_the_largest_whole_unit() {
+        let cases = [(600_000, "10 min"), (90_000, "1 min"), (2_500, "2 s"), (600, "600 ms")];
+        for (ms, text) in cases {
+            assert_eq!(minutes(Duration::from_millis(ms)), text);
+        }
     }
 }
