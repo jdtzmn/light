@@ -3,7 +3,7 @@
 // loads. `/framed` writes into $PI_TEST_CONTROL/framed.json whether the session's compact is this module
 // instance's wrapper, and what the guard key reads.
 import { AgentSession } from '@earendil-works/pi-coding-agent';
-import { writeFileSync } from 'node:fs';
+import { renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 let mine;
@@ -25,7 +25,10 @@ export default function markerPrototype(pi) {
     handler: async () => {
       const own = mine !== undefined && AgentSession.prototype.compact === mine;
       const marker = AgentSession.prototype.__lightFixtureFramed ?? null;
-      writeFileSync(join(process.env.PI_TEST_CONTROL, 'framed.json'), JSON.stringify({ own, marker }));
+      const file = join(process.env.PI_TEST_CONTROL, 'framed.json');
+      // Renamed into place: the test reads it as soon as it exists.
+      writeFileSync(`${file}.tmp`, JSON.stringify({ own, marker }));
+      renameSync(`${file}.tmp`, file);
     },
   });
 }
