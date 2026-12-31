@@ -52,8 +52,8 @@ export function busyState(controller) {
 // What waits for the user, in two kinds. `dialog` is a promise waiting on an answer (an extension's or Pi's dialog,
 // including one in session_start): nothing may destroy the session meanwhile. `ui` is chrome: a focused overlay or
 // selector, a terminal another program owns, or focus moved off the editor. Nap refuses for both (controller.mjs).
-// A replaced editor is neither: an extension that calls setEditorComponent keeps its session, and it is only a
-// reason not to *move* one, which is the relocation check's business.
+// A replaced editor is neither: an extension that calls setEditorComponent keeps its session, and a move reads the
+// draft through it as through Pi's own (`draft` in controller.mjs).
 export function blockedState(controller, activity) {
   const mode = controller.mode;
   const ui = mode?.ui;

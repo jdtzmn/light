@@ -11,6 +11,7 @@ import { startSharedHost, watchMoves } from './shared-helpers.mjs';
 // Demotion (host/harm.mjs, demote() in host/shared-host.mjs): a session whose extension keeps freezing the others
 // asks lightd, on its wait stream, to move it to its own process once its turn is over.
 const spinFixture = fileURLToPath(new URL('./fixtures/spin.mjs', import.meta.url));
+const replaceEditor = fileURLToPath(new URL('./fixtures/replace-editor.mjs', import.meta.url));
 
 test('harm: a session moves once the session-seconds it froze others for within the window reach the limit', () => {
   // HARM_LIMIT is 20 session-seconds (no LIGHT_TEST_HARM_LIMIT in this process).
@@ -40,15 +41,15 @@ async function setup(t, env) {
   t.after(() => sandbox.dispose());
   const host = await startSharedHost({ env });
   t.after(() => host.dispose());
-  const spawn = async (label, sessionEnv = {}) => {
+  const spawn = async (label, sessionEnv = {}, extra = []) => {
     const slot = sandbox.session(label);
-    const args = [...slot.args, '--extension', spinFixture];
+    const args = [...slot.args, '--extension', spinFixture, ...extra];
     const tty = await host.spawn(label, { ...slot, env: { ...slot.env, ...sessionEnv }, args });
     t.after(() => tty.dispose());
     return Object.assign(tty, { slot, moves: watchMoves(host.socket, label, t) });
   };
-  const start = async (label, sessionEnv) => {
-    const tty = await spawn(label, sessionEnv);
+  const start = async (label, sessionEnv, extra) => {
+    const tty = await spawn(label, sessionEnv, extra);
     await tty.waitForScreen(`${label} ready`, screen => has(screen, 'FIXTURE-READY'), { ms: 20000 });
     return tty;
   };
@@ -85,6 +86,27 @@ test('demotion: a session that froze others past the limit moves once nothing is
   a.write('fixture fast after\r');
   await sleep(2000);
   assert.deepEqual(a.slot.events().slice(before), []);
+});
+
+// pi-zentui and pi-image-view put an editor of their own in Pi's place. Their sessions move too, and what is typed in
+// that editor holds the move as it does in Pi's.
+test('demotion: a session whose editor an extension replaced moves once nothing is typed in it', {
+  timeout: 120000,
+}, async t => {
+  const { host, start } = await setup(t, { LIGHT_TEST_HARM_LIMIT: '1' });
+  const b = await start('b');
+  const a = await start('a', {}, ['--extension', replaceEditor]);
+  await a.waitForScreen('editor replaced', screen => has(screen, 'EDITOR-REPLACED'));
+  await typeAndSubmit(a, '/spin typed 1500');
+  a.write('draft');
+  await a.waitForScreen('draft typed', screen => has(screen, 'draft'));
+  await eventually('stall logged', () => /event loop blocked .* in session a/.test(host.stderr()));
+  await sleep(2500);
+  assert.deepEqual(a.moves, []);
+  a.write('\x7f'.repeat(5));
+  const [{ message }] = await eventually('move', () => a.moves.length && a.moves, { ms: 10000 });
+  assert.match(message, /^light moved this session to its own process: \S*spin\.mjs froze the other sessions/);
+  assert.deepEqual(b.moves, []);
 });
 
 test('demotion: a stall that lasts STUCK_MS is cut off and the session moves', { timeout: 120000 }, async t => {
