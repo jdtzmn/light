@@ -104,7 +104,7 @@ impl Broker {
         let _ = self.relocate_session(slot, request);
     }
 
-    /// Asks for a session moved to its own process to go back to a shared host once it has been idle for
+    /// Asks for a session moved to its own process to go back to a shared host once it has been idle there for
     /// `move_back_idle` (longer for repeats, `move_back_after`), and withdraws a waiting ask when it is busy again: it
     /// moves at a quiet point, not as a turn ends. Only when lightd shares hosts: under the dedicated model every
     /// session has a process of its own, so an ask made before a reload to it is withdrawn. (One already put to the
@@ -146,9 +146,10 @@ impl Broker {
                     && session.quit.is_none()
                     && session.writer.is_some()
                     && !session.starting()
-                    // A move back that failed reopened the session in a process of its own again, and one that found no
-                    // idle point was withdrawn: either way, ask again only after another idle period.
-                    && session.moved_back_asked.is_none_or(|at| now >= at + idle) =>
+                    // Idle time from before it was moved out does not count here. A move back that failed reopened the
+                    // session in a process of its own again, and one that found no idle point was withdrawn: ask again
+                    // only after another idle period.
+                    && session.evicted_at.max(session.moved_back_asked).is_none_or(|at| now >= at + idle) =>
                 {
                     ask.push(slot)
                 }
