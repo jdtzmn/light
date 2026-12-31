@@ -14,7 +14,10 @@ use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
-const RESET: &[u8] = b"\x1b[<16u\x1b[=0;1u\x1b[>4;0m\x1b[?2004;1000;1002;1003;1004;1006l\x1b[?2031l\x1b[?7;25h";
+/// Starts by clearing the program status (OSC 7501) as Pi does when it stops: a napped host leaves it, so that the tab
+/// keeps Pi's icon, and a host that died could not clear it.
+const RESET: &[u8] =
+    b"\x1b]7501;state=clear\x1b\\\x1b[<16u\x1b[=0;1u\x1b[>4;0m\x1b[?2004;1000;1002;1003;1004;1006l\x1b[?2031l\x1b[?7;25h";
 const ENABLE_FOCUS: &[u8] = b"\x1b[?1004h";
 const INPUT_PREFIX_WAIT: Duration = Duration::from_millis(10);
 const IO_TIMEOUT: Duration = Duration::from_secs(5);

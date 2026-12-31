@@ -327,6 +327,26 @@ test('wake and redraw lay out at the size the PTY has now', { timeout: 30000 }, 
   await live.tty.waitForScreen('redrawn at 140 columns', ruled(140));
 });
 
+// The terminal shows Pi's icon and state on the tab from the program status (OSC 7501), which Pi clears as it stops.
+test('a nap leaves the program status as it was; a wake reports it again', { timeout: 30000 }, async t => {
+  const sandbox = createSandbox();
+  t.after(() => sandbox.dispose());
+  const slot = sandbox.session('program-status');
+  slot.env.PI_PROGRAM_STATUS = '1';
+  const live = await started(t, slot);
+  const before = await eventually('a status', () => live.tty.statuses().length > 0 && live.tty.statuses());
+  assert.match(before.at(-1), /state=idle.*app=pi|app=pi.*state=idle/);
+  assert.equal((await live.request('nap')).renderer, 'napped');
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.deepEqual(live.tty.statuses(), before, 'the nap neither cleared nor changed it');
+  assert.equal((await live.request('wake')).renderer, 'awake');
+  const after = await eventually(
+    'the status again',
+    () => live.tty.statuses().length > before.length && live.tty.statuses(),
+  );
+  assert.equal(after.at(-1), before.at(-1));
+});
+
 for (const napped of [false, true]) {
   test(`quit exits cleanly when ${napped ? 'napped' : 'awake'}`, { timeout: 30000 }, async t => {
     const sandbox = createSandbox();
