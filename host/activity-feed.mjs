@@ -8,8 +8,8 @@
 // - `epoch` names this host process and `seq` counts its snapshots from 1, so lightd sees a snapshot it missed (a jump)
 //   or that came late, and asks for the state again: `status` carries the latest as `feed`.
 // - `turn` is the agent mid-turn (streaming, compacting, retrying or a message queued), `tools` the tool calls
-//   running, `background` the commands the user started and Pi still runs, `tasks` the tasks pi-background-tasks runs
-//   in this process (host/background-tasks.mjs: a nap leaves them be, ending the process kills them), `dialog` a
+//   running, `background` the commands the user started and Pi still runs, `tasks` what else runs that ending the host
+//   would lose: processes a tool call left running, and what extensions say (host/background-work.mjs), `dialog` a
 //   promise waiting for the user's answer, or a start that may be waiting on one (nothing may destroy the session
 //   meanwhile), `ui` chrome that has the terminal or focus (a focused overlay or selector, another program's
 //   terminal, focus off the editor; nap refuses, a move may not care), `errors` how many times the session's own
@@ -19,7 +19,6 @@
 //   is read by its output instead; lightd never takes silence for idle.
 //
 // The host's own nap refusal (controller.busy()) stays as a second guard.
-import { backgroundTasks } from './background-tasks.mjs';
 
 export const FEED_VERSION = 1;
 
@@ -51,8 +50,9 @@ export function busyState(controller) {
     tools: controller.toolsRunning,
     // The command the user started and Pi still runs.
     background: session?.isBashRunning ? 1 : 0,
-    // Tasks pi-background-tasks runs: not the agent's turn, so no reason to stay awake, but ending the host kills them.
-    tasks: backgroundTasks(session, () => controller.feed?.sync()),
+    // Not the agent's turn, so no reason to stay awake, but ending the host would lose it. Told once no tool call runs:
+    // until then the session is busy anyway, and every command the agent runs would send a snapshot for its process.
+    tasks: controller.toolsRunning > 0 ? 0 : controller.work.running,
   };
 }
 
@@ -104,7 +104,7 @@ export class ActivityFeed {
   state() {
     const controller = this.controller;
     const mode = controller.mode;
-    controller.watchSubmits(mode?.session);
+    controller.watchSession(mode?.session);
     const activity = controller.programActivity().activity;
     // A dialog over an errored session is not a new error when it closes, so only a settled status ends one.
     if (activity === 'error' && !this.inError) this.errors++;

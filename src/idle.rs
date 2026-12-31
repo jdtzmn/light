@@ -133,8 +133,9 @@ pub struct State {
     pub tools: u32,
     /// Background tasks the session waits on now.
     pub background: u32,
-    /// Tasks running in the host process that the agent does not wait on (pi-background-tasks): a nap leaves them
-    /// running, so they keep only [`Purpose::End`] busy.
+    /// Work the session has running that the agent does not wait on and that ending the host would lose: processes its
+    /// tool calls started, and what its extensions say they are doing (`host/background-work.mjs`). A nap leaves it
+    /// running, so it keeps only [`Purpose::End`] busy.
     pub tasks: u32,
     /// A dialog (an extension's or Pi's promise) waits for the user's answer. Opening one is activity. A consumer that
     /// would destroy the session (hibernation, draining) must respect this and nothing weaker.

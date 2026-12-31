@@ -2,6 +2,7 @@ import { createServer } from 'node:net';
 import { rmSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
 import { ActivityFeed, busyState, settled } from './activity-feed.mjs';
+import { BackgroundWork, leaveTool } from './background-work.mjs';
 import { Collector } from './idle-collect.mjs';
 import { installWrapsOn, logMissing, PATCHES } from './patcher/index.mjs';
 import { followProgramResume } from './program-resume.mjs';
@@ -117,8 +118,20 @@ export class HostController {
     return this.submits.size;
   }
   submitWatched = new WeakSet();
-  watchSubmits(session) {
-    if (!session || this.submitWatched.has(session)) return;
+  leaveTool = leaveTool;
+
+  // What the session has going outside the agent's turn that ending the host would lose (host/background-work.mjs).
+  work = new BackgroundWork(
+    () => this.feed.sync(),
+    text => this.log(text),
+  );
+
+  // Follows the session the mode shows: its submits, and the work it leaves running. After a /new or /resume the feed
+  // calls it before the new session's extensions hear session_start, as Pi asks to draw first.
+  watchSession(session) {
+    if (!session) return;
+    logMissing(this.work.watch(session), this.warn);
+    if (this.submitWatched.has(session)) return;
     this.submitWatched.add(session);
     logMissing(installWrapsOn([PATCHES.countSubmits], session, this), this.warn);
   }
@@ -169,7 +182,7 @@ export class HostController {
       this,
     );
     this.feed.start();
-    this.watchSubmits(mode.session);
+    this.watchSession(mode.session);
     const tell = command => {
       this.programResume = { command };
       this.tellProgramResume(this.programResume);
@@ -432,7 +445,7 @@ export class HostController {
     const session = mode?.session;
     if (this.renderer === 'starting' || !session) return 'the session is starting';
     if (this.quitting) return 'the session is quitting';
-    this.watchSubmits(session);
+    this.watchSession(session);
     const { activity } = this.status();
     if (!['idle', 'error'].includes(activity)) return `the session is ${activity}`;
     if (this.busy()) return 'a turn is running';
@@ -483,10 +496,10 @@ export class HostController {
     // A repeated commit (lightd asks again when it heard nothing) is answered the same: the session has already quit.
     if (request.commit && this.relocated)
       return { ok: true, idle: true, committed: true, ...this.smallReply(this.relocated) };
-    // pi-background-tasks' tasks run in this process, and ending it would kill them. Only lightd's moves wait for them:
-    // the shared host's demote of a stalling session (`boundary()`) does not, or one dev server could leave its shard
-    // stalling for good.
-    const busy = this.notBetweenTurns() ?? (busyState(this).tasks > 0 ? 'background tasks are running' : undefined);
+    // Ending the host would lose what the session has running in it. Only lightd's moves wait for that: the shared
+    // host's demote of a stalling session (`boundary()`) does not, or one dev server could leave its shard stalling for
+    // good.
+    const busy = this.notBetweenTurns() ?? (busyState(this).tasks > 0 ? 'background work is running' : undefined);
     if (busy) return { ...this.status(), idle: false, busy };
     const file = this.mode.sessionManager.getSessionFile();
     if (!file || !this.relaunch) return { ...this.status(), idle: false, busy: 'the session has no file to resume' };

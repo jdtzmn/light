@@ -174,23 +174,33 @@ export default function fixture(pi) {
               .filter(block => block.type === 'text')
               .map(block => block.text)
               .join('');
-      const match = /^fixture (fast|park|dialog|quiet|long) ([a-zA-Z0-9]{1,64})$/.exec(prompt);
+      const match =
+        /^fixture (fast|park|dialog|quiet|long) ([a-zA-Z0-9]{1,64})$/.exec(prompt) ??
+        // Any tool, with its arguments: `fixture call bg_run {"command":"sleep 60"}`.
+        /^fixture (call) ([a-zA-Z0-9_]{1,64}) \{.*\}$/.exec(prompt);
       const afterTool = context.messages.at(-1)?.role === 'toolResult';
       const [, kind, marker] = match ?? [];
       const push = (type, props = {}) => stream.push({ type, partial: message, ...props });
       void (async () => {
         try {
-          if (!match) throw new Error('Expected fixture fast|park|dialog|quiet|long MARKER');
+          if (!match) throw new Error('Expected fixture fast|park|dialog|quiet|long MARKER, or call TOOL {ARGUMENTS}');
           options?.signal?.throwIfAborted();
           record('request', { marker, kind, afterTool });
           push('start');
-          if ((kind === 'dialog' || kind === 'quiet') && !afterTool) {
+          if (['dialog', 'quiet', 'call'].includes(kind) && !afterTool) {
             if (kind === 'dialog') await wait(`release-${marker}`, options?.signal);
             push('toolcall_start', { contentIndex: 0 });
             const toolCall =
               kind === 'dialog'
                 ? { type: 'toolCall', id: `fixture-${marker}`, name: 'fixture_dialog', arguments: {} }
-                : { type: 'toolCall', id: `fixture-${marker}`, name: 'fixture_quiet', arguments: { marker } };
+                : kind === 'quiet'
+                  ? { type: 'toolCall', id: `fixture-${marker}`, name: 'fixture_quiet', arguments: { marker } }
+                  : {
+                      type: 'toolCall',
+                      id: `fixture-${marker}`,
+                      name: marker,
+                      arguments: JSON.parse(prompt.slice(prompt.indexOf('{'))),
+                    };
             message.content.push(toolCall);
             push('toolcall_delta', { contentIndex: 0, delta: '{}' });
             push('toolcall_end', { contentIndex: 0, toolCall });

@@ -124,6 +124,7 @@ export default async function setup(als) {
       end() {
         live.delete(state);
         state.controller.closeQuit();
+        state.controller.work.close();
         // Work it left pending may still finish, a hung neighbour's late hook say, while lightd reopens its file in
         // another host after a move or restart: it appends nothing more to it (Pi's SessionManager checks persist).
         const manager = state.controller.mode?.session?.sessionManager;

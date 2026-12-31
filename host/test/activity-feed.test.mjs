@@ -18,7 +18,8 @@ function stub(extra = {}) {
     programActivity() {
       return { activity: this.status };
     },
-    watchSubmits() {},
+    watchSession() {},
+    work: { running: 0 },
     activity: snapshot => sent.push(snapshot),
     ...extra,
   };
