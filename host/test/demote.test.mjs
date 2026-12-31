@@ -145,7 +145,9 @@ test('demotion: an extension that hangs while it loads is cut off after LOAD_STU
   const { host, spawn, start } = await setup(t, { LIGHT_TEST_STUCK_MS: '1000' });
   const b = await start('b');
   const a = await spawn('a', { LIGHT_TEST_SPIN_LOAD: '60000' });
-  const exit = await a.waitForExit({ ms: 30000 });
+  const exit = await a.waitForExit({ ms: 30000 }).catch(error => {
+    throw new Error(`${error.message}\nshared host's log:\n${host.stderr()}`);
+  });
   assert.equal(exit.exitCode, 1);
   assert.match(exit.reason, /^light ended this session: .*spin\.mjs hung while loading \(stuck for 4 s\)$/);
   assert.match(a.screen().rows.join(''), /light ended this session: \S*spin\.mjs hung while loading \(stuck for 4 s\)/);
