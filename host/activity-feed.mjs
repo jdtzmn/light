@@ -37,7 +37,7 @@ export function busyState(controller) {
         session?.isRetrying ||
         session?.pendingMessageCount > 0 ||
         // A prompt on its way to the agent is not yet a turn: an input hook, a token refresh, a message held until the
-        // agent settles, an extension command or message still being sent (host/controller.mjs watchSubmits).
+        // agent settles, an extension command or message still being sent (host/patches/count-submits.mjs).
         session?._promptPreflightCount > 0 ||
         session?._isEmittingAgentSettled ||
         session?._deferredSettledActions?.length > 0 ||
