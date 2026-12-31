@@ -4870,6 +4870,32 @@ fn a_reload_back_withdraws_a_waiting_move() {
     );
 }
 
+/// A reload to another model while a session is reopening for the previous one is not lost: once the session is up, it
+/// moves again, to the model the second reload set (#208).
+#[test]
+fn a_reload_while_a_session_reopens_moves_it_again_once_it_is_up() {
+    let mut daemon = Daemon::start("shared");
+    let env = json!({"PI_CODING_AGENT_SESSION_DIR": daemon.dir.canonicalize().unwrap(), "STUB_OPEN_DELAY_MS": "2000"});
+    let (mut conn, id, _) = daemon.create(&[], env, 80, 24);
+    conn.input("remember\r");
+    conn.output_until(b"echo:remember");
+    daemon.reload("dedicated", 5, None);
+    // Reopened on a dedicated host, which is not up for another 2 s when the second reload comes.
+    grant_of(&mut conn, &id);
+    let reply = daemon.reload("worker", 5, None);
+    until("the move to worker", || model_of(&daemon, &id) == "worker");
+    let moved = grant_of(&mut conn, &id);
+    conn.output_until(br#"history ["remember"]"#);
+    let row = find(&daemon.list(), &id).unwrap().clone();
+    assert_eq!(
+        (&row["model"], row["hostPid"].as_u64()),
+        (&json!("worker"), Some(moved)),
+        "{row}"
+    );
+    // `light reload` says it moves, not that it stays.
+    assert_eq!(reply["moving"], json!({"dedicated": 1}), "{reply}");
+}
+
 /// A target that prints and then dies before it is up has not opened the session: it goes back where it was, a
 /// shard (which still holds its other session).
 #[test]

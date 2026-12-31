@@ -38,9 +38,10 @@ impl Broker {
         let slots: Vec<_> = self.sessions.keys().copied().collect();
         let mut moving = serde_json::Map::new();
         for slot in slots {
-            let session = &self.sessions[&slot];
+            let session = self.sessions.get_mut(&slot).unwrap();
             let wrong = session.host_model != model;
             if !wrong {
+                session.reload_again = false;
                 // A question in flight is answered first (the engine holds the withdrawal until then); a yes finishes the
                 // move to where the model now says.
                 if session
@@ -67,15 +68,31 @@ impl Broker {
                 continue;
             }
             let reason = format!("host.model is now {}", model.name());
-            if self
-                .relocate_session(slot, Request::new(RELOAD, Target::Default, reason))
-                .is_ok()
-            {
-                let count = moving.entry(from).or_insert(json!(0));
-                *count = json!(count.as_u64().unwrap() + 1);
+            match self.relocate_session(slot, Request::new(RELOAD, Target::Default, reason)) {
+                Ok(()) => {}
+                // Already closing or reopening for an earlier move, which may end on another model: it is asked again
+                // once that move is over (`reload_after_move`).
+                Err(_) if self.sessions[&slot].relocating() => {
+                    self.sessions.get_mut(&slot).unwrap().reload_again = true
+                }
+                Err(_) => continue,
             }
+            let count = moving.entry(from).or_insert(json!(0));
+            *count = json!(count.as_u64().unwrap() + 1);
         }
         moving
+    }
+
+    /// A move that a reload found already under way is over, and the session is up where it ended: it moves again
+    /// if that is not on the model now configured.
+    pub(super) fn reload_after_move(&mut self, slot: SessionId) {
+        let model = self.host.model;
+        let session = &self.sessions[&slot];
+        if session.host_model == model || session.moved.is_some() {
+            return;
+        }
+        let reason = format!("host.model is now {}", model.name());
+        let _ = self.relocate_session(slot, Request::new(RELOAD, Target::Default, reason));
     }
 
     /// Asks for a session moved to its own process to go back to a shared host once it has been idle for

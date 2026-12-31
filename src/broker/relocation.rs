@@ -457,6 +457,8 @@ impl Broker {
             .unwrap_or_default();
         let origin = session.origin.take();
         let here = session.shard();
+        let reload_again = std::mem::take(&mut session.reload_again);
+        let up = matches!(outcome, Outcome::Moved | Outcome::Restored(_));
         self.settled.push(Settled {
             owner,
             reason: reason.clone(),
@@ -484,6 +486,9 @@ impl Broker {
                     self.output(writer, format!("light: {message}\r\n").as_bytes());
                 }
             }
+        }
+        if reload_again && up {
+            self.reload_after_move(slot);
         }
     }
 
