@@ -194,11 +194,16 @@ impl Broker {
             {
                 continue;
             }
-            let due = crate::hibernate::due(&session.auto_nap.activity, now, thresholds);
+            let due = self.hibernate_enabled && crate::hibernate::due(&session.auto_nap.activity, now, thresholds);
             match &session.relocation {
                 Some(relocation) if relocation.owner == HIBERNATE => {
                     if !due && relocation.pending() {
-                        self.drive(slot, Event::Withdraw(HIBERNATE.into(), "it is busy again".into()));
+                        let why = if self.hibernate_enabled {
+                            "it is busy again"
+                        } else {
+                            "hibernation was turned off"
+                        };
+                        self.drive(slot, Event::Withdraw(HIBERNATE.into(), why.into()));
                     }
                 }
                 Some(_) => {}

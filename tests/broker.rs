@@ -5171,6 +5171,58 @@ fn a_session_in_a_turn_does_not_hibernate() {
     hibernated(&daemon, &id);
 }
 
+/// `hibernate.enabled: false` (LIGHT_HIBERNATE_ENABLED) keeps every session running however long it is idle, and a
+/// reload turns it on and off for running sessions.
+#[test]
+fn nothing_hibernates_with_hibernation_off() {
+    let env = [("LIGHT_HIBERNATE_ENABLED", "false"), ("LIGHT_HIBERNATE_IDLE_MS", "300")];
+    let daemon = Daemon::start_with("shared", &env);
+    let (mut conn, id, _) = daemon.create(&[], sessions_env(&daemon), 80, 24);
+    conn.input("remember\r");
+    conn.output_until(b"echo:remember");
+    std::thread::sleep(Duration::from_millis(3000));
+    assert_ne!(
+        renderer(&daemon, &id),
+        "hibernated",
+        "ten idle periods and still running"
+    );
+    let reload = |enabled: bool| {
+        daemon.request(
+            json!({"op":"reload", "model":"shared", "sessionsPerHost":10, "workerHeapMb":null,
+            "hibernate":{"enabled":enabled}}),
+        )
+    };
+    let reply = reload(true);
+    assert_eq!(reply["changed"], json!({"hibernate.enabled":[false, true]}), "{reply}");
+    assert_eq!(reply["hibernate"], json!({"enabled":true}));
+    hibernated(&daemon, &id);
+    conn.input("q");
+    grant_of(&mut conn, &id);
+    conn.output_until(b"notice Resumed after");
+    let reply = reload(false);
+    assert_eq!(reply["changed"], json!({"hibernate.enabled":[true, false]}), "{reply}");
+    std::thread::sleep(Duration::from_millis(3000));
+    assert_ne!(
+        renderer(&daemon, &id),
+        "hibernated",
+        "turned off again while it was due"
+    );
+}
+
+#[test]
+fn reload_rejects_a_bad_hibernate_setting() {
+    let daemon = Daemon::start("shared");
+    let reply = daemon.request(
+        json!({"op":"reload", "model":"shared", "sessionsPerHost":10, "workerHeapMb":null,
+        "hibernate":{"enabled":"no"}}),
+    );
+    assert_eq!(reply["op"], "error", "{reply}");
+    assert!(
+        reply.to_string().contains("hibernate.enabled must be true or false"),
+        "{reply}"
+    );
+}
+
 all_hosts!(
     an_idle_session_hibernates_and_the_first_key_resumes_it,
     kill_ends_a_hibernated_session,

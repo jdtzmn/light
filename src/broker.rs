@@ -220,15 +220,8 @@ impl NapPolicy {
     /// `LIGHT_NAP_IDLE_MS` (which `light` sets from the config files), and `LIGHT_NAP_RETRY_MS` so tests need not wait
     /// for a retry.
     fn from_env() -> Self {
-        let enabled = match std::env::var("LIGHT_NAP_ENABLED") {
-            Ok(value) => config::parse_flag(&value).unwrap_or_else(|| {
-                eprintln!("lightd: ignoring LIGHT_NAP_ENABLED={value:?}: expected true or false");
-                true
-            }),
-            Err(_) => true,
-        };
         Self {
-            enabled,
+            enabled: env_flag("LIGHT_NAP_ENABLED"),
             quiet: env_ms("LIGHT_NAP_IDLE_MS", Duration::from_millis(config::NAP_AFTER_IDLE_MS)),
             retry: env_ms("LIGHT_NAP_RETRY_MS", Duration::from_secs(5)),
         }
@@ -1111,6 +1104,8 @@ struct Broker {
     move_back_idle: Duration,
     /// How long a session is idle before it hibernates (src/broker/policy.rs).
     hibernate: crate::hibernate::Thresholds,
+    /// Whether sessions hibernate at all (`hibernate.enabled`); a session that already has stays so until a key.
+    hibernate_enabled: bool,
     /// lightd's log when it is lightd's stderr (a daemon `light` started), for capping its size (cap_log).
     log: Option<PathBuf>,
     log_check: Instant,
@@ -1201,6 +1196,7 @@ pub fn run() -> io::Result<()> {
         move_back_idle: env_number("LIGHT_TEST_MOVE_BACK_IDLE_MS")
             .map_or(policy::MOVE_BACK_IDLE, Duration::from_millis),
         hibernate: hibernate_thresholds(),
+        hibernate_enabled: env_flag("LIGHT_HIBERNATE_ENABLED"),
         log,
         log_check: Instant::now(),
         // Test-only overrides, so a test need not write megabytes or wait half a minute.
@@ -1766,8 +1762,9 @@ impl Broker {
     }
 
     /// Applies the settings a `light reload` resolved. The `host.*` ones go to the hosts started from now on: running
-    /// sessions and their shards stay as they are, and shards of another model take no new sessions. The `nap.*` ones,
-    /// which a frame may leave out, go to every session at once, since napping is the broker's own timer. All or nothing.
+    /// sessions and their shards stay as they are, and shards of another model take no new sessions. The `nap.*` and
+    /// `hibernate.*` ones, which a frame may leave out, go to every session at once, since napping and hibernating are
+    /// the broker's own timers. All or nothing.
     fn reload(&mut self, client: ClientId, frame: &Value) -> Result<(), String> {
         let model = frame["model"]
             .as_str()
@@ -1799,6 +1796,14 @@ impl Broker {
                     after_idle_ms: ms("afterIdleMs")?,
                 })
             }
+        };
+        let hibernate = match &frame["hibernate"] {
+            Value::Null => None,
+            hibernate => Some(
+                hibernate["enabled"]
+                    .as_bool()
+                    .ok_or("hibernate.enabled must be true or false")?,
+            ),
         };
         let before = (self.host.model, self.host.per_shard, self.host.heap_mb);
         let nap_before = self.nap;
@@ -1835,6 +1840,13 @@ impl Broker {
                 }
             }
         }
+        if let Some(enabled) = hibernate
+            && enabled != self.hibernate_enabled
+        {
+            changed.insert("hibernate.enabled".into(), json!([self.hibernate_enabled, enabled]));
+            // Turned off, the next tick withdraws the hibernations still waiting for an idle point.
+            self.hibernate_enabled = enabled;
+        }
         // A spare of the old model has no session to wait for.
         let idle: Vec<_> = self
             .shards
@@ -1861,6 +1873,7 @@ impl Broker {
             json!({"op":"reload","changed":changed,"left":left,"moving":moving,"model":model.name(),
                 "sessionsPerHost":per_shard,"workerHeapMb":heap_mb,
                 "nap":{"enabled":self.nap.enabled,"afterIdleMs":self.nap.quiet.as_millis() as u64},
+                "hibernate":{"enabled":self.hibernate_enabled},
                 "spare":spare.err().map(|error| format!("spare host did not start: {error}"))}),
         );
         Ok(())
@@ -3131,6 +3144,17 @@ fn env_ms(key: &str, default: Duration) -> Duration {
             }
         },
         Err(_) => default,
+    }
+}
+
+/// A flag variable lightd reads at start (`true`, `false`, `1`, `0`), on when unset or not one of those.
+fn env_flag(key: &str) -> bool {
+    match std::env::var(key) {
+        Ok(value) => config::parse_flag(&value).unwrap_or_else(|| {
+            eprintln!("lightd: ignoring {key}={value:?}: expected true or false");
+            true
+        }),
+        Err(_) => true,
     }
 }
 
