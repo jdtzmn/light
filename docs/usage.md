@@ -115,9 +115,12 @@ slept. That key isn't sent to Pi. Focus changes, mouse movement and scrolling, k
 to queries don't resume it. Text you typed but didn't send is saved when it hibernates and is back in the editor when
 it resumes, including pasted text. Extension state that lives only in memory is lost, as with any restart.
 
-A session doesn't hibernate while the agent is working, a dialog is open, a message is queued or a background task
-(pi-background-tasks) is running. If it can't resume, for example because its folder is gone, the pane says why and
-the next key tries again. `light kill` ends a hibernated session at once.
+A session doesn't hibernate while the agent is working, a dialog is open or a message is queued. Nor does it while a
+process that one of its tool calls started is still running (a dev server, a build, a subagent), or an extension says
+it is busy: [what counts, and how an extension says so](extensions.md).
+
+If a session can't resume, for example because its folder is gone, the pane says why and the next key tries again.
+`light kill` ends a hibernated session at once.
 
 Hibernation lasts as long as `lightd`: a hibernated session ends when `lightd` stops, and its unsent text is lost with
 it. The session file is intact, so `light -c` or `light --session` opens it again.

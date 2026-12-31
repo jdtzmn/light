@@ -40,8 +40,8 @@ impl Default for Thresholds {
     }
 }
 
-/// Whether a session doing `activity` is due to hibernate at `now`. Background tasks keep it awake: ending the host
-/// would kill them. A busy word from the host that has lapsed reads as idle here; the host's own answer to the
+/// Whether a session doing `activity` is due to hibernate at `now`. Work it left running keeps it awake: ending the
+/// host would lose it. A busy word from the host that has lapsed reads as idle here; the host's own answer to the
 /// relocation probe is asked before anything ends, and it refuses if the session is not between turns.
 pub fn due(activity: &Activity, now: Instant, thresholds: Thresholds) -> bool {
     let threshold = if activity.errored() {

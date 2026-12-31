@@ -5,10 +5,11 @@ turn, and has to keep Light from ending the session's process meanwhile.
 
 ## What keeps a session's process
 
-Light can move an idle session to another process, which quits it in one and resumes it from its session file in the
-other. Work that lives in the old process would be lost, so Light waits while:
+Light quits an idle session in two cases: to move it to another process, where it resumes it from its session file, and
+to [hibernate](usage.md#hibernating) it after hours of quiet. Work that lives in the old process would be lost, so
+Light does neither while:
 
-- the agent is working, a dialog is open or a message is unsent
+- the agent is working or a dialog is open
 - a process started by one of the session's tool calls still runs
 - an extension says it is busy
 
