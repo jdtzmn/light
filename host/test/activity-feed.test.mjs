@@ -152,16 +152,17 @@ test('agent_settled clears counts whose end was missed', () => {
   assert.deepEqual(busyState(controller), { turn: false, tools: 0, background: 0, tasks: 0 });
 });
 
-test('a start is a dialog until it ends, since session_start may be waiting on one, and the feed says so', () => {
+test('a start is said until it ends, since session_start may be waiting on a dialog, but is not one', () => {
   const { controller, sent } = stub();
   controller.renderer = 'starting';
-  assert.equal(blockedState(controller, 'idle').dialog, true);
   const feed = new ActivityFeed(controller);
   feed.sync();
-  assert.equal(sent.at(-1).dialog, true, 'a starting host speaks');
+  assert.deepEqual([sent.at(-1).starting, sent.at(-1).dialog], [true, false], 'a starting host speaks');
+  feed.sync(true);
+  assert.equal(sent.length, 2, 'and repeats it');
   controller.renderer = 'awake';
   feed.sync();
-  assert.equal(sent.at(-1).dialog, false, 'and ready() ends it');
+  assert.equal(sent.at(-1).starting, false, 'and ready() ends it');
 });
 
 test("an extension's component in the editor's place is a dialog, blocked or not", () => {

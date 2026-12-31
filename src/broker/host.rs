@@ -573,7 +573,7 @@ pub(super) fn step(line: &Value) -> Option<Step> {
 }
 
 /// A host's account of what its session is doing, `{"activity":{v, epoch, seq, turn, tools, background, tasks, dialog,
-/// ui, errors, errored}}`, pushed as it changes and answered in a `status` report's `feed`. Only version 1 is understood: a
+/// starting, ui, errors, errored}}`, pushed as it changes and answered in a `status` report's `feed`. Only version 1 is understood: a
 /// host that sends another is read as one that sends none, and its session's output is classified instead.
 pub(super) fn feed(value: &Value) -> Option<Update> {
     let count = |key: &str| u32::try_from(value[key].as_u64()?).ok();
@@ -588,6 +588,8 @@ pub(super) fn feed(value: &Value) -> Option<Update> {
             // Optional, for a host from before it was sent.
             tasks: value.get("tasks").map_or(Some(0), |_| count("tasks"))?,
             dialog: value["dialog"].as_bool()?,
+            // Optional too.
+            starting: value["starting"].as_bool().unwrap_or(false),
             ui: value["ui"].as_bool()?,
             errors: count("errors")?,
             // Optional, for a host from before it was sent.

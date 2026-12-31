@@ -139,6 +139,10 @@ pub struct State {
     /// A dialog (an extension's or Pi's promise) waits for the user's answer. Opening one is activity. A consumer that
     /// would destroy the session (hibernation, draining) must respect this and nothing weaker.
     pub dialog: bool,
+    /// The host is still starting the session. Pi reports nothing yet and `session_start` may be waiting on the user,
+    /// so nothing may end it, but a start is not the session doing something: neither its beginning nor its end is
+    /// activity, or every move to a new host would start the quiet period over.
+    pub starting: bool,
     /// Chrome has the terminal: an overlay or selector that takes focus, or focus moved off the editor. Nap refuses
     /// while it holds, but it is no reason to keep a session from being stopped ([`Purpose::End`]); it is not
     /// activity either.
@@ -160,6 +164,11 @@ impl State {
 
     /// Whether the host's state keeps the session from being idle for `purpose`.
     pub fn busy_for(&self, purpose: Purpose) -> bool {
+        self.starting || self.active_for(purpose)
+    }
+
+    /// [`State::busy_for`] without the start: what is activity when it ends.
+    fn active_for(&self, purpose: Purpose) -> bool {
         let working = self.turn || self.tools > 0 || self.background > 0 || self.dialog;
         working
             || match purpose {
@@ -274,7 +283,7 @@ impl Activity {
         self.expire(now);
         self.latest = self.latest.max(now);
         let now = self.latest;
-        let was_busy = Purpose::ALL.map(|purpose| self.busy_to(purpose, now));
+        let was_active = Purpose::ALL.map(|purpose| self.active_to(purpose));
         match event {
             Event::TurnStarted => self.turn = true,
             Event::TurnEnded => self.turn = false,
@@ -327,11 +336,11 @@ impl Activity {
                 self.resync = false;
             }
         }
-        // The end of busy, for either purpose, is the session finishing something.
+        // The end of busy, for either purpose, is the session finishing something (a start excepted).
         if Purpose::ALL
             .iter()
-            .zip(was_busy)
-            .any(|(purpose, was)| was && !self.busy_to(*purpose, now))
+            .zip(was_active)
+            .any(|(purpose, was)| was && !self.active_to(*purpose))
         {
             self.stamp(now);
         }
@@ -459,6 +468,12 @@ impl Activity {
 
     fn other_busy(&self) -> bool {
         self.turn || self.tools > 0 || self.background.values().any(|level| *level > 0)
+    }
+
+    /// Whether the session is doing something at `latest`, a start aside. For use after [`Activity::expire`], which
+    /// drops a host's word that has lapsed.
+    fn active_to(&self, purpose: Purpose) -> bool {
+        self.other_busy() || self.fed && self.hosted.active_for(purpose)
     }
 
     fn lease_end(&self) -> Option<Instant> {
@@ -1416,6 +1431,52 @@ mod tests {
         assert_eq!(end.poll(&activity, clock.at(130)), Some(Transition::Idle));
     }
 
+    /// A new host says it is starting, then that it is up: the session is busy until then, and no less quiet after.
+    #[test]
+    fn a_start_is_busy_but_no_activity() {
+        let clock = Clock::new();
+        let starting = State {
+            starting: true,
+            ..State::default()
+        };
+        let from_new_host = |seq, state| {
+            Event::Host(Update {
+                epoch: EPOCH + 1,
+                seq,
+                state,
+            })
+        };
+        let mut moved = Activity::new(clock.at(0));
+        moved.apply(clock.at(10), update(1, State::default()));
+        moved.apply(clock.at(50), Event::Moved);
+        moved.apply(clock.at(51), from_new_host(1, starting));
+        for purpose in Purpose::ALL {
+            assert!(moved.busy_to(purpose, clock.at(52)), "{purpose:?}");
+        }
+        moved.apply(clock.at(55), from_new_host(2, State::default()));
+        assert_eq!(moved.quiet_for(clock.at(100)), Some(Duration::from_secs(100)));
+        // What the session does as it starts still counts, from when it ends.
+        moved.apply(clock.at(110), from_new_host(3, starting));
+        moved.apply(
+            clock.at(112),
+            from_new_host(
+                4,
+                State {
+                    dialog: true,
+                    ..starting
+                },
+            ),
+        );
+        moved.apply(clock.at(115), from_new_host(5, starting));
+        moved.apply(clock.at(118), from_new_host(6, State::default()));
+        assert_eq!(moved.quiet_for(clock.at(120)), Some(Duration::from_secs(5)));
+        // A turn the start interrupts ends there.
+        moved.apply(clock.at(130), from_new_host(7, working()));
+        moved.apply(clock.at(140), from_new_host(8, starting));
+        moved.apply(clock.at(150), from_new_host(9, State::default()));
+        assert_eq!(moved.quiet_for(clock.at(160)), Some(Duration::from_secs(20)));
+    }
+
     #[test]
     fn a_move_keeps_the_last_activity_and_the_error_until_the_new_host_speaks() {
         let clock = Clock::new();
@@ -1697,6 +1758,7 @@ mod tests {
                             tasks: u32::from(random.next(4) == 0),
                             dialog: random.next(6) == 0,
                             ui: random.next(9) == 0,
+                            starting: false,
                             errors: state.errors + u32::from(random.next(12) == 0),
                             errored: false,
                         };

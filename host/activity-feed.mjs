@@ -58,15 +58,14 @@ export function busyState(controller) {
 
 // What waits for the user, in two kinds. `dialog` is a promise waiting on an answer (an extension's or Pi's dialog, or
 // a component an extension shows in the editor's place with ctx.ui.custom, which Pi reports as blocked only if asked
-// to) or a start, which may wait on one in session_start before Pi reports anything: nothing may destroy the session
-// meanwhile. `ui` is chrome: a focused overlay or selector, a terminal another program owns, or focus moved off the
+// to): nothing may destroy the session meanwhile. `ui` is chrome: a focused overlay or selector, a terminal another program owns, or focus moved off the
 // editor. Nap refuses for both (controller.mjs).
 // A replaced editor is neither: an extension that calls setEditorComponent keeps its session, and a move reads the
 // draft through it as through Pi's own (`draft` in controller.mjs).
 export function blockedState(controller, activity) {
   const mode = controller.mode;
   const ui = mode?.ui;
-  const dialog = activity === 'blocked' || controller.renderer === 'starting' || mode?.extensionDialogs?.length > 0;
+  const dialog = activity === 'blocked' || mode?.extensionDialogs?.length > 0;
   // A napped pane has let go of the terminal on purpose, and a waking one has not taken it back yet: its widgets
   // ask for a frame before the terminal starts.
   if (controller.renderer !== 'awake' || controller.settling || !ui) return { dialog, ui: false };
@@ -114,6 +113,9 @@ export class ActivityFeed {
     return {
       ...busyState(controller),
       ...blockedState(controller, activity),
+      // session_start may be waiting on the user before Pi reports anything, so a start keeps the session as a dialog
+      // does. It is apart from `dialog` because it is no activity: a move to a new host starts the session again.
+      starting: controller.renderer === 'starting',
       errors: this.errors,
       errored: activity === 'error',
     };
@@ -123,7 +125,8 @@ export class ActivityFeed {
   sync(heartbeat = false) {
     const state = this.state();
     const last = this.last;
-    const busy = state.turn || state.tools > 0 || state.background > 0 || state.tasks > 0 || state.dialog || state.ui;
+    const { turn, tools, background, tasks, dialog, starting, ui } = state;
+    const busy = turn || tools > 0 || background > 0 || tasks > 0 || dialog || starting || ui;
     if (last && Object.keys(state).every(key => state[key] === last[key]) && !(heartbeat && busy)) return;
     this.last = state;
     this.seq++;
