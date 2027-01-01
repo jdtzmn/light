@@ -65,7 +65,6 @@ impl Broker {
             // A session moved to its own process on purpose stays there, and a dedicated one is not a shard's to move.
             if session.moved.is_some()
                 || session.hibernated()
-                || session.waking.is_some()
                 || !(move_all
                     || session
                         .relocation
@@ -79,9 +78,9 @@ impl Broker {
             request.priority = RELOAD_PRIORITY;
             match self.relocate_session(slot, request) {
                 Ok(()) => {}
-                // Already closing or reopening for an earlier move, which may end on another model: it is asked again
-                // once that move is over (`reload_after_move`).
-                Err(_) if self.sessions[&slot].relocating() => {
+                // Already closing or reopening for an earlier move, which may end on another model, or waking from
+                // hibernation on the model before this one: it is asked again once it is up (`reload_after_move`).
+                Err(_) if self.sessions[&slot].relocating() || self.sessions[&slot].waking.is_some() => {
                     self.sessions.get_mut(&slot).unwrap().reload_again = true
                 }
                 Err(_) => continue,
@@ -92,16 +91,17 @@ impl Broker {
         moving
     }
 
-    /// A move that a reload found already under way is over, and the session is up where it ended: it moves again
-    /// if that is not on the model now configured.
+    /// A move, or a resume from hibernation, that a reload found already under way is over, and the session is up where
+    /// it ended: it moves again if that is not on the model now configured.
     pub(super) fn reload_after_move(&mut self, slot: SessionId) {
         let model = self.host.model;
         let session = &self.sessions[&slot];
         if session.host_model == model || session.moved.is_some() {
             return;
         }
-        let reason = format!("host.model is now {}", model.name());
-        let _ = self.relocate_session(slot, Request::new(RELOAD, Target::Default, reason));
+        let mut request = Request::new(RELOAD, Target::Default, format!("host.model is now {}", model.name()));
+        request.priority = RELOAD_PRIORITY;
+        let _ = self.relocate_session(slot, request);
     }
 
     /// Asks for a session moved to its own process to go back to a shared host once it has been idle for

@@ -128,6 +128,8 @@ impl Broker {
         });
         session.quit = None;
         session.cause = None;
+        // It resumes on the model configured then.
+        session.reload_again = false;
         session.pty_closed = true;
         session.input.clear();
         session.focus_for_pi = None;
@@ -270,6 +272,7 @@ impl Broker {
         hibernated.drawn = false;
         session.hibernated = Some(hibernated);
         session.cause = None;
+        session.reload_again = false;
         session.pty_closed = true;
         session.input.clear();
         session.report.renderer = "hibernated".into();
@@ -326,5 +329,8 @@ impl Broker {
             );
         }
         session.waking = None;
+        if std::mem::take(&mut session.reload_again) {
+            self.reload_after_move(slot);
+        }
     }
 }

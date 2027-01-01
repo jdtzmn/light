@@ -774,8 +774,8 @@ struct Session {
     /// When move-back last asked to take it back to a shared host (policy.rs): it asks again no sooner than its idle
     /// period later, so a move that fails or is withdrawn is not retried at once.
     moved_back_asked: Option<Instant>,
-    /// A reload changed the model while the session was already closing or reopening for an earlier move: once that
-    /// move ends, it is asked to move again, to the model configured then (policy.rs).
+    /// A reload changed the model while the session was already closing or reopening for an earlier move, or waking
+    /// from hibernation: once it is up, it is asked to move again, to the model configured then (policy.rs).
     reload_again: bool,
     /// How many times in a row its host moved it out within `MOVE_BACK_STREAK` of move-back asking it back.
     moved_streak: u32,

@@ -5112,6 +5112,27 @@ fn an_idle_session_hibernates_and_the_first_key_resumes_it(model: &str) {
     assert_eq!(find(&daemon.list(), &id).unwrap()["hostPid"], new_host);
 }
 
+/// A reload to another model while a hibernated session is waking is not lost: once Pi is up, the session moves to the
+/// model the reload set.
+#[test]
+fn a_reload_while_a_hibernated_session_wakes_moves_it_once_it_is_up() {
+    let mut daemon = quick_hibernate("dedicated");
+    let env = json!({"PI_CODING_AGENT_SESSION_DIR": daemon.dir.canonicalize().unwrap(), "STUB_OPEN_DELAY_MS": "2000"});
+    let (mut conn, id, _) = daemon.create(&[], env, 80, 24);
+    conn.input("remember\r");
+    conn.output_until(b"echo:remember");
+    hibernated(&daemon, &id);
+    conn.input("x");
+    // Resumed on a dedicated host, which is not up for another 2 s when the reload comes.
+    grant_of(&mut conn, &id);
+    let reply = daemon.reload("worker", 5, None);
+    until("the move to worker", || model_of(&daemon, &id) == "worker");
+    grant_of(&mut conn, &id);
+    conn.output_until(br#"history ["remember"]"#);
+    // `light reload` says it moves, not that it stays.
+    assert_eq!(reply["moving"], json!({"dedicated": 1}), "{reply}");
+}
+
 /// The unsent draft is saved when the session hibernates and comes back when it resumes.
 #[test]
 fn a_hibernated_sessions_draft_comes_back() {
