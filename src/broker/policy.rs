@@ -1,11 +1,16 @@
 //! Policies that ask for relocations (`Broker::relocate_session`). The mechanism is in `relocation.rs` and
-//! `crate::relocate`; this file only decides which sessions move, and where.
+//! `crate::relocate`; this file only decides which sessions move, and where. A policy that acts on idle sessions
+//! runs from `supervise` each tick, as `hibernate_idle` does, and reads idleness with `idle::Purpose::End` when what
+//! it does ends the host.
 
+use super::hibernation::HIBERNATE;
 use super::*;
 use crate::relocate::{Event, Request, Target};
 
 /// The owner of the moves `light reload` asks for.
 const RELOAD: &str = "reload";
+/// Reload's moves replace a waiting hibernation, which may wait for hours on a session that keeps saying no.
+const RELOAD_PRIORITY: u8 = 1;
 
 /// The owner of the moves that take a session its shared host moved to its own process back to a shared one.
 const MOVE_BACK: &str = "move-back";
@@ -59,6 +64,7 @@ impl Broker {
             let from = session.host_model.name();
             // A session moved to its own process on purpose stays there, and a dedicated one is not a shard's to move.
             if session.moved.is_some()
+                || session.hibernated()
                 || !(move_all
                     || session
                         .relocation
@@ -68,11 +74,13 @@ impl Broker {
                 continue;
             }
             let reason = format!("host.model is now {}", model.name());
-            match self.relocate_session(slot, Request::new(RELOAD, Target::Default, reason)) {
+            let mut request = Request::new(RELOAD, Target::Default, reason);
+            request.priority = RELOAD_PRIORITY;
+            match self.relocate_session(slot, request) {
                 Ok(()) => {}
-                // Already closing or reopening for an earlier move, which may end on another model: it is asked again
-                // once that move is over (`reload_after_move`).
-                Err(_) if self.sessions[&slot].relocating() => {
+                // Already closing or reopening for an earlier move, which may end on another model, or waking from
+                // hibernation on the model before this one: it is asked again once it is up (`reload_after_move`).
+                Err(_) if self.sessions[&slot].relocating() || self.sessions[&slot].waking.is_some() => {
                     self.sessions.get_mut(&slot).unwrap().reload_again = true
                 }
                 Err(_) => continue,
@@ -83,16 +91,17 @@ impl Broker {
         moving
     }
 
-    /// A move that a reload found already under way is over, and the session is up where it ended: it moves again
-    /// if that is not on the model now configured.
+    /// A move, or a resume from hibernation, that a reload found already under way is over, and the session is up where
+    /// it ended: it moves again if that is not on the model now configured.
     pub(super) fn reload_after_move(&mut self, slot: SessionId) {
         let model = self.host.model;
         let session = &self.sessions[&slot];
         if session.host_model == model || session.moved.is_some() {
             return;
         }
-        let reason = format!("host.model is now {}", model.name());
-        let _ = self.relocate_session(slot, Request::new(RELOAD, Target::Default, reason));
+        let mut request = Request::new(RELOAD, Target::Default, format!("host.model is now {}", model.name()));
+        request.priority = RELOAD_PRIORITY;
+        let _ = self.relocate_session(slot, request);
     }
 
     /// Asks for a session moved to its own process to go back to a shared host once it has been idle for
@@ -109,7 +118,12 @@ impl Broker {
         let mut ask = Vec::new();
         let mut withdraw = Vec::new();
         for (&slot, session) in &self.sessions {
-            if session.moved.is_none() || session.host_model != Model::Dedicated {
+            // A hibernated session has no host to move; it resumes where `moved` says (hibernation.rs).
+            if session.moved.is_none()
+                || session.host_model != Model::Dedicated
+                || session.hibernated()
+                || session.waking.is_some()
+            {
                 continue;
             }
             let activity = &session.auto_nap.activity;
@@ -153,6 +167,59 @@ impl Broker {
             request.pacing.deadline = Some(MOVE_BACK_WAIT);
             if self.relocate_session(slot, request).is_ok() {
                 self.sessions.get_mut(&slot).unwrap().moved_back_asked = Some(now);
+            }
+        }
+    }
+}
+
+impl Broker {
+    /// Sessions idle long enough hibernate (src/broker/hibernation.rs): asked to through the relocation engine, so
+    /// the host is asked at an idle point and can refuse. One that is busy again before its host is asked stays.
+    pub(super) fn hibernate_idle(&mut self) {
+        if self.stopping {
+            return;
+        }
+        let now = Instant::now();
+        let thresholds = self.hibernate;
+        let slots: Vec<_> = self.sessions.keys().copied().collect();
+        for slot in slots {
+            let session = &self.sessions[&slot];
+            if session.hibernated()
+                || session.waking.is_some()
+                || session.quit.is_some()
+                || session.moving.is_some()
+                || session.writer.is_none()
+                || session.starting()
+                || session.hibernate_after.is_some_and(|after| now < after)
+            {
+                continue;
+            }
+            let due = self.hibernate_enabled && crate::hibernate::due(&session.auto_nap.activity, now, thresholds);
+            match &session.relocation {
+                Some(relocation) if relocation.owner == HIBERNATE => {
+                    if !due && relocation.pending() {
+                        let why = if self.hibernate_enabled {
+                            "it is busy again"
+                        } else {
+                            "hibernation was turned off"
+                        };
+                        self.drive(slot, Event::Withdraw(HIBERNATE.into(), why.into()));
+                    }
+                }
+                Some(_) => {}
+                None if due => {
+                    let idle = if session.auto_nap.activity.errored() {
+                        thresholds.errored.min(thresholds.idle)
+                    } else {
+                        thresholds.idle
+                    };
+                    let reason = format!("idle for {}", crate::hibernate::slept(idle));
+                    let mut request = Request::new(HIBERNATE, Target::Default, reason);
+                    // Asked again while it says no (a turn, a dialog): not as often as a move someone waits for.
+                    request.pacing.probe_every = Duration::from_secs(30).min(thresholds.idle);
+                    let _ = self.relocate_session(slot, request);
+                }
+                None => {}
             }
         }
     }

@@ -25,7 +25,7 @@ runs without a terminal and stock `pi` can still open the file.
 | `light ls [--json]` | List sessions as a table, or as JSON |
 | `light status SESSION` | Print one session's status as JSON |
 | `light kill SESSION` | Quit a session (forced after 5 s) |
-| `light reload` | Apply changed `host.*` and `nap.*` settings to the running `lightd` ([Reloading](configuration.md#reloading)) |
+| `light reload` | Apply changed `host.*`, `nap.*` and `hibernate.*` settings to the running `lightd` ([Reloading](configuration.md#reloading)) |
 | `light -- [pi args]` | Like `light [pi args]`, but every argument goes to Pi, even `ls` or `--help` |
 
 SESSION is a session's number from `light ls`, its Pi session name (`-n`), its folder name, a prefix of its ID, the
@@ -103,4 +103,28 @@ wakes itself, with the reason, so you can find the extension.
 
 To turn napping off, set `nap.enabled` to `false` (or `LIGHT_NAP_ENABLED=0`). `nap.afterIdleMs` changes the 60 s
 ([settings](configuration.md)).
+
+## Hibernating
+
+A session idle for 8 hours (1 hour if its last turn ended in an error) hibernates: Light quits it through Pi, so its
+file is saved as on exit, and its process memory is freed. The pane keeps the last frame, dimmed, with
+`Hibernated, press any key to resume` on the bottom line, and `light ls` shows it as `hibernated` with no host.
+
+The first key or paste resumes it in the same pane, from its session file, with a one-line notice of how long it
+slept. That key isn't sent to Pi. Focus changes, mouse movement and scrolling, key releases and the terminal's answers
+to queries don't resume it. Text you typed but didn't send is saved when it hibernates and is back in the editor when
+it resumes, including pasted text. Extension state that lives only in memory is lost, as with any restart.
+
+A session doesn't hibernate while the agent is working, a dialog is open or a message is queued. Nor does it while a
+process that one of its tool calls started is still running (a dev server, a build, a subagent), or an extension says
+it is busy: [what counts, and how an extension says so](extensions.md).
+
+If a session can't resume, for example because its folder is gone, the pane says why and the next key tries again.
+`light kill` ends a hibernated session at once.
+
+Hibernation lasts as long as `lightd`: a hibernated session ends when `lightd` stops, and its unsent text is lost with
+it. The session file is intact, so `light -c` or `light --session` opens it again.
+
+To turn hibernating off, set `hibernate.enabled` to `false` (or `LIGHT_HIBERNATE_ENABLED=0`)
+([settings](configuration.md)). Sessions that have already hibernated stay so until a key resumes them.
 

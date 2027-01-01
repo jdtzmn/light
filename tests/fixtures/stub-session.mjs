@@ -99,6 +99,13 @@ parentPort.on('message', message => {
     });
   if (op === 'status' && process.env.STUB_STATUS_DELAY_MS) setTimeout(reply, Number(process.env.STUB_STATUS_DELAY_MS));
   else reply();
+  // As Pi's host does when it quits to hibernate: its draft and last frame, for lightd.
+  if (answer.committed && request.hibernate)
+    fs.writeFileSync(
+      request.hibernate,
+      JSON.stringify({ draft: state.draft ?? '', frame: ['stub frame', `saved ${state.draft ?? ''}`] }),
+      { mode: 0o600 },
+    );
   if (answer.committed) parentPort.postMessage({ type: 'relocated', resume: answer.resume });
   if ((op === 'quit' && !process.env.STUB_IGNORE_QUIT) || answer.committed)
     setTimeout(() => process.exit(0), Number(process.env.STUB_QUIT_DELAY_MS ?? 0));
@@ -121,6 +128,10 @@ const loads = process.env.STUB_PROGRESS?.split(',') ?? [];
 for (const [i, name] of loads.entries()) parentPort.postMessage({ type: 'progress', index: i + 1, name });
 if (!loads.length) say(`ready ${size()} argv=${JSON.stringify(argv)}`);
 if (process.env.LIGHT_HOST_NOTICE) say(`notice ${process.env.LIGHT_HOST_NOTICE}`);
+if (process.env.LIGHT_DRAFT_FILE && fs.existsSync(process.env.LIGHT_DRAFT_FILE)) {
+  say(`draft ${JSON.parse(fs.readFileSync(process.env.LIGHT_DRAFT_FILE, 'utf8')).draft}`);
+  fs.unlinkSync(process.env.LIGHT_DRAFT_FILE);
+}
 if (flag !== -1 && fs.existsSync(`${transcript}.crash`)) {
   fs.unlinkSync(`${transcript}.crash`);
   setTimeout(() => process.exit(2), 200);
@@ -137,6 +148,7 @@ process.stdin.on('data', chunk => {
       continue;
     }
     const [command, arg, reason] = line.split(' ');
+    const entered = line;
     line = '';
     if (command === 'exit') {
       if (process.env.STUB_END_REASON) parentPort.postMessage({ type: 'end', reason: process.env.STUB_END_REASON });
@@ -159,6 +171,7 @@ process.stdin.on('data', chunk => {
       );
       say(`env ${JSON.stringify({ env, cwd: process.cwd() })}`);
     } else if (command === 'working') state.working = true;
+    else if (command === 'draft') state.draft = entered.slice('draft '.length);
     else if (command === 'done') state.working = false;
     else if (command === 'draw') setTimeout(() => say('[draw]'), Number(arg));
     else if (command === 'selfwake')

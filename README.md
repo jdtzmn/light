@@ -32,6 +32,7 @@ proportional set size plus swap, which counts shared pages once. [Method and mac
 - **Sessions stay separate.** Each session has its own extension modules, environment, working directory and stdio,
   even when it shares a process.
 - **Napping.** Sessions with nothing to draw stop rendering to save memory, and keep their last frame on screen.
+- **Hibernating.** Sessions idle for hours free their memory and come back, with any unsent text, at the first key.
 - **Protects its neighbours.** A session whose extension keeps freezing the others moves to its own process, and
   `light kill` can stop a stuck session without touching the rest.
 - **Comes back after a restart.** In a terminal with program resume, such as Rex, each pane reopens its session
@@ -131,6 +132,7 @@ variables override both:
 | `host.model` | `shared` | `shared` runs many sessions per Node process; `dedicated` runs one Pi process per session |
 | `host.sessionsPerShard` | 10 | Sessions per shared Node process |
 | `nap.enabled` | `true` | Stop rendering sessions with nothing to draw |
+| `hibernate.enabled` | `true` | End sessions idle for hours and reopen them at the first key |
 
 `light reload` applies changes to a running `lightd`. Every key and environment variable is in
 [Configuration](docs/configuration.md).
@@ -155,7 +157,7 @@ every extension.
 
 ## Documentation
 
-- [Using Light](docs/usage.md): sessions, commands, resuming after a terminal restart, napping
+- [Using Light](docs/usage.md): sessions, commands, resuming after a terminal restart, napping, hibernating
 - [Configuration](docs/configuration.md): every setting, `light reload`, environment variables
 - [Host models](docs/host-models.md): shared and dedicated, their trade-offs, and how memory is measured
 - [For extension authors](docs/extensions.md): keeping a session's process while your extension works in the background

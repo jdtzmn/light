@@ -80,6 +80,7 @@ export default async function setup(als) {
       state.endReason = reason;
     };
     if (state.notice) state.controller.notices.push(state.notice);
+    state.controller.draftFile = state.draft || undefined;
     live.add(state);
     setupCli();
     process.env.OSC7577_TOKEN = PLACEHOLDER_TOKEN;

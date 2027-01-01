@@ -85,6 +85,13 @@ const SETTINGS: &[Setting] = &[
         kind: Kind::Count,
         daemon: true,
     },
+    Setting {
+        section: "hibernate",
+        key: "enabled",
+        var: "LIGHT_HIBERNATE_ENABLED",
+        kind: Kind::Flag,
+        daemon: true,
+    },
 ];
 
 /// When lightd naps a session: the resolved `nap.*` settings.
@@ -94,7 +101,7 @@ pub struct NapSettings {
     pub after_idle_ms: u64,
 }
 
-/// What lightd and its hosts are started with: the resolved `host.*` and `nap.*` settings.
+/// What lightd and its hosts are started with: the resolved `host.*`, `nap.*` and `hibernate.*` settings.
 #[derive(Debug, PartialEq)]
 pub struct DaemonSettings {
     pub model: String,
@@ -102,6 +109,8 @@ pub struct DaemonSettings {
     /// None leaves the host's own default.
     pub worker_heap_mb: Option<u64>,
     pub nap: NapSettings,
+    /// Whether lightd hibernates sessions idle for hours (`hibernate.enabled`).
+    pub hibernate: bool,
 }
 
 #[derive(Debug, Default)]
@@ -174,9 +183,12 @@ impl Config {
                 })
                 .transpose()
         };
-        let enabled = value("nap", "enabled")
-            .map(|(setting, text)| parse_flag(&text).ok_or_else(|| invalid(setting)))
-            .transpose()?;
+        let flag = |section: &str, key: &str| {
+            value(section, key)
+                .map(|(setting, text)| parse_flag(&text).ok_or_else(|| invalid(setting)))
+                .transpose()
+        };
+        let enabled = flag("nap", "enabled")?;
         Ok(DaemonSettings {
             sessions_per_host: count("host", "sessionsPerShard")?.unwrap_or(default_sessions_per_host(&model) as u64),
             worker_heap_mb: count("host", "workerHeapMb")?,
@@ -184,6 +196,7 @@ impl Config {
                 enabled: enabled.unwrap_or(true),
                 after_idle_ms: count("nap", "afterIdleMs")?.unwrap_or(NAP_AFTER_IDLE_MS),
             },
+            hibernate: flag("hibernate", "enabled")?.unwrap_or(true),
             model,
         })
     }
@@ -326,6 +339,26 @@ mod tests {
     }
 
     #[test]
+    fn user_file_turns_hibernation_off() {
+        let config = files(r#"{"hibernate":{"enabled":false}}"#, "{}").unwrap();
+        assert_eq!(config.vars["LIGHT_HIBERNATE_ENABLED"], "false");
+        assert!(config.warnings.is_empty());
+        assert!(!config.daemon().unwrap().hibernate);
+        let config = files("{}", r#"{"hibernate":{"enabled":false}}"#).unwrap();
+        assert!(
+            config.vars.is_empty(),
+            "a project file cannot turn it off for every project"
+        );
+        assert!(config.daemon().unwrap().hibernate);
+        assert!(
+            files(r#"{"hibernate":{"enabled":"no"}}"#, "{}")
+                .unwrap_err()
+                .to_string()
+                .contains("hibernate.enabled must be true or false")
+        );
+    }
+
+    #[test]
     fn project_file_cannot_set_the_nap_settings() {
         let config = files("{}", r#"{"nap":{"enabled":false,"afterIdleMs":1}}"#).unwrap();
         assert!(config.vars.is_empty());
@@ -352,7 +385,8 @@ mod tests {
                 nap: NapSettings {
                     enabled: true,
                     after_idle_ms: 60_000
-                }
+                },
+                hibernate: true,
             }
         );
         let config = files("{}", "{}").unwrap();
@@ -365,7 +399,8 @@ mod tests {
                 nap: NapSettings {
                     enabled: true,
                     after_idle_ms: 60_000
-                }
+                },
+                hibernate: true,
             }
         );
     }
@@ -401,7 +436,7 @@ mod tests {
             config
                 .warnings
                 .iter()
-                .any(|w| w.contains("unknown key sleep is ignored; valid keys: host, nap"))
+                .any(|w| w.contains("unknown key sleep is ignored; valid keys: host, nap, hibernate"))
         );
     }
 
