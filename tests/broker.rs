@@ -1323,7 +1323,9 @@ fn create_reports_startup_progress_to_a_client_that_asks(model: &str) {
         "{steps:?}"
     );
     conn.input("hi\r");
-    conn.output_until(b"echo:hi");
+    // Any output before this could have overtaken the loads.
+    let first = conn.output_until(b"echo:hi");
+    assert!(first.starts_with(b"echo:hi"), "{:?}", String::from_utf8_lossy(&first));
     // Pi has drawn: a later load (a /reload, say) is no start, and output_until takes only output.
     conn.input("late\r");
     conn.input("again\r");

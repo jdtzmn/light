@@ -108,10 +108,11 @@ const server = net.createServer(socket => {
       socket.on('close', () => setTimeout(() => process.exit(0), Number(process.env.STUB_QUIT_DELAY_MS ?? 0)));
   });
 });
-// Like Pi's host, which waits for lightd's events stream before it loads Pi, say ready once it is open.
+// Like Pi's host, which waits for lightd's events stream before it loads Pi, say ready once it is open. Never after
+// STUB_PROGRESS's loads: they go through the socket and this through the terminal, so lightd could read this first.
 let announced = false;
 const announce = () => {
-  if (announced || events.size === 0) return;
+  if (announced || events.size === 0 || process.env.STUB_PROGRESS) return;
   announced = true;
   say(`ready ${size()} argv=${JSON.stringify(argv)}`);
   if (process.env.LIGHT_HOST_NOTICE) say(`notice ${process.env.LIGHT_HOST_NOTICE}`);
@@ -129,7 +130,7 @@ server.listen(control, async () => {
   }
   if (flag !== -1 && (await claim(transcript, true))) process.exit(0);
   process.stdin.setRawMode(true);
-  if (!process.env.STUB_PROGRESS) announce();
+  announce();
   // `FILE.crash` makes the open print and then end without ever being up, as a host that fails late does.
   if (flag !== -1 && fs.existsSync(`${transcript}.crash`)) {
     fs.unlinkSync(`${transcript}.crash`);
