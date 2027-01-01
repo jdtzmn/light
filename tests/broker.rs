@@ -2812,6 +2812,56 @@ fn a_session_moved_out_again_waits_longer_to_move_back() {
     assert_eq!(model_of(&daemon, &id), "shared");
 }
 
+/// A session its shared host keeps moving out does not start its idle time over each time: it hibernates when it has
+/// been idle long enough since the last input.
+#[test]
+fn a_session_moved_out_again_and_again_still_hibernates_on_time() {
+    let daemon = Daemon::start_with(
+        "shared",
+        &[
+            ("LIGHT_TEST_MOVE_BACK_IDLE_MS", "1000"),
+            ("LIGHT_HIBERNATE_IDLE_MS", "6000"),
+        ],
+    );
+    let mut env = sessions_env(&daemon);
+    env["STUB_EVICT_MS"] = json!("300");
+    let (mut conn, id, _) = daemon.create(&[], env, 80, 24);
+    conn.input("remember\r");
+    conn.output_until(b"echo:remember");
+    // Out, back and out again, with no input.
+    grant_of(&mut conn, &id);
+    assert_eq!(model_of(&daemon, &id), "dedicated");
+    grant_of(&mut conn, &id);
+    grant_of(&mut conn, &id);
+    let moved_out = Instant::now();
+    assert_eq!(model_of(&daemon, &id), "dedicated");
+    hibernated(&daemon, &id);
+    let since = moved_out.elapsed();
+    assert!(
+        since < Duration::from_millis(7000),
+        "its idle time started over when it was moved out: hibernated {since:?} later"
+    );
+}
+
+/// A session idle for longer than the move-back period when its shared host moves it out still spends that period in
+/// its own process.
+#[test]
+fn a_long_idle_session_moved_out_waits_the_full_period_to_move_back() {
+    let daemon = Daemon::start_with("shared", &[("LIGHT_TEST_MOVE_BACK_IDLE_MS", "3000")]);
+    let mut env = sessions_env(&daemon);
+    env["STUB_EVICT_MS"] = json!("4000");
+    let (mut conn, id, shard) = daemon.create(&[], env, 80, 24);
+    conn.input("remember\r");
+    conn.output_until(b"echo:remember");
+    let own = grant_of(&mut conn, &id);
+    let moved_out = Instant::now();
+    assert_ne!(own, shard);
+    let back = grant_of(&mut conn, &id);
+    let stayed = moved_out.elapsed();
+    assert_ne!(back, own);
+    assert!(stayed >= Duration::from_millis(2500), "it went back after {stayed:?}");
+}
+
 /// A moved session someone keeps typing into is not idle, so it stays in its own process; it moves back once quiet.
 #[test]
 fn a_moved_session_in_use_stays_in_its_own_process() {

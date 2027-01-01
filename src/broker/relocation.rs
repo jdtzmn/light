@@ -460,7 +460,7 @@ impl Broker {
                     hibernated.resumed = Some(Instant::now());
                     session.waking = Some(hibernated);
                 }
-                self.rehost(slot, control, term, model);
+                self.rehost(slot, control, term, model, false);
                 if let Some(old) = old {
                     self.vacate(old);
                 }

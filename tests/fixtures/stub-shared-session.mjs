@@ -41,6 +41,17 @@ export default function setup() {
         verdicts.set(serial, resolve);
         session.claim({ serial, file, attach, keep });
       });
+    // STUB_EVICT_MS: moves out by itself that long after it has history in this host, as one that keeps freezing its
+    // shared host does. No input is behind it, so the session stays as idle as it was. It feeds its activity as Pi's
+    // hosts do: lightd would read the output of one that does not, the host's own notice of the move included.
+    let evicting;
+    const evictLater = () => {
+      const ms = process.env.STUB_EVICT_MS;
+      if (!ms || evicting || !fs.existsSync(transcript)) return;
+      const idle = { turn: false, tools: 0, background: 0, tasks: 0, dialog: false, starting: false, ui: false };
+      session.activity({ v: 1, epoch: Date.now(), seq: 1, ...idle, errors: 0, errored: false });
+      evicting = setTimeout(() => session.move('light moved this session to its own process: again'), Number(ms));
+    };
     const start = async () => {
       if (flag !== -1 && (await claim(transcript, true))) process.exit(0);
       // STUB_PROGRESS=a,b reports those extension loads and then writes nothing until input; input `late`
@@ -60,6 +71,7 @@ export default function setup() {
       }
       if (fs.existsSync(transcript))
         say(`history ${JSON.stringify(fs.readFileSync(transcript, 'utf8').split('\n').filter(Boolean))}`);
+      evictLater();
     };
     void start();
 
@@ -134,6 +146,7 @@ export default function setup() {
           const text = `${command}${arg === undefined ? '' : ` ${arg}`}`;
           fs.appendFileSync(transcript, `${text}\n`);
           say(`echo:${text}`);
+          evictLater();
         }
       }
     });

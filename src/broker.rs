@@ -774,6 +774,9 @@ struct Session {
     /// When move-back last asked to take it back to a shared host (policy.rs): it asks again no sooner than its idle
     /// period later, so a move that fails or is withdrawn is not retried at once.
     moved_back_asked: Option<Instant>,
+    /// When its shared host last moved it out. It keeps its idle time through that, so move-back counts from here too, or
+    /// a session idle for long would go straight back.
+    evicted_at: Option<Instant>,
     /// A reload changed the model while the session was already closing or reopening for an earlier move, or waking
     /// from hibernation: once it is up, it is asked to move again, to the model configured then (policy.rs).
     reload_again: bool,
@@ -1712,6 +1715,7 @@ impl Broker {
                 moving: None,
                 moved: None,
                 moved_back_asked: None,
+                evicted_at: None,
                 reload_again: false,
                 moved_streak: 0,
                 relocation: None,
@@ -2896,9 +2900,10 @@ impl Broker {
                     } else {
                         1
                     };
+                    session.evicted_at = Some(Instant::now());
                 }
                 session.moved = (!restart).then_some(message);
-                self.rehost(slot, control, term, model);
+                self.rehost(slot, control, term, model, !restart);
                 self.vacate(shard);
                 true
             }
@@ -2917,8 +2922,8 @@ impl Broker {
     }
 
     /// Points a session at a new host, dropping what the old one left, and gives its writer a new grant: the new host
-    /// draws the session from a clean screen under a new epoch.
-    fn rehost(&mut self, slot: SessionId, control: Control, term: Term, model: Model) {
+    /// draws the session from a clean screen under a new epoch. `evicted` when its shared host moved it out.
+    fn rehost(&mut self, slot: SessionId, control: Control, term: Term, model: Model, evicted: bool) {
         let session = self.sessions.get_mut(&slot).unwrap();
         session.control = control;
         session.term = term;
@@ -2950,9 +2955,10 @@ impl Broker {
             busy: None,
             resume: None,
         };
-        // The new host may be one that does not say what the session does. A move keeps the session's last activity;
-        // a host that died starts the quiet period over.
-        if moving {
+        // The new host may be one that does not say what the session does. A move keeps the session's last activity,
+        // also when its shared host asked for it: a session moved out again and again still hibernates on time, and a
+        // turn the move cut off ends now. A host that died starts the quiet period over.
+        if moving || evicted {
             session.auto_nap.moved(Instant::now());
         } else {
             session.auto_nap.restarted(Instant::now());
@@ -3094,7 +3100,7 @@ impl Broker {
                     .remove(hibernation::DRAFT);
             }
             // Relaunched with the settings now in force, not those of the host that died.
-            self.rehost(slot, control, term, self.host.model);
+            self.rehost(slot, control, term, self.host.model, false);
             eprintln!(
                 "lightd: {} restarted: its host exited with status {code}",
                 self.sessions[&slot].label()
