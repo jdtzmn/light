@@ -15,17 +15,20 @@ export default class CountSubmits extends WrapPatch {
   }
 
   // The context is the session's HostController; submitStarted() returns what to call once the call has reached the
-  // agent or failed.
+  // agent or failed, and leaveTool() what to call once this function is done.
   wrap(submit, controller) {
     // Named, and with no finally block: a shared host's cut-off may drop this frame (host/shared-host.mjs), the
     // session being ended by it.
     return function lightSubmit(...args) {
       const done = controller.submitStarted();
+      const back = controller.leaveTool();
       try {
         const result = submit.apply(this, args);
+        back();
         Promise.resolve(result).then(done, done);
         return result;
       } catch (error) {
+        back();
         done();
         throw error;
       }

@@ -45,7 +45,8 @@ your configuration. (`lightd` doesn't report `host.workerHeapMb` or the `nap.*` 
 - New sessions are placed with the new `host.model` and `host.sessionsPerShard`, and new shards start with the new
   `host.workerHeapMb`.
 - A running session on a host of the old model moves to the new one at its next idle point, and nothing is moved that
-  is not idle: no turn, tool, retry or compaction running, no message queued, no overlay open, no unsent text in the editor. `lightd` asks each
+  is not idle: no turn, tool, retry or compaction running, no message queued, no overlay open, no unsent text in the editor, no
+  [background work](extensions.md) running. `lightd` asks each
   such session every second, two at a time, and a session that is busy is asked again later. To move it, `lightd`
   quits the session through Pi, so it saves as it would on exit, and reopens it from its session file on a host of the
   new model, in the same terminal. You see the screen redraw once and a one-line notice, and your chat history is there

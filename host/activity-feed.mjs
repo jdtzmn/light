@@ -3,19 +3,23 @@
 // Terminal output cannot tell a working session from one whose extension rewrites its status text every second, so
 // the host says. Each time the state changes it sends one numbered snapshot:
 //
-//   {"activity": {v: 1, epoch, seq, turn, tools, background, dialog, ui, errors, errored}}
+//   {"activity": {v: 1, epoch, seq, turn, tools, background, tasks, dialog, ui, errors, errored}}
 //
 // - `epoch` names this host process and `seq` counts its snapshots from 1, so lightd sees a snapshot it missed (a jump)
 //   or that came late, and asks for the state again: `status` carries the latest as `feed`.
 // - `turn` is the agent mid-turn (streaming, compacting, retrying or a message queued), `tools` the tool calls
-//   running, `background` the commands the user started and Pi still runs, `dialog` a promise waiting for the
-//   user's answer (nothing may destroy the session meanwhile), `ui` chrome that has the terminal or focus (a focused
-//   overlay or selector, another program's terminal, focus off the editor; nap refuses, a move may not care), `errors` how many times the session's own status went to error (a rise is
-//   an error; an extension's error notice is not one), `errored` whether it is in that error now.
+//   running, `background` the commands the user started and Pi still runs, `tasks` what else runs that ending the host
+//   would lose: processes a tool call left running, and what extensions say (host/background-work.mjs), `dialog` a
+//   promise waiting for the user's answer, or a start that may be waiting on one (nothing may destroy the session
+//   meanwhile), `ui` chrome that has the terminal or focus (a focused overlay or selector, another program's
+//   terminal, focus off the editor; nap refuses, a move may not care), `errors` how many times the session's own
+//   status went to error (a rise is an error; an extension's error notice is not one), `errored` whether it is in
+//   that error now.
 // - Snapshots are whole, so one that is lost is repaired by the next. A host that sends none (one from before this)
 //   is read by its output instead; lightd never takes silence for idle.
 //
 // The host's own nap refusal (controller.busy()) stays as a second guard.
+
 export const FEED_VERSION = 1;
 
 // How often a host that is busy repeats its state with a new number, so lightd can tell a session still busy from a
@@ -46,18 +50,22 @@ export function busyState(controller) {
     tools: controller.toolsRunning,
     // The command the user started and Pi still runs.
     background: session?.isBashRunning ? 1 : 0,
+    // Not the agent's turn, so no reason to stay awake, but ending the host would lose it. Told once no tool call runs:
+    // until then the session is busy anyway, and every command the agent runs would send a snapshot for its process.
+    tasks: controller.toolsRunning > 0 ? 0 : controller.work.running,
   };
 }
 
-// What waits for the user, in two kinds. `dialog` is a promise waiting on an answer (an extension's or Pi's dialog,
-// including one in session_start): nothing may destroy the session meanwhile. `ui` is chrome: a focused overlay or
-// selector, a terminal another program owns, or focus moved off the editor. Nap refuses for both (controller.mjs).
+// What waits for the user, in two kinds. `dialog` is a promise waiting on an answer (an extension's or Pi's dialog, or
+// a component an extension shows in the editor's place with ctx.ui.custom, which Pi reports as blocked only if asked
+// to): nothing may destroy the session meanwhile. `ui` is chrome: a focused overlay or selector, a terminal another program owns, or focus moved off the
+// editor. Nap refuses for both (controller.mjs).
 // A replaced editor is neither: an extension that calls setEditorComponent keeps its session, and a move reads the
 // draft through it as through Pi's own (`draft` in controller.mjs).
 export function blockedState(controller, activity) {
   const mode = controller.mode;
   const ui = mode?.ui;
-  const dialog = activity === 'blocked';
+  const dialog = activity === 'blocked' || mode?.extensionDialogs?.length > 0;
   // A napped pane has let go of the terminal on purpose, and a waking one has not taken it back yet: its widgets
   // ask for a frame before the terminal starts.
   if (controller.renderer !== 'awake' || controller.settling || !ui) return { dialog, ui: false };
@@ -96,7 +104,7 @@ export class ActivityFeed {
   state() {
     const controller = this.controller;
     const mode = controller.mode;
-    controller.watchSubmits(mode?.session);
+    controller.watchSession(mode?.session);
     const activity = controller.programActivity().activity;
     // A dialog over an errored session is not a new error when it closes, so only a settled status ends one.
     if (activity === 'error' && !this.inError) this.errors++;
@@ -105,6 +113,9 @@ export class ActivityFeed {
     return {
       ...busyState(controller),
       ...blockedState(controller, activity),
+      // session_start may be waiting on the user before Pi reports anything, so a start keeps the session as a dialog
+      // does. It is apart from `dialog` because it is no activity: a move to a new host starts the session again.
+      starting: controller.renderer === 'starting',
       errors: this.errors,
       errored: activity === 'error',
     };
@@ -112,11 +123,10 @@ export class ActivityFeed {
 
   // Sends a snapshot if the state changed since the last one; `heartbeat` sends one anyway while something runs.
   sync(heartbeat = false) {
-    // A starting session has no turn to report, and the start's own progress lines are the stream's business.
-    if (this.controller.renderer === 'starting') return;
     const state = this.state();
     const last = this.last;
-    const busy = state.turn || state.tools > 0 || state.background > 0 || state.dialog || state.ui;
+    const { turn, tools, background, tasks, dialog, starting, ui } = state;
+    const busy = turn || tools > 0 || background > 0 || tasks > 0 || dialog || starting || ui;
     if (last && Object.keys(state).every(key => state[key] === last[key]) && !(heartbeat && busy)) return;
     this.last = state;
     this.seq++;
@@ -142,7 +152,6 @@ export class ActivityFeed {
   // The current state, sent first if it has changed unseen.
   current() {
     this.sync();
-    // Nothing yet while the session starts.
     return this.last && this.snapshot();
   }
 }

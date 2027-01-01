@@ -18,7 +18,8 @@ function stub(extra = {}) {
     programActivity() {
       return { activity: this.status };
     },
-    watchSubmits() {},
+    watchSession() {},
+    work: { running: 0 },
     activity: snapshot => sent.push(snapshot),
     ...extra,
   };
@@ -149,5 +150,26 @@ test('agent_settled clears counts whose end was missed', () => {
   Object.assign(controller, { toolsRunning: 2, awaitingModel: true, compacting: true, agentRunning: true });
   assert.equal(busyState(controller).turn, true);
   settled(controller);
-  assert.deepEqual(busyState(controller), { turn: false, tools: 0, background: 0 });
+  assert.deepEqual(busyState(controller), { turn: false, tools: 0, background: 0, tasks: 0 });
+});
+
+test('a start is said until it ends, since session_start may be waiting on a dialog, but is not one', () => {
+  const { controller, sent } = stub();
+  controller.renderer = 'starting';
+  const feed = new ActivityFeed(controller);
+  feed.sync();
+  assert.deepEqual([sent.at(-1).starting, sent.at(-1).dialog], [true, false], 'a starting host speaks');
+  feed.sync(true);
+  assert.equal(sent.length, 2, 'and repeats it');
+  controller.renderer = 'awake';
+  feed.sync();
+  assert.equal(sent.at(-1).starting, false, 'and ready() ends it');
+});
+
+test("an extension's component in the editor's place is a dialog, blocked or not", () => {
+  const { controller } = stub();
+  controller.mode.extensionDialogs = [];
+  assert.equal(blockedState(controller, 'idle').dialog, false);
+  controller.mode.extensionDialogs.push({ component: {}, blocked: false });
+  assert.equal(blockedState(controller, 'idle').dialog, true);
 });

@@ -158,6 +158,7 @@ every extension.
 - [Using Light](docs/usage.md): sessions, commands, resuming after a terminal restart, napping
 - [Configuration](docs/configuration.md): every setting, `light reload`, environment variables
 - [Host models](docs/host-models.md): shared and dedicated, their trade-offs, and how memory is measured
+- [For extension authors](docs/extensions.md): keeping a session's process while your extension works in the background
 - [Troubleshooting](docs/troubleshooting.md): slow or stuck sessions and error messages
 - [Upgrading](docs/upgrading.md): upgrading with sessions open
 - [Contributing](CONTRIBUTING.md): building, tests, and upgrading Pi

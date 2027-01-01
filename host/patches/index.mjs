@@ -24,6 +24,7 @@ import HoldPersist from './hold-persist.mjs';
 import KeepLaunchNotices from './keep-launch-notices.mjs';
 import KittyProtocolActive from './kitty-protocol-active.mjs';
 import LoadExtensionModule from './load-extension-module.mjs';
+import MarkToolCalls from './mark-tool-calls.mjs';
 import MountWatchesRenderer from './mount-watches-renderer.mjs';
 import NoPersistAfterEnd from './no-persist-after-end.mjs';
 import NoSuspend from './no-suspend.mjs';
@@ -80,6 +81,7 @@ export const PATCHES = Object.freeze({
   keepLaunchNotices: new KeepLaunchNotices(),
   countAgentEvents: new CountAgentEvents(),
   countSubmits: new CountSubmits(),
+  markToolCalls: new MarkToolCalls(),
   watchQuit: new WatchQuit(),
   releaseDispose: new ReleaseDispose(),
   rebuildChat: new RebuildChat(),
