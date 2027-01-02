@@ -2966,13 +2966,14 @@ fn recycling_merges_a_shard_with_few_sessions_into_one_with_room() {
 /// A new session goes to the shard that the sessions of a small one are joining, not to the small one.
 #[test]
 fn recycling_keeps_new_sessions_off_a_shard_being_merged_away() {
-    let daemon = recycling("3", "1500", &[]);
-    let mut sessions: Vec<_> = (0..6).map(|n| remembered(&daemon, &format!("s{n}"))).collect();
-    let (small, big) = (sessions[0].2, sessions[3].2);
+    let daemon = recycling("4", "1500", &[]);
+    let mut sessions: Vec<_> = (0..8).map(|n| remembered(&daemon, &format!("s{n}"))).collect();
+    let (small, big) = (sessions[0].2, sessions[4].2);
     assert_ne!(small, big);
     // The one left in the first shard is in a turn, so it is not moved yet.
     sessions[0].0.input("working\r");
-    for n in [1, 2, 5] {
+    // The other keeps three, so it is never the one with few to merge away.
+    for n in [1, 2, 3, 7] {
         sessions[n].0.input("exit 0\r");
         assert_eq!(sessions[n].0.next_control(), json!({"op":"exit", "code":0}));
     }
