@@ -1,8 +1,10 @@
 pub mod broker;
 pub mod config;
 pub mod daemons;
+pub mod footprint;
 pub mod idle;
 pub mod install;
+pub mod recycle;
 pub mod relocate;
 pub mod wire;
 
