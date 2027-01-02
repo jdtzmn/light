@@ -6,6 +6,8 @@ use crate::relocate::{Event, Request, Target};
 
 /// The owner of the moves `light reload` asks for.
 const RELOAD: &str = "reload";
+/// Reload's moves replace one that another policy has waiting, which goes where the old settings said.
+const RELOAD_PRIORITY: u8 = 1;
 
 /// The owner of the moves that take a session its shared host moved to its own process back to a shared one.
 const MOVE_BACK: &str = "move-back";
@@ -68,7 +70,9 @@ impl Broker {
                 continue;
             }
             let reason = format!("host.model is now {}", model.name());
-            match self.relocate_session(slot, Request::new(RELOAD, Target::Default, reason)) {
+            let mut request = Request::new(RELOAD, Target::Default, reason);
+            request.priority = RELOAD_PRIORITY;
+            match self.relocate_session(slot, request) {
                 Ok(()) => {}
                 // Already closing or reopening for an earlier move, which may end on another model: it is asked again
                 // once that move is over (`reload_after_move`).
@@ -92,7 +96,9 @@ impl Broker {
             return;
         }
         let reason = format!("host.model is now {}", model.name());
-        let _ = self.relocate_session(slot, Request::new(RELOAD, Target::Default, reason));
+        let mut request = Request::new(RELOAD, Target::Default, reason);
+        request.priority = RELOAD_PRIORITY;
+        let _ = self.relocate_session(slot, request);
     }
 
     /// Asks for a session moved to its own process to go back to a shared host once it has been idle for

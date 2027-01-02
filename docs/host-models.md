@@ -61,3 +61,7 @@ The chart comes from the latest run of the [Benchmark workflow](../.github/workf
 the method and how to run it yourself, including with your own extensions. Startup time, memory kept after sessions
 close, and typing latency are in the latest local [report](benchmarks/), with each gate from the
 [server plan](plans/pi-server-plan-2026-12-02.md) marked.
+
+A shard grows as its sessions work, and gives most of that back only when its process exits. So `lightd` moves the
+sessions off one that has grown too large, or has few left, as each goes idle, and lets it exit
+([when](troubleshooting.md#what-light-does-on-its-own)).

@@ -27,6 +27,13 @@ the other sessions (a loop inside Light's own code, say), it leaves the session 
 - **A host that holds too much memory retires.** A shared host keeps whatever a closed session's extensions leave
   reachable, and `lightd-<release>.log` names each closed session it still holds. Once it holds enough of them, or
   has closed 80 sessions, new sessions start in another host and the old one exits after its last session.
+- **A shared host that has grown, or has few sessions, is emptied.** A host gives most of its memory back only when it
+  exits, so Light empties one that for 10 minutes has been over 1 GiB or over three times its fresh size, one that holds
+  only one or two sessions while other hosts have room for them, and one that has retired (above). Each of its sessions
+  moves once it has been idle for 10 minutes, one at a time, and the host exits after the last. A session resumes from its
+  file in the same terminal, with a notice. One with an unsent draft, a running turn, or [work left
+  running](extensions.md) stays until that is done. `lightd-<release>.log` names each host emptied for its size and each
+  session moved.
 
 ## `too many open files; close some sessions`
 

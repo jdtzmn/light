@@ -115,7 +115,11 @@ export default function setup() {
         } else if (command === 'restart') session.restart(`light restarted this session: ${arg}`);
         else if (command === 'working') state.working = true;
         else if (command === 'done') state.working = false;
-        else if (command === 'restart-exit') {
+        else if (command === 'hold') {
+          // Holds `arg` MiB more in the host process until it exits, as what its sessions leave behind does.
+          globalThis.held = [...(globalThis.held ?? []), Buffer.alloc(Number(arg) * 2 ** 20, 1)];
+          say('holding');
+        } else if (command === 'restart-exit') {
           session.restart('light restarted this session: leaving');
           process.exit(Number(arg));
         } else if (command === 'flood') say(`${'x'.repeat(Number(arg))}<flood-end>`);
