@@ -172,6 +172,18 @@ impl Recycler {
             .map(|shard| shard.id)
     }
 
+    /// An empty shard no longer needed: it was started for sessions that were to move and closed instead, and the
+    /// shards in use have room for the next one.
+    pub fn surplus(&self, shards: &[Shard]) -> Option<u64> {
+        let in_use = |shard: &&Shard| !shard.sessions.is_empty();
+        if shards.iter().filter(in_use).any(|shard| self.draining(shard)) {
+            return None;
+        }
+        let room = shards.iter().filter(in_use).any(|shard| shard.room > 0);
+        let empty = shards.iter().find(|shard| shard.sessions.is_empty() && !shard.retiring);
+        empty.filter(|_| room).map(|shard| shard.id)
+    }
+
     /// The shards a session of `from` may move to.
     fn receivers<'a>(&self, from: u64, shards: &'a [Shard]) -> impl Iterator<Item = &'a Shard> {
         shards.iter().filter(move |shard| {
@@ -496,6 +508,20 @@ mod tests {
         let mut shards = shards.to_vec();
         shards.push(shard(4, [], 100));
         assert_eq!(recycler.route(9, &shards), Some(4));
+    }
+
+    #[test]
+    fn an_empty_shard_is_surplus_once_nothing_is_to_move_and_the_others_have_room() {
+        let recycler = Recycler::default();
+        let (empty, full, roomy) = (shard(1, [], 100), shard(2, 0..10, 500), shard(3, 20..25, 400));
+        let mut emptying = shard(4, 30..32, 2000);
+        emptying.retiring = true;
+        // The only shard, or the only one with room, is the spare.
+        assert_eq!(recycler.surplus(std::slice::from_ref(&empty)), None);
+        assert_eq!(recycler.surplus(&[empty.clone(), full.clone()]), None);
+        // A session still to move may need it.
+        assert_eq!(recycler.surplus(&[empty.clone(), roomy.clone(), emptying]), None);
+        assert_eq!(recycler.surplus(&[empty, full, roomy]), Some(1));
     }
 
     /// Shards as a simulated lightd runs them: what each process retains, and its sessions' own sizes.

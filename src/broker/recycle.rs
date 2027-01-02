@@ -132,6 +132,13 @@ impl Broker {
             // The next session does not wait for a shard to start, nor does the first to move.
             self.replace_spare();
         }
+        // Nothing is on its way there: only the moves asked for here name a shard, and none is under way.
+        if let Some(empty) = self.recycling.policy.surplus(&shards)
+            && self.load(empty) == 0
+        {
+            self.shards.remove(&empty);
+            return;
+        }
         let due = shards
             .iter()
             .filter(|shard| self.recycling.policy.draining(shard))
