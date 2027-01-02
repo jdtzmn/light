@@ -2,6 +2,7 @@ mod host;
 mod policy;
 mod private;
 mod pty;
+mod recycle;
 mod relocation;
 mod reserve;
 mod shard;
@@ -795,6 +796,8 @@ struct Session {
     reload_again: bool,
     /// How many times in a row its host moved it out within `MOVE_BACK_STREAK` of move-back asking it back.
     moved_streak: u32,
+    /// When shard recycling last asked to move it (recycle.rs).
+    recycled: recycle::Asked,
     /// A move to another host that waits for the session's idle point, or is under way (src/relocate.rs).
     relocation: Option<crate::relocate::Relocation>,
     /// Where the session ran when its relocation began, which a failed one returns it to.
@@ -1072,6 +1075,11 @@ impl Session {
             Term::Pty { .. } => None,
         }
     }
+
+    /// Whether the session runs in `shard`, or may have to go back to it.
+    fn on(&self, shard: ShardId) -> bool {
+        self.shard() == Some(shard) || self.origin.is_some_and(|origin| origin.shard == Some(shard))
+    }
 }
 
 struct Broker {
@@ -1102,6 +1110,7 @@ struct Broker {
     nap: NapPolicy,
     /// How long a session moved to its own process stays idle before it moves back to a shared host (policy.rs).
     move_back_idle: Duration,
+    recycling: recycle::Recycling,
     /// lightd's log when it is lightd's stderr (a daemon `light` started), for capping its size (cap_log).
     log: Option<PathBuf>,
     log_check: Instant,
@@ -1191,6 +1200,7 @@ pub fn run() -> io::Result<()> {
         nap: NapPolicy::from_env(),
         move_back_idle: env_number("LIGHT_TEST_MOVE_BACK_IDLE_MS")
             .map_or(policy::MOVE_BACK_IDLE, Duration::from_millis),
+        recycling: recycle::Recycling::from_env(),
         log,
         log_check: Instant::now(),
         // Test-only overrides, so a test need not write megabytes or wait half a minute.
@@ -1708,6 +1718,7 @@ impl Broker {
                 moved_back_asked: None,
                 reload_again: false,
                 moved_streak: 0,
+                recycled: recycle::Asked::default(),
                 relocation: None,
                 origin: None,
                 input_sent: 0,
@@ -1739,13 +1750,15 @@ impl Broker {
                 dedicated(&self.host, launch, argv, control)
             }
             Model::Worker | Model::Shared => {
+                // The first with room; an empty one, or one whose few sessions are moving out, only if no other has any.
                 let shard = shard.or_else(|| {
                     self.shards
                         .iter()
-                        .find(|&(&id, shard)| {
-                            !shard.retiring() && shard.model() == self.host.model && self.load(id) < self.host.per_shard
+                        .filter(|&(&id, shard)| {
+                            !shard.retiring() && shard.model() == self.host.model && self.room(id) > 0
                         })
                         .map(|(&id, _)| id)
+                        .min_by_key(|&id| (self.recycling.merging() == Some(id), self.load(id) == 0, id))
                 });
                 self.place(id, launch, argv, shard)
             }
@@ -1861,12 +1874,21 @@ impl Broker {
     }
 
     fn load(&self, shard: ShardId) -> usize {
-        self.sessions
-            .values()
-            .filter(|session| {
-                session.shard() == Some(shard) || session.origin.is_some_and(|origin| origin.shard == Some(shard))
-            })
-            .count()
+        self.sessions.values().filter(|session| session.on(shard)).count()
+    }
+
+    /// How many more sessions `shard` may take, with a place kept for each on its way there (one still waiting
+    /// for its idle point has none yet).
+    fn room(&self, shard: ShardId) -> usize {
+        let coming = self.sessions.values().filter(|session| {
+            !session.on(shard)
+                && session.relocation.as_ref().is_some_and(|relocation| {
+                    *relocation.target() == crate::relocate::Target::Shard(shard)
+                        && !relocation.waiting()
+                        && !relocation.finished()
+                })
+        });
+        self.host.per_shard.saturating_sub(self.load(shard) + coming.count())
     }
 
     /// Starts a session in `shard`, or in a new shard when that is None.
@@ -2273,6 +2295,7 @@ impl Broker {
         self.retire();
         self.start_shards();
         self.move_back();
+        self.recycle();
         self.probe_relocations();
         self.answered();
         for Waiting { slot, claim, until } in std::mem::take(&mut self.waiting) {

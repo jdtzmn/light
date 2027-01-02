@@ -2855,6 +2855,187 @@ fn a_moved_session_in_a_turn_moves_back_only_when_it_ends() {
     assert_eq!(model_of(&daemon, &id), "shared");
 }
 
+/// lightd sharing hosts, `per_host` sessions each, with shard recycling's ten minutes shortened: a shard over 200 MiB
+/// is too large, and a session moves once idle for `idle_ms`.
+fn recycling(per_host: &str, idle_ms: &str, more: &[(&str, &str)]) -> Daemon {
+    let mut env = vec![
+        ("LIGHT_SESSIONS_PER_HOST", per_host),
+        ("LIGHT_TEST_RECYCLE_IDLE_MS", idle_ms),
+        ("LIGHT_TEST_RECYCLE_SUSTAINED_MS", "1000"),
+        ("LIGHT_TEST_RECYCLE_FOOTPRINT", "209715200"),
+    ];
+    env.extend(more);
+    Daemon::start_with("shared", &env)
+}
+
+/// A session with the line `name` in its history: its connection, id and host.
+fn remembered(daemon: &Daemon, name: &str) -> (Conn, String, u64) {
+    let (mut conn, id, pid) = daemon.create(&[], sessions_env(daemon), 80, 24);
+    conn.input(&format!("{name}\r"));
+    conn.output_until(format!("echo:{name}").as_bytes());
+    (conn, id, pid)
+}
+
+fn host_of(daemon: &Daemon, id: &str) -> u64 {
+    find(&daemon.list(), id).unwrap()["hostPid"].as_u64().unwrap()
+}
+
+/// A shard that has grown too large empties one idle session at a time, whatever its others do, and then exits; the
+/// sessions keep their history and stay in the new shard.
+#[test]
+fn recycling_empties_a_large_shard_as_its_sessions_go_idle() {
+    let daemon = recycling("10", "1500", &[]);
+    let (mut busy, busy_id, large) = remembered(&daemon, "busy");
+    let (mut idle, idle_id, same) = remembered(&daemon, "idle");
+    assert_eq!(same, large);
+    busy.input("working\r");
+    // Past the time its sessions take to settle, so what it holds next is growth.
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(host_of(&daemon, &idle_id), large);
+    busy.input("hold 300\r");
+    busy.output_until(b"holding");
+
+    // The idle one moves, and the one in a turn does not.
+    let fresh = grant_of(&mut idle, &idle_id);
+    assert_ne!(fresh, large);
+    let output = String::from_utf8_lossy(&idle.output_until(br#"history ["idle"]"#)).into_owned();
+    assert!(
+        output.contains("notice moved to a new host (its old one is being replaced to free memory)"),
+        "{output}"
+    );
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(host_of(&daemon, &busy_id), large);
+    // A new session does not go to the shard being emptied.
+    let (_third, _, placed) = remembered(&daemon, "third");
+    assert_eq!(placed, fresh);
+
+    // It follows at its own idle point, and the empty shard exits.
+    busy.input("done\r");
+    assert_eq!(grant_of(&mut busy, &busy_id), fresh);
+    busy.output_until(br#"history ["busy"]"#);
+    until("the empty shard exited", || !alive(large));
+    assert_eq!(daemon.hosts(), [fresh]);
+
+    // Nothing moves again.
+    std::thread::sleep(Duration::from_millis(4000));
+    assert_eq!((host_of(&daemon, &idle_id), host_of(&daemon, &busy_id)), (fresh, fresh));
+    idle.input("again\r");
+    idle.output_until(b"echo:again");
+}
+
+/// A session in use stays in the shard being emptied until it has been quiet for the idle period.
+#[test]
+fn recycling_leaves_a_session_in_use_where_it_is() {
+    let daemon = recycling("10", "2000", &[]);
+    let (mut conn, id, large) = remembered(&daemon, "first");
+    std::thread::sleep(Duration::from_millis(1500));
+    conn.input("hold 300\r");
+    conn.output_until(b"holding");
+    for line in 0..16 {
+        conn.input(&format!("line{line}\r"));
+        conn.output_until(format!("echo:line{line}").as_bytes());
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    assert_eq!(host_of(&daemon, &id), large);
+    assert_ne!(grant_of(&mut conn, &id), large);
+    until("the empty shard exited", || !alive(large));
+}
+
+/// Two half-empty shards become one: the sessions of the one with fewer join the other, and it exits.
+#[test]
+fn recycling_merges_a_shard_with_few_sessions_into_one_with_room() {
+    let daemon = recycling("3", "1500", &[]);
+    let mut first: Vec<_> = (0..3).map(|n| remembered(&daemon, &format!("a{n}"))).collect();
+    let (mut lone, lone_id, small) = remembered(&daemon, "lone");
+    let big = first[0].2;
+    assert!(first.iter().all(|(_, _, pid)| *pid == big) && small != big);
+    // No room: the lone session stays where it is.
+    std::thread::sleep(Duration::from_millis(3500));
+    assert_eq!(host_of(&daemon, &lone_id), small);
+
+    first[0].0.input("exit 0\r");
+    assert_eq!(grant_of(&mut lone, &lone_id), big);
+    let output = String::from_utf8_lossy(&lone.output_until(br#"history ["lone"]"#)).into_owned();
+    assert!(output.contains("joining others to free memory"), "{output}");
+    until("the empty shard exited", || !alive(small));
+    std::thread::sleep(Duration::from_millis(3000));
+    assert_eq!(daemon.hosts(), [big]);
+    assert_eq!(host_of(&daemon, &lone_id), big);
+}
+
+/// A new session goes to the shard that the sessions of a small one are joining, not to the small one.
+#[test]
+fn recycling_keeps_new_sessions_off_a_shard_being_merged_away() {
+    let daemon = recycling("3", "1500", &[]);
+    let mut sessions: Vec<_> = (0..6).map(|n| remembered(&daemon, &format!("s{n}"))).collect();
+    let (small, big) = (sessions[0].2, sessions[3].2);
+    assert_ne!(small, big);
+    // The one left in the first shard is in a turn, so it is not moved yet.
+    sessions[0].0.input("working\r");
+    for n in [1, 2, 5] {
+        sessions[n].0.input("exit 0\r");
+        assert_eq!(sessions[n].0.next_control(), json!({"op":"exit", "code":0}));
+    }
+    std::thread::sleep(Duration::from_millis(2000));
+    let (_conn, _, placed) = remembered(&daemon, "new");
+    assert_eq!(placed, big);
+}
+
+/// A shard its host retired empties the same way, rather than run on until its last session closes.
+#[test]
+fn recycling_empties_a_shard_its_host_retired() {
+    let retiring = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/stub-shared-retiring.mjs");
+    let daemon = recycling("10", "1500", &[("LIGHT_SHARED_HOST", retiring.to_str().unwrap())]);
+    let (mut first, _, shard) = remembered(&daemon, "first");
+    let (mut second, id, _) = remembered(&daemon, "second");
+    first.input("exit 0\r");
+    let fresh = grant_of(&mut second, &id);
+    assert_ne!(fresh, shard);
+    second.output_until(br#"history ["second"]"#);
+    until("the retired shard exited", || !alive(shard));
+}
+
+/// A session in its own process does not hold up the emptying of the shard it left, nor does it go back there.
+#[test]
+fn recycling_does_not_take_a_moved_session_back_to_the_shard_being_emptied() {
+    let daemon = recycling("10", "1500", &[("LIGHT_TEST_MOVE_BACK_IDLE_MS", "5000")]);
+    let (mut moved, moved_id, large) = remembered(&daemon, "moved");
+    let (mut stays, stays_id, _) = remembered(&daemon, "stays");
+    std::thread::sleep(Duration::from_millis(1500));
+    stays.input("working\r");
+    stays.input("hold 300\r");
+    stays.output_until(b"holding");
+    moved.input("move testing\r");
+    let own = grant_of(&mut moved, &moved_id);
+    assert_eq!(model_of(&daemon, &moved_id), "dedicated");
+
+    let back = grant_of(&mut moved, &moved_id);
+    assert!(back != large && back != own);
+    assert_eq!(host_of(&daemon, &stays_id), large);
+    stays.input("done\r");
+    assert_eq!(grant_of(&mut stays, &stays_id), back);
+    until("the empty shard exited", || !alive(large));
+}
+
+/// `light reload` to another model takes over a recycling move still waiting for its session.
+#[test]
+fn a_reload_replaces_a_waiting_recycling_move() {
+    let mut daemon = recycling("10", "3000", &[]);
+    let (mut conn, id, _) = remembered(&daemon, "first");
+    std::thread::sleep(Duration::from_millis(1500));
+    conn.input("working\r");
+    conn.input("hold 300\r");
+    conn.output_until(b"holding");
+    // Idle to lightd, which asks; its host says a turn is running, so the ask waits.
+    std::thread::sleep(Duration::from_millis(4000));
+    let reply = daemon.reload("worker", 5, None);
+    assert_eq!(reply["moving"], json!({"shared":1}), "{reply}");
+    conn.input("done\r");
+    grant_of(&mut conn, &id);
+    conn.output_until(br#"history ["first"]"#);
+    assert_eq!(model_of(&daemon, &id), "worker");
+}
+
 /// Under the dedicated model every session has its own process, so a moved one has nowhere better to go.
 #[test]
 fn a_moved_session_stays_put_when_lightd_no_longer_shares_hosts() {
