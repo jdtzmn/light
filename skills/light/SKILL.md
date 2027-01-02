@@ -41,6 +41,7 @@ Other sessions may belong to the user or to other agents. Kill one only when the
 Sessions in a shared process share one JavaScript thread, so an extension that blocks it pauses its neighbours.
 `light ls --json` and `light status` give such a session a `blocked` field naming the extension and the stall, and a
 `moved` field while Light has it in its own process (it moves back after 10 minutes idle, longer if it keeps being
-moved). `lightd-<release>.log`, beside the socket, has the details.
+moved). A session idle for 10 minutes may also move to another shared process, with a new `hostPid`, when its own has
+grown too large or has few sessions left. `lightd-<release>.log`, beside the socket, has the details.
 
 More: [docs](https://github.com/jdtzmn/light/tree/main/docs) for configuration, host models and troubleshooting.
